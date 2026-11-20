@@ -57,8 +57,9 @@ CODE is an xterm button code, RELEASE true for releases."
   (run-hook! s 'frontend-focus focused))
 
 (define (editor-insert-text! s text)
-  "Insert committed TEXT in S at its selection, without changing the kill ring.
-A private prompt gets it as typed characters; a buffer's text handler
+  "Insert committed TEXT in S at the selection.
+Does not change the kill ring. A private prompt gets it as typed
+characters; a buffer's text handler
 (`register-mode!' TEXT) before an edit, as a terminal takes a paste. A
 transient other than the minibuffer refuses it."
   (unless (string=? text "")

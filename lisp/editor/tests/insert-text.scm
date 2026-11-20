@@ -1,5 +1,6 @@
 ;;; Committed text (a browser's paste or input method) goes where keys go.
 (require "../../test.scm")
+(test-file #:script #t #:environment 'editor)
 (require "../main.scm")
 (require "../modes.scm")
 (require "../session.scm")
