@@ -13,7 +13,10 @@
 use std::{cell::OnceCell, rc::Rc};
 
 use memchr::memmem::Finder;
-use regex_cursor::{Cursor, Input, engines::meta::Regex};
+use regex_automata::{
+    Input,
+    meta::{Cache, Regex},
+};
 use techne_vm::data::Data;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -79,42 +82,23 @@ pub(crate) fn parse_filter_parts(items: &[Data], allow_strings: bool) -> Result<
     Ok(out)
 }
 
-struct SliceCursor<'a>(&'a [u8]);
-
-impl Cursor for SliceCursor<'_> {
-    fn chunk(&self) -> &[u8] {
-        self.0
-    }
-    fn utf8_aware(&self) -> bool {
-        true
-    }
-    fn advance(&mut self) -> bool {
-        false
-    }
-    fn backtrack(&mut self) -> bool {
-        false
-    }
-    fn total_bytes(&self) -> Option<usize> {
-        Some(self.0.len())
-    }
-    fn offset(&self) -> usize {
-        0
-    }
-}
-
 pub(crate) fn compile_regexp(pattern: &str, fold: bool) -> Option<Regex> {
     if fold { Regex::new(&format!("(?i){pattern}")).ok() } else { Regex::new(pattern).ok() }
 }
 
 pub(crate) fn regexp_is_match(re: &Regex, haystack: &[u8]) -> bool {
-    re.is_match(Input::new(SliceCursor(haystack)))
+    re.is_match(haystack)
 }
 
 #[inline]
-fn regexp_is_match_with(re: &Regex, cache: &mut regex_cursor::engines::meta::Cache, haystack: &[u8]) -> bool {
-    let mut input = Input::new(SliceCursor(haystack));
-    input.earliest(true);
-    re.search_half_with(cache, &mut input).is_some()
+fn regexp_is_match_with(re: &Regex, cache: &mut Cache, haystack: &[u8]) -> bool {
+    re.search_half_with(cache, &Input::new(haystack).earliest(true)).is_some()
+}
+
+/// True when a valid regexp can fail to match its own literal text (i.e. uses
+/// syntax beyond `.`, which matches every non-newline character including `.`).
+fn needs_literal_fallback(pattern: &str) -> bool {
+    pattern.bytes().any(|b| matches!(b, b'*' | b'+' | b'?' | b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'^' | b'$' | b'\\' | b'|'))
 }
 
 pub(crate) fn flex_match(haystack: &str, needle: &str) -> bool {
@@ -366,27 +350,55 @@ impl Matcher {
                         );
                     }
                     PartKind::LiteralOrRegexp => {
-                        let literal = if part.fold { part.text.to_lowercase() } else { part.text.clone() };
-                        let f = &Needle::new(literal.as_bytes());
-                        let (ltext, lspans) = if part.fold { e.folded() } else { (e.text.as_str(), e.spans.as_slice()) };
-                        if let Some(re) = compile_regexp(&part.text, part.fold) {
-                            let mut cache = re.create_cache();
+                        if part.text == "." {
                             let (rtext, rspans) = (e.text.as_str(), e.spans.as_slice());
                             found = Some(
                                 entries
                                     .iter()
                                     .copied()
                                     .filter(|&i| {
-                                        let (lf, lt) = lspans[i as usize];
-                                        if f.find(&ltext.as_bytes()[lf as usize..lt as usize]).is_some() {
-                                            return true;
-                                        }
                                         let (rf, rt) = rspans[i as usize];
-                                        regexp_is_match_with(&re, &mut cache, &rtext.as_bytes()[rf as usize..rt as usize])
+                                        rtext.as_bytes()[rf as usize..rt as usize].iter().any(|&b| b != b'\n')
                                     })
                                     .collect(),
                             );
+                        } else if let Some(re) = compile_regexp(&part.text, part.fold) {
+                            let mut cache = re.create_cache();
+                            let (rtext, rspans) = (e.text.as_str(), e.spans.as_slice());
+                            if needs_literal_fallback(&part.text) {
+                                let literal = if part.fold { part.text.to_lowercase() } else { part.text.clone() };
+                                let f = &Needle::new(literal.as_bytes());
+                                let (ltext, lspans) = if part.fold { e.folded() } else { (e.text.as_str(), e.spans.as_slice()) };
+                                found = Some(
+                                    entries
+                                        .iter()
+                                        .copied()
+                                        .filter(|&i| {
+                                            let (lf, lt) = lspans[i as usize];
+                                            if f.find(&ltext.as_bytes()[lf as usize..lt as usize]).is_some() {
+                                                return true;
+                                            }
+                                            let (rf, rt) = rspans[i as usize];
+                                            regexp_is_match_with(&re, &mut cache, &rtext.as_bytes()[rf as usize..rt as usize])
+                                        })
+                                        .collect(),
+                                );
+                            } else {
+                                found = Some(
+                                    entries
+                                        .iter()
+                                        .copied()
+                                        .filter(|&i| {
+                                            let (rf, rt) = rspans[i as usize];
+                                            regexp_is_match_with(&re, &mut cache, &rtext.as_bytes()[rf as usize..rt as usize])
+                                        })
+                                        .collect(),
+                                );
+                            }
                         } else {
+                            let literal = if part.fold { part.text.to_lowercase() } else { part.text.clone() };
+                            let f = &Needle::new(literal.as_bytes());
+                            let (ltext, lspans) = if part.fold { e.folded() } else { (e.text.as_str(), e.spans.as_slice()) };
                             found = match entries.len() * 16 >= lspans.len() {
                                 true => Some(entries_with(ltext, lspans, f, entries, e.text.len())),
                                 false => Some(

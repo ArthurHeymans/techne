@@ -88,9 +88,9 @@ const KNOWN_SLOW: &[(&str, &str, u64, &str)] = &[
     // As on main: the minibuffer's input matched against a 1 MB line
     // (72 M narrowing).
     ("long-line", "search-all-buffers", 110_000_000, "matching a line of a megabyte"),
-    // The same over this buffer's lines (some 39 M, 42.6 M seen), met
-    // once LSP's keys changed which keys the traces press.
-    ("long-line", "search-lines", 65_000_000, "matching a line of a megabyte"),
+    // The same over this buffer's lines (some 39 M ASCII, up to 79.6 M
+    // once a non-ASCII edit makes the 1 MB line UTF-8 folded).
+    ("long-line", "search-lines", 110_000_000, "matching a line of a megabyte"),
     // In any corpus: completing at point in a Scheme buffer, some 28.5 M
     // since commands became operations (#286, #289), 2% over; 35.8 M seen
     // in `buffers-modal`.
