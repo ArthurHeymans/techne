@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795867638864,
+  "lastUpdate": 1795867640375,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -67868,6 +67868,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 631890183,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 104459,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "distinct": true,
+          "id": "de2f349f00ec8194663425067eb470df5b659821",
+          "message": "keyfuzz: invalidate prior-key idle timers before each key\n\nUnder callgrind on slower runners, wall-clock idle timers spawned by\ncompletion-after-key (240 ms) or which-key-after-key (1000 ms) on one\nkey can expire during the next keystroke, charging open-completion!\n(~30M instr, already in KNOWN_SLOW as completion-at-point) to an\nunrelated self-insert key. Bump completion-token and which-key-token in\nkeyfuzz-before-key so prior-key idle timers cannot fire mid-keystroke.",
+          "timestamp": "2026-11-28T13:03:24+01:00",
+          "tree_id": "0084e22a0907636f565f4479030afb4077f0e924",
+          "url": "https://github.com/ArthurHeymans/techne/commit/de2f349f00ec8194663425067eb470df5b659821"
+        },
+        "date": 1795867640322,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 696736327,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 631889878,
             "unit": "instructions"
           },
           {
