@@ -13,7 +13,9 @@
 (provide file-document absolute-path directory-of file-name working-directory normal-directory abbreviate-path state-file
          open-file-documents open-document-at cached-open-document-at visit-needs-async?
          file-document-moved! save-document! reload-document! revert-document! directory-entries
-         changed-on-disk? file-text
+         changed-on-disk? journal-mismatch? file-text
+         journal-info journal-recovered-text list-journals delete-journal! prune-empty-journals!
+         open-file-discarding-journal! open-file-recovering-journal! classify-plain-local-for-recovery
          path-exists?
          document-codec document-codec-envelope document-unretained? document-private? mark-document-private! document-logical-path private-path?
          document-save-description
@@ -685,8 +687,127 @@ a different target on disk."
       (else
        (let ((doc (if remote?
                       (%open-remote-file (location-endpoint canon) (location-path canon) canon)
-                      (%open-file-pinned canon (and (string? journal-path) journal-path) effective-alias))))
+                      (guard (e ((journal-mismatch? e)
+                                 (error-with-choices
+                                  (journal-mismatch-choices canon (and (string? journal-path) journal-path) effective-alias)
+                                  (error-object-message e))))
+                        (%open-file-pinned canon (and (string? journal-path) journal-path) effective-alias)))))
          (register-open-document! canon doc))))))
+
+(define (raw-journal->dict raw)
+  (dict "journal" (list-ref raw 0)
+        "path" (list-ref raw 1)
+        "timestamp" (list-ref raw 2)
+        "tx-count" (list-ref raw 3)
+        "has-base-text" (list-ref raw 4)
+        "torn" (list-ref raw 5)
+        "unreadable" (list-ref raw 6)
+        "locked" (list-ref raw 7)
+        "size" (list-ref raw 8)
+        "disk-status" (list-ref raw 9)
+        "digest" (list-ref raw 10)))
+
+(define (journal-info path #:journal-path [journal-path #f] #:alias [alias #f])
+  "Return metadata for PATH's edit journal as a dict, or #f if absent.
+JOURNAL-PATH overrides the default journal file; ALIAS checks a legacy
+path alias."
+  (let* ((canon (%canonical-file-path (absolute-path path)))
+         (raw (%journal-inspect canon (and (string? journal-path) journal-path) alias)))
+    (and raw (raw-journal->dict raw))))
+
+(define (journal-recovered-text path #:journal-path [journal-path #f] #:alias [alias #f])
+  "Return text reconstructed from PATH's edit journal, or #f.
+JOURNAL-PATH overrides the default journal file; ALIAS checks a legacy
+path alias."
+  (let ((canon (%canonical-file-path (absolute-path path))))
+    (%journal-recovered-text canon (and (string? journal-path) journal-path) alias)))
+
+(define (list-journals)
+  "Return dicts describing all edit journals in the state directory."
+  (map raw-journal->dict (%journal-list)))
+
+(define (delete-journal! journal-path)
+  "Delete an unlocked journal file at JOURNAL-PATH. Return #t if removed."
+  (%journal-delete journal-path))
+
+(define (prune-empty-journals!)
+  "Atomically delete all unlocked empty journals in the state directory.
+Return the number of journals removed."
+  (%journal-prune-empty))
+
+(define (journal-mismatch? e)
+  "Return #t if E is an edit journal conflict or unreadable error.
+Matches errors raised when the file changed since its unsaved edits
+were journaled or the journal cannot be read."
+  (and (error-object? e)
+       (let ((msg (error-object-message e)))
+         (and (or (string-contains msg "the file changed since its unsaved edits were journaled")
+                  (string-contains msg "the journal is unreadable"))
+              #t))))
+
+(define (journal-mismatch-choices canon journal-path alias)
+  ;; Bind recovery choices to the exact journal path and digest captured under
+  ;; the lock during the failed open; never offer destructive choices without it.
+  (let ((conflict (%take-last-journal-conflict)))
+    (if (not conflict)
+        '()
+        (let* ((jpath (list-ref conflict 0))
+               (digest (list-ref conflict 1))
+               (has-base? (list-ref conflict 2))
+               (base-at (dict "file" canon "journal" jpath))
+               (base-at (if (string? alias) (dict-set base-at "alias" alias) base-at))
+               (mut-at (dict-set base-at "digest" digest))
+               (discard (make-choice "Discard journal" 'open-file-discarding-journal mut-at
+                                     #:doc "Drop the stale journal and open the file as it is on disk.")))
+          (if has-base?
+              (list (make-choice "Recover into buffer" 'open-file-recovering-journal mut-at
+                                 #:doc "Open the file with the journaled edits as unsaved changes (marked modified).")
+                    discard
+                    (make-choice "Compare" 'diff-journal-with-file base-at #:settles #f
+                                 #:doc "Show what differs between the file on disk and the journaled edits."))
+              (list discard))))))
+
+(define (classify-plain-local-for-recovery path #:alias [alias #f])
+  "Classify PATH for plain local journal recovery.
+Returns (canon . alias) and refuses remote, private, and codec-backed
+files so recovery never bypasses privacy or codec invariants. ALIAS is
+checked alongside PATH."
+  (let ((abs (absolute-path path)))
+    (when (remote-path? abs)
+      (error (string-append (abbreviate-path abs) ": journal recovery is not supported for remote files")))
+    (let* ((canon (%canonical-file-path abs))
+           (norm-alias (and (string? alias) (absolute-path alias)))
+           (effective-alias (or norm-alias (and (not (string=? abs canon)) abs))))
+      (when (and effective-alias (remote-path? effective-alias))
+        (error (string-append (abbreviate-path effective-alias) ": journal recovery is not supported for remote files")))
+      (when (or (private-path? abs) (private-path? canon)
+                (path-private-by-codec? abs) (path-private-by-codec? canon)
+                (and effective-alias (or (private-path? effective-alias) (path-private-by-codec? effective-alias))))
+        (error (string-append (abbreviate-path canon) ": journal recovery is refused for private files")))
+      (when (or (codec-for-path abs) (codec-for-path canon)
+                (and effective-alias (codec-for-path effective-alias)))
+        (error (string-append (abbreviate-path canon) ": journal recovery is not supported for codec-backed files")))
+      (cons canon effective-alias))))
+
+(define (open-file-discarding-journal! path #:journal-path [journal-path #f] #:alias [alias #f] #:digest [digest #f])
+  "Open PATH, discarding any stale journal, and register the document.
+JOURNAL-PATH overrides the default journal file; ALIAS migrates a
+legacy alias journal; DIGEST verifies the journal has not changed."
+  (let* ((pair (classify-plain-local-for-recovery path #:alias alias))
+         (canon (car pair))
+         (effective-alias (cdr pair))
+         (doc (%open-file-discarding-journal canon (and (string? journal-path) journal-path) effective-alias (and (string? digest) digest))))
+    (register-open-document! canon doc)))
+
+(define (open-file-recovering-journal! path #:journal-path [journal-path #f] #:alias [alias #f] #:digest [digest #f])
+  "Open PATH with its stale journal's edits applied as unsaved changes.
+JOURNAL-PATH overrides the default journal file; ALIAS migrates a
+legacy alias journal; DIGEST verifies the journal has not changed."
+  (let* ((pair (classify-plain-local-for-recovery path #:alias alias))
+         (canon (car pair))
+         (effective-alias (cdr pair))
+         (doc (%open-file-recovering-journal canon (and (string? journal-path) journal-path) effective-alias (current-principal) (and (string? digest) digest))))
+    (register-open-document! canon doc)))
 
 (define (%attach-file-document path journal-path [alias #f])
   "Internal helper for `Runtime::attach` preserving journal and alias."

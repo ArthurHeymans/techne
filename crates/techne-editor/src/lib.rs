@@ -119,6 +119,102 @@ pub(crate) fn open_shared_pinned(
     Ok((doc, Some(recovery)))
 }
 
+/// Open a pinned canonical `path`, discarding any stale journal at `journal`.
+pub(crate) fn open_shared_pinned_discarding_journal(
+    documents: &Documents,
+    path: &Path,
+    journal: impl FnOnce() -> Result<PathBuf, String>,
+    expected_digest: Option<&str>,
+) -> Result<Rc<RefCell<Document>>, String> {
+    techne_text::document::verify_pinned_path(path, "opening").map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(doc) = documents.borrow().get(path).and_then(Weak::upgrade) {
+        if doc.borrow().is_decoded() {
+            return Err(format!("{}: already open through a codec", path.display()));
+        }
+        if !doc.borrow().has_journal() {
+            return Err(format!("{}: already open without a journal", path.display()));
+        }
+        return Ok(doc);
+    }
+    let doc =
+        Document::open_pinned_discarding_journal(path, &journal()?, expected_digest).map_err(|e| format!("{}: {e}", path.display()))?;
+    let doc = Rc::new(RefCell::new(doc));
+    documents.borrow_mut().insert(path.to_path_buf(), Rc::downgrade(&doc));
+    Ok(doc)
+}
+
+/// Open a pinned canonical `path`, recovering unsaved edits from its stale
+/// journal onto the current file on disk as a dirty edit by `actor`.
+pub(crate) fn open_shared_pinned_recovering_journal(
+    documents: &Documents,
+    path: &Path,
+    journal: impl FnOnce() -> Result<PathBuf, String>,
+    actor: &str,
+    expected_digest: Option<&str>,
+) -> Result<Rc<RefCell<Document>>, String> {
+    techne_text::document::verify_pinned_path(path, "opening").map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(doc) = documents.borrow().get(path).and_then(Weak::upgrade) {
+        if doc.borrow().is_decoded() {
+            return Err(format!("{}: already open through a codec", path.display()));
+        }
+        if !doc.borrow().has_journal() {
+            return Err(format!("{}: already open without a journal", path.display()));
+        }
+        return Ok(doc);
+    }
+    let actor = Arc::from(actor);
+    let doc = Document::open_pinned_recovering_journal(path, &journal()?, &actor, expected_digest)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let doc = Rc::new(RefCell::new(doc));
+    documents.borrow_mut().insert(path.to_path_buf(), Rc::downgrade(&doc));
+    Ok(doc)
+}
+
+const MAX_JOURNAL_DISK_PROBE_BYTES: usize = 64 * 1024 * 1024;
+
+fn journal_disk_status(info: &techne_text::journal::Info) -> &'static str {
+    if info.unreadable {
+        return "unknown";
+    }
+    let Some(path) = info.file_path.as_deref() else {
+        return "unknown";
+    };
+    if !path.starts_with('/') {
+        return "unknown";
+    }
+    let p = Path::new(path);
+    // Only probe disk when the journal's own path matches the canonical state-dir
+    // journal for the recorded file path (or an explicit inspect of that file).
+    let Ok(expected) = runtime::journal_path_ro(p) else {
+        return "unknown";
+    };
+    if expected != info.journal_path {
+        return "unknown";
+    }
+    let Ok(bytes) = techne_text::document::read_disk_bytes_pinned_bounded(p, MAX_JOURNAL_DISK_PROBE_BYTES) else {
+        return "unknown";
+    };
+    let disk_hash = techne_text::journal::hash(bytes.as_deref().unwrap_or(&[]));
+    if disk_hash == info.base_hash || info.saving_hashes.contains(&disk_hash) { "matches" } else { "conflict" }
+}
+
+fn journal_info_to_value(vm: &mut Vm, info: &techne_text::journal::Info, disk_status: &str) -> Result<Value, Error> {
+    let items: Vec<Value> = vec![
+        info.journal_path.display().to_string().into_value(vm)?,
+        info.file_path.clone().into_value(vm)?,
+        info.timestamp_secs.map(|t| t as i64).into_value(vm)?,
+        (info.tx_count as i64).into_value(vm)?,
+        info.has_base_text.into_value(vm)?,
+        info.torn.into_value(vm)?,
+        info.unreadable.into_value(vm)?,
+        info.locked.into_value(vm)?,
+        (info.size_bytes as i64).into_value(vm)?,
+        disk_status.to_string().into_value(vm)?,
+        info.digest.clone().into_value(vm)?,
+    ];
+    items.into_value(vm)
+}
+
 /// The document of the file at `path`: the one open already (refusing to
 /// reuse a non-decoded document or one with a different retention policy),
 /// or opened from pre-decoded `text` and stored `raw_bytes`. When `journal`
@@ -932,6 +1028,8 @@ pub(crate) fn install_with(vm: &mut Vm, documents: Documents, last_recovery: Las
     }
     let moved_documents = documents.clone();
     let pinned_documents = documents.clone();
+    let discard_documents = documents.clone();
+    let recover_documents = documents.clone();
     let private_documents = documents.clone();
     let decoded_documents = documents.clone();
     let remote_documents = documents.clone();
@@ -1137,6 +1235,184 @@ pub(crate) fn install_with(vm: &mut Vm, documents: Documents, last_recovery: Las
                     None => runtime::journal_for_pinned(p, alias_p).map_err(|e| format!("{path}: {e}")),
                 })
                 .map(|(d, _)| Foreign(d))
+            };
+            /// Take the conflict identity (journal-path digest has-base-text)
+            /// recorded under lock by the most recent JournalMismatch, or #f.
+            #[vm]
+            "(%take-last-journal-conflict)" => |vm: &mut Vm| -> Result<Value, String> {
+                match techne_text::document::take_last_journal_conflict() {
+                    None => Ok(Value::FALSE),
+                    Some(c) => {
+                        let items: Vec<Value> = vec![
+                            c.journal_path.display().to_string().into_value(vm).map_err(|e| e.to_string())?,
+                            c.digest.into_value(vm).map_err(|e| e.to_string())?,
+                            c.has_base_text.into_value(vm).map_err(|e| e.to_string())?,
+                        ];
+                        items.into_value(vm).map_err(|e| e.to_string())
+                    }
+                }
+            };
+            /// Open the pinned canonical file at PATH, discarding any stale journal.
+            /// When EXPECTED-DIGEST is a string, verifies under lock that the
+            /// journal bytes still match before discarding. Never migrates a
+            /// legacy journal before digest verification.
+            "(%open-file-discarding-journal path journal alias expected-digest)" => move |path: String, journal: Option<String>, alias: Option<String>, expected_digest: Option<String>| -> Result<Doc, String> {
+                let p = Path::new(&path);
+                let alias_p = alias.as_deref().map(Path::new);
+                open_shared_pinned_discarding_journal(
+                    &discard_documents,
+                    p,
+                    || match journal {
+                        Some(jp) => {
+                            if !jp.ends_with(".journal") {
+                                return Err(format!("{jp}: not a journal file path"));
+                            }
+                            Ok(PathBuf::from(jp))
+                        }
+                        None => {
+                            let primary = runtime::journal_path_ro(p).map_err(|e| format!("{path}: {e}"))?;
+                            if primary.exists() {
+                                Ok(primary)
+                            } else if let Some(a) = alias_p.filter(|a| *a != p) {
+                                let leg = runtime::journal_path_ro(a).map_err(|e| format!("{}: {e}", a.display()))?;
+                                Ok(if leg.exists() { leg } else { primary })
+                            } else {
+                                Ok(primary)
+                            }
+                        }
+                    },
+                    expected_digest.as_deref(),
+                )
+                .map(Foreign)
+            };
+            /// Open the pinned canonical file at PATH, replaying its stale journal's
+            /// stored base snapshot as unsaved edits by ACTOR on top of the disk file.
+            /// When EXPECTED-DIGEST is a string, verifies under lock that the
+            /// journal bytes still match before replacing. Never migrates a
+            /// legacy journal before digest verification.
+            "(%open-file-recovering-journal path journal alias actor expected-digest)" => move |path: String, journal: Option<String>, alias: Option<String>, actor: String, expected_digest: Option<String>| -> Result<Doc, String> {
+                let p = Path::new(&path);
+                let alias_p = alias.as_deref().map(Path::new);
+                open_shared_pinned_recovering_journal(
+                    &recover_documents,
+                    p,
+                    || match journal {
+                        Some(jp) => {
+                            if !jp.ends_with(".journal") {
+                                return Err(format!("{jp}: not a journal file path"));
+                            }
+                            Ok(PathBuf::from(jp))
+                        }
+                        None => {
+                            let primary = runtime::journal_path_ro(p).map_err(|e| format!("{path}: {e}"))?;
+                            if primary.exists() {
+                                Ok(primary)
+                            } else if let Some(a) = alias_p.filter(|a| *a != p) {
+                                let leg = runtime::journal_path_ro(a).map_err(|e| format!("{}: {e}", a.display()))?;
+                                Ok(if leg.exists() { leg } else { primary })
+                            } else {
+                                Ok(primary)
+                            }
+                        }
+                    },
+                    &actor,
+                    expected_digest.as_deref(),
+                )
+                .map(Foreign)
+            };
+            /// Inspect the journal for PATH without locking or modifying it.
+            /// Returns a 10-element list (journal-path file-path timestamp tx-count
+            /// has-base-text torn unreadable locked size matches-disk), or #f.
+            #[vm]
+            "(%journal-inspect path journal alias)" => |vm: &mut Vm, path: String, journal: Option<String>, alias: Option<String>| -> Result<Value, String> {
+                let p = Path::new(&path);
+                let jp = match journal {
+                    Some(j) => PathBuf::from(j),
+                    None => {
+                        let primary = runtime::journal_path_ro(p).map_err(|e| format!("{path}: {e}"))?;
+                        if primary.exists() {
+                            primary
+                        } else if let Some(a) = alias.as_deref().filter(|a| *a != path) {
+                            let leg = runtime::journal_path_ro(Path::new(a)).map_err(|e| format!("{a}: {e}"))?;
+                            if leg.exists() { leg } else { primary }
+                        } else {
+                            primary
+                        }
+                    }
+                };
+                match techne_text::journal::inspect(&jp).map_err(|e| format!("{path}: {e}"))? {
+                    None => Ok(Value::FALSE),
+                    Some(info) => {
+                        let status = journal_disk_status(&info);
+                        journal_info_to_value(vm, &info, status).map_err(|e| e.to_string())
+                    }
+                }
+            };
+            /// Replay the journal for PATH against its stored base snapshot and
+            /// return the recovered text string, or #f if no base snapshot exists.
+            "(%journal-recovered-text path journal alias)" => |path: String, journal: Option<String>, alias: Option<String>| -> Result<Option<String>, String> {
+                let p = Path::new(&path);
+                let jp = match journal {
+                    Some(j) => PathBuf::from(j),
+                    None => {
+                        let primary = runtime::journal_path_ro(p).map_err(|e| format!("{path}: {e}"))?;
+                        if primary.exists() {
+                            primary
+                        } else if let Some(a) = alias.as_deref().filter(|a| *a != path) {
+                            let leg = runtime::journal_path_ro(Path::new(a)).map_err(|e| format!("{a}: {e}"))?;
+                            if leg.exists() { leg } else { primary }
+                        } else {
+                            primary
+                        }
+                    }
+                };
+                Ok(Document::recover_journal_text(&jp)
+                    .map_err(|e| format!("{path}: {e}"))?
+                    .map(|r| r.recovered_text))
+            };
+            /// List all journal files in the state directory as a list of
+            /// 10-element inspection lists.
+            #[vm]
+            "(%journal-list)" => |vm: &mut Vm| -> Result<Value, String> {
+                let dir = runtime::journals_dir_ro().map_err(|e| e.to_string())?;
+                let infos = techne_text::journal::list_dir(&dir).map_err(|e| e.to_string())?;
+                let mut out = Vec::with_capacity(infos.len());
+                for info in &infos {
+                    let status = journal_disk_status(info);
+                    out.push(journal_info_to_value(vm, info, status).map_err(|e| e.to_string())?);
+                }
+                out.into_value(vm).map_err(|e| e.to_string())
+            };
+            /// Delete an unlocked regular journal file inside the state journal
+            /// directory (never following symlinks or deleting .lock files).
+            "(%journal-delete journal-path)" => |journal_path: String| -> Result<bool, String> {
+                let dir = runtime::journals_dir_ro().map_err(|e| e.to_string())?;
+                let p = Path::new(&journal_path);
+                if p.parent() != Some(dir.as_path()) {
+                    return Err(format!("{journal_path}: not inside the edit journal directory"));
+                }
+                let leaf = p.file_name().ok_or_else(|| format!("{journal_path}: invalid journal name"))?;
+                techne_text::journal::remove_in_dir(&dir, leaf, false).map_err(|e| format!("{journal_path}: {e}"))
+            };
+            /// Atomically prune all unlocked, readable, non-torn, empty journals
+            /// in the state journal directory, verifying emptiness under lock.
+            "(%journal-prune-empty)" => || -> Result<i64, String> {
+                let dir = runtime::journals_dir_ro().map_err(|e| e.to_string())?;
+                let entries = match std::fs::read_dir(&dir) {
+                    Ok(e) => e,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+                    Err(e) => return Err(e.to_string()),
+                };
+                let mut removed = 0i64;
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    if name.to_str().is_some_and(|s| s.ends_with(".journal"))
+                        && matches!(techne_text::journal::remove_in_dir(&dir, &name, true), Ok(true))
+                    {
+                        removed += 1;
+                    }
+                }
+                Ok(removed)
             };
             /// Return the file at PATH as a Retention::None document with no journal.
             /// Optional ALIAS (a string or #f) is also checked for legacy journals.

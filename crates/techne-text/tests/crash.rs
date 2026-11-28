@@ -56,7 +56,7 @@ fn a_torn_last_record_is_discarded() {
     fs::write(&path, "start\n").unwrap();
     let actor: Actor = Arc::from("writer");
     let (mut doc, _) = Document::open(&path, &journal).unwrap();
-    let mut sizes = vec![fs::metadata(&journal).unwrap().len()];
+    let mut sizes = vec![0u64];
     for i in 0..20 {
         session_step(&mut doc, &actor, i);
         sizes.push(fs::metadata(&journal).unwrap().len());

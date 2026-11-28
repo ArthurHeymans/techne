@@ -17,7 +17,7 @@ use std::{
     collections::HashMap,
     fs::{self, File, OpenOptions},
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
@@ -38,13 +38,36 @@ pub fn hash(bytes: &[u8]) -> Hash {
 }
 
 const MAGIC: [u8; 8] = *b"TXJOURNL";
-/// Version 2 adds transactions made in an operation (`TAG_TX_IN`). A
-/// journal of version 1 is read as one with none; one is written as
-/// version 2 when its document opens, so a binary knowing only version 1
-/// refuses it rather than dropping those records as a torn tail.
-const VERSION: u32 = 2;
+/// Version 2 adds transactions made in an operation (`TAG_TX_IN`).
+/// Version 3 adds a metadata record (`TAG_META`) carrying the file's path,
+/// timestamp, and an optional base-text snapshot so unsaved edits can be
+/// inspected and recovered even if the file changes on disk.
+const VERSION: u32 = 3;
 /// Larger records are treated as corrupt.
 const MAX_RECORD: usize = 1 << 30;
+/// Files up to this size (4 MiB) store their base text in the journal header
+/// metadata so unsaved edits can be replayed and diffed against external changes.
+pub const MAX_BASE_SNAPSHOT: usize = 4 * 1024 * 1024;
+
+/// Metadata stored in a version 3 journal's leading `TAG_META` record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Meta {
+    /// Canonical or remote path of the file this journal belongs to.
+    pub path: String,
+    /// Unix timestamp in seconds when the journal base was created or reset.
+    pub timestamp_secs: u64,
+    /// Optional snapshot of the base text (omitted for files larger than
+    /// `MAX_BASE_SNAPSHOT`) so edits can be replayed after an external change.
+    pub base_text: Option<String>,
+}
+
+impl Meta {
+    pub fn new(path: String, base_text: &str) -> Self {
+        let timestamp_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let base_text = (base_text.len() <= MAX_BASE_SNAPSHOT).then(|| base_text.to_owned());
+        Meta { path, timestamp_secs, base_text }
+    }
+}
 
 #[derive(FromBytes, IntoBytes, KnownLayout, Immutable)]
 #[repr(C)]
@@ -77,10 +100,17 @@ pub enum Record {
 
 #[derive(Debug)]
 pub struct Journal {
-    file: File,
+    /// `None` while the document has no unsaved records on disk yet (lazy
+    /// creation: the file is materialized on the first edit and removed on
+    /// clean save, reset, or clean drop).
+    file: Option<File>,
     len: u64,
     poisoned: bool,
-    // A separate inode: replacing the journal must not release its lock.
+    path: PathBuf,
+    base_revision: Revision,
+    base_hash: Hash,
+    meta: Option<Meta>,
+    // A separate inode: replacing or removing the journal must not release its lock.
     lock: Lock,
 }
 
@@ -238,21 +268,186 @@ pub fn migrate(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether the journal lock at `path` is currently held by another process,
+/// without creating the lock file.
+pub fn is_locked(path: &Path) -> io::Result<bool> {
+    let mut lock_name = path.as_os_str().to_owned();
+    lock_name.push(".lock");
+    let lock_path = Path::new(&lock_name);
+    match OpenOptions::new().read(true).write(true).open(lock_path) {
+        Ok(file) => match file.try_lock() {
+            Ok(()) => Ok(false),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+            Err(std::fs::TryLockError::Error(e)) => Err(e),
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Remove a journal file at `path` if it exists, syncing its parent directory.
+fn remove_file_synced(path: &Path) -> io::Result<bool> {
+    match fs::remove_file(path) {
+        Ok(()) => {
+            sync_parents(&[path])?;
+            Ok(true)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Read a regular file at `leaf` inside `dir_fd` without following symlinks,
+/// refusing directories, symlinks, FIFOs, and non-regular files.
+fn read_regular_in_dir(dir_fd: &rustix::fd::OwnedFd, leaf: &std::ffi::OsStr) -> io::Result<Option<Vec<u8>>> {
+    use rustix::fs::{FileType, Mode, OFlags, fstat, openat};
+    use std::io::Read;
+    let fd = match openat(dir_fd, leaf, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(rustix::io::Errno::LOOP) => return Err(io::Error::other("refusing to follow symlink journal")),
+        Err(e) => return Err(io::Error::from(e)),
+    };
+    let st = fstat(&fd).map_err(io::Error::from)?;
+    if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+        return Err(io::Error::other("journal entry is not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    File::from(fd).read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
+}
+
+/// Read a regular file at `path` via its parent directory without following a
+/// leaf symlink, refusing symlinks, directories, FIFOs, and non-regular files.
+/// Returns `Ok(None)` if `path` does not exist.
+pub fn read_regular_no_follow(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    use rustix::fs::{Mode, OFlags, openat};
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let leaf = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;
+    let dir_fd = match openat(rustix::fs::CWD, dir, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(e) => return Err(io::Error::from(e)),
+    };
+    read_regular_in_dir(&dir_fd, leaf)
+}
+
+/// Hex-encoded blake3 digest of raw bytes (used to identify a specific journal
+/// payload across deferred recovery choices).
+pub fn hex_hash(bytes: &[u8]) -> String {
+    hash(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Whether `bytes` begins with Techne's journal magic header.
+pub fn has_magic(bytes: &[u8]) -> bool {
+    bytes.len() >= MAGIC.len() && bytes[..MAGIC.len()] == MAGIC
+}
+
+/// Remove an unowned journal file named `leaf` inside `dir` using
+/// directory-relative, no-follow operations while holding its lock.
+/// Never removes `.lock` files (keeping the lock inode intact preserves the
+/// single-writer invariant against concurrent openers).
+/// When `require_empty` is true, rereads the journal under lock and refuses
+/// (returning `Ok(false)`) if it is unreadable, torn, or has transactions.
+pub fn remove_in_dir(dir: &Path, leaf: &std::ffi::OsStr, require_empty: bool) -> io::Result<bool> {
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, fsync, openat, unlinkat};
+    let leaf_str = leaf.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid journal name"))?;
+    if leaf_str.contains('/') || leaf_str == "." || leaf_str == ".." || !leaf_str.ends_with(".journal") {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a journal file name"));
+    }
+    let dir_fd =
+        openat(rustix::fs::CWD, dir, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).map_err(io::Error::from)?;
+    let full = dir.join(leaf);
+    let lock = match Lock::acquire(&full) {
+        Ok(l) => l,
+        Err(e) if require_empty && e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let _held = lock.fence.hold()?;
+    // Verify the entry is a regular file (never follow a leaf symlink).
+    if require_empty {
+        let Some(bytes) = read_regular_in_dir(&dir_fd, leaf)? else {
+            return Ok(false);
+        };
+        let Ok(found) = parse_journal_bytes(&bytes) else {
+            return Ok(false);
+        };
+        if found.torn || found.records.iter().any(|r| matches!(r, Record::Tx { .. })) {
+            return Ok(false);
+        }
+    } else {
+        let fd = match openat(&dir_fd, leaf, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()) {
+            Ok(fd) => fd,
+            Err(rustix::io::Errno::NOENT) => return Ok(false),
+            Err(rustix::io::Errno::LOOP) => return Err(io::Error::other("refusing to delete symlink journal")),
+            Err(e) => return Err(io::Error::from(e)),
+        };
+        let st = fstat(&fd).map_err(io::Error::from)?;
+        if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+            return Err(io::Error::other("journal entry is not a regular file"));
+        }
+    }
+    match unlinkat(&dir_fd, leaf, AtFlags::empty()) {
+        Ok(()) => {
+            fsync(&dir_fd).map_err(io::Error::from)?;
+            Ok(true)
+        }
+        Err(rustix::io::Errno::NOENT) => Ok(false),
+        Err(e) => Err(io::Error::from(e)),
+    }
+}
+
 impl Journal {
     /// Replace any journal at `path` with an empty one for this base.
     pub fn create(path: &Path, base_revision: Revision, base_hash: &Hash) -> io::Result<Journal> {
         let path = crate::document::file_path(path)?;
-        Self::create_with(&path, base_revision, base_hash, &[], Lock::acquire(&path)?)
+        Self::create_with(&path, base_revision, base_hash, None, &[], Lock::acquire(&path)?)
     }
 
     /// Replace a journal in one atomic write, including all recovered edits.
-    pub(crate) fn create_with(path: &Path, base_revision: Revision, base_hash: &Hash, records: &[Record], lock: Lock) -> io::Result<Self> {
-        let bytes = journal_bytes(base_revision, base_hash, records)?;
+    pub(crate) fn create_with(
+        path: &Path,
+        base_revision: Revision,
+        base_hash: &Hash,
+        meta: Option<Meta>,
+        records: &[Record],
+        lock: Lock,
+    ) -> io::Result<Self> {
+        let bytes = journal_bytes(base_revision, base_hash, meta.as_ref(), records)?;
         let fence = lock.fence.clone();
         let _held = fence.hold()?;
         write_privately(path, &bytes)?;
         let file = OpenOptions::new().append(true).open(path)?;
-        Ok(Journal { file, len: bytes.len() as u64, poisoned: false, lock })
+        Ok(Journal {
+            file: Some(file),
+            len: bytes.len() as u64,
+            poisoned: false,
+            path: path.to_path_buf(),
+            base_revision,
+            base_hash: *base_hash,
+            meta,
+            lock,
+        })
+    }
+
+    /// Open a journal lazily: when `records` is empty, removes any stale
+    /// journal file on disk and defers creating one until the first edit.
+    /// When `records` is non-empty, writes them atomically right away.
+    pub(crate) fn open_lazy(
+        path: &Path,
+        base_revision: Revision,
+        base_hash: &Hash,
+        meta: Option<Meta>,
+        records: &[Record],
+        lock: Lock,
+    ) -> io::Result<Self> {
+        if !records.is_empty() {
+            return Self::create_with(path, base_revision, base_hash, meta, records, lock);
+        }
+        let fence = lock.fence.clone();
+        let _held = fence.hold()?;
+        let _ = remove_file_synced(path)?;
+        Ok(Journal { file: None, len: 0, poisoned: false, path: path.to_path_buf(), base_revision, base_hash: *base_hash, meta, lock })
     }
 
     /// Move the journal from `from` to `to`, whose lock `to_lock` is, and
@@ -260,38 +455,60 @@ impl Journal {
     /// leaves it where it was, its own. Once it is at `to`, a move that may
     /// not survive a crash (a directory not synced) refuses further
     /// records, as a failed append does.
-    pub(crate) fn move_to(&mut self, from: &Path, to: &Path, to_lock: Lock) -> io::Result<()> {
+    pub(crate) fn move_to(&mut self, from: &Path, to: &Path, to_lock: Lock, new_display_path: Option<String>) -> io::Result<()> {
         let fence = self.lock.fence.clone();
         let held = fence.hold()?;
-        let durable = match fs::rename(from, to) {
-            // The open file stays this journal's: appends go on after it.
-            Ok(()) => sync_parents(&[from, to]),
-            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
-                write_privately(to, &fs::read(from)?)?;
-                match OpenOptions::new().append(true).open(to) {
-                    Ok(file) => self.file = file,
-                    Err(e) => {
-                        let _ = fs::remove_file(to);
-                        return Err(e);
+        let mut updated_meta = self.meta.clone();
+        if let (Some(m), Some(display)) = (&mut updated_meta, new_display_path) {
+            m.path = display;
+        }
+        if self.file.is_some() {
+            let durable = match fs::rename(from, to) {
+                // The open file stays this journal's: appends go on after it.
+                Ok(()) => sync_parents(&[from, to]),
+                Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+                    write_privately(to, &fs::read(from)?)?;
+                    match OpenOptions::new().append(true).open(to) {
+                        Ok(file) => self.file = Some(file),
+                        Err(e) => {
+                            let _ = fs::remove_file(to);
+                            return Err(e);
+                        }
                     }
+                    // Written at `to` from now on; a copy left behind is stale.
+                    fs::remove_file(from).and_then(|()| sync_parents(&[from]))
                 }
-                // Written at `to` from now on; a copy left behind is stale.
-                fs::remove_file(from).and_then(|()| sync_parents(&[from]))
+                Err(e) => return Err(e),
+            };
+            self.poisoned |= durable.is_err();
+            // Persist updated path metadata in the moved journal if it changed.
+            if !self.poisoned
+                && updated_meta != self.meta
+                && let Ok(Some(found)) = read(to)
+            {
+                let mut next_meta = found.meta.or_else(|| updated_meta.clone());
+                if let (Some(nm), Some(um)) = (&mut next_meta, &updated_meta) {
+                    nm.path = um.path.clone();
+                }
+                if self.reset_with(to, found.base_revision, &found.base_hash, next_meta, &found.records).is_err() {
+                    self.poisoned = true;
+                }
             }
-            Err(e) => return Err(e),
-        };
-        self.poisoned |= durable.is_err();
+        }
+        self.path = to.to_path_buf();
+        self.meta = updated_meta;
         // Dropping the old lock takes the fence, held until now.
         drop(held);
         self.lock = to_lock;
         Ok(())
     }
 
-    /// Start a new base without relinquishing ownership of the journal.
-    pub(crate) fn reset(&mut self, path: &Path, base_revision: Revision, base_hash: &Hash) -> io::Result<()> {
+    /// Start a new clean base without relinquishing ownership of the journal,
+    /// removing any journal file on disk until the next edit.
+    pub(crate) fn reset(&mut self, path: &Path, base_revision: Revision, base_hash: &Hash, meta: Option<Meta>) -> io::Result<()> {
         let fence = self.lock.fence.clone();
         let _held = fence.hold()?;
-        self.reset_held(path, base_revision, base_hash)
+        self.clear_held(path, base_revision, base_hash, meta)
     }
 
     /// Check `check`, record saving text of `hash`, `write` it, and start the
@@ -299,12 +516,14 @@ impl Journal {
     /// `has_tail` is true (edits were appended after `base_revision`, e.g.
     /// while encoding asynchronously), `Saving` is placed right before those
     /// tail edits and they are preserved in the reset journal.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn save_checked<E>(
         &mut self,
         path: &Path,
         base_revision: Revision,
         hash: &Hash,
         has_tail: bool,
+        next_meta: Option<Meta>,
         check: impl FnOnce() -> Result<(), E>,
         write: impl FnOnce() -> Result<(), E>,
     ) -> Result<(), E>
@@ -318,12 +537,21 @@ impl Journal {
         }
         check()?;
         if !has_tail {
-            // Recorded and synced first: a power loss after the write finds the
-            // file matching `Saving` instead of a JournalMismatch.
-            self.append_held(&Record::Saving { hash: *hash }, |file, bytes| file.write_all(bytes))?;
-            self.file.sync_data()?;
-            write()?;
-            self.reset_held(path, base_revision, hash)?;
+            if self.file.is_some() {
+                // Recorded and synced first: a power loss after the write finds the
+                // file matching `Saving` instead of a JournalMismatch.
+                self.append_held(&Record::Saving { hash: *hash }, |file, bytes| file.write_all(bytes))?;
+                if let Some(f) = &self.file {
+                    f.sync_data()?;
+                }
+                write()?;
+                self.clear_held(path, base_revision, hash, next_meta)?;
+            } else {
+                write()?;
+                self.base_revision = base_revision;
+                self.base_hash = *hash;
+                self.meta = next_meta;
+            }
             return Ok(());
         }
         let found = read(path).map_err(|e| io::Error::other(e.to_string()))?.ok_or_else(|| io::Error::other("the journal is gone"))?;
@@ -332,9 +560,14 @@ impl Journal {
         with_saving.extend_from_slice(&found.records[..split]);
         with_saving.push(Record::Saving { hash: *hash });
         with_saving.extend_from_slice(&found.records[split..]);
-        self.reset_with(path, found.base_revision, &found.base_hash, &with_saving)?;
+        self.reset_with(path, found.base_revision, &found.base_hash, found.meta, &with_saving)?;
         write()?;
-        self.reset_with(path, base_revision, hash, &found.records[split..])?;
+        let tail = &found.records[split..];
+        if tail.is_empty() {
+            self.clear_held(path, base_revision, hash, next_meta)?;
+        } else {
+            self.reset_with(path, base_revision, hash, next_meta, tail)?;
+        }
         Ok(())
     }
 
@@ -349,7 +582,9 @@ impl Journal {
         }
         if !has_tail {
             self.append_held(&Record::Saving { hash: *hash }, |file, bytes| file.write_all(bytes))?;
-            self.file.sync_data()?;
+            if let Some(f) = &self.file {
+                f.sync_data()?;
+            }
             return Ok(());
         }
         let found = read(path).map_err(|e| io::Error::other(e.to_string()))?.ok_or_else(|| io::Error::other("the journal is gone"))?;
@@ -358,13 +593,13 @@ impl Journal {
         with_saving.extend_from_slice(&found.records[..split]);
         with_saving.push(Record::Saving { hash: *hash });
         with_saving.extend_from_slice(&found.records[split..]);
-        self.reset_with(path, found.base_revision, &found.base_hash, &with_saving)
+        self.reset_with(path, found.base_revision, &found.base_hash, found.meta, &with_saving)
     }
 
     /// The save of text of `hash`, recorded before, finished: start the
     /// base `base_revision` after it, keeping the records written since
     /// (edits made while the file was written elsewhere).
-    pub(crate) fn checkpoint(&mut self, path: &Path, base_revision: Revision, hash: &Hash) -> io::Result<()> {
+    pub(crate) fn checkpoint(&mut self, path: &Path, base_revision: Revision, hash: &Hash, next_meta: Option<Meta>) -> io::Result<()> {
         let fence = self.lock.fence.clone();
         let _held = fence.hold()?;
         let found = read(path).map_err(|e| io::Error::other(e.to_string()))?.ok_or_else(|| io::Error::other("the journal is gone"))?;
@@ -380,22 +615,56 @@ impl Journal {
             }
         }
         let after = matched.ok_or_else(|| io::Error::other("the save is not in the journal"))?;
-        self.reset_with(path, base_revision, hash, &found.records[after + 1..])
+        let tail = &found.records[after + 1..];
+        if tail.is_empty() {
+            self.clear_held(path, base_revision, hash, next_meta)
+        } else {
+            self.reset_with(path, base_revision, hash, next_meta, tail)
+        }
     }
 
-    fn reset_held(&mut self, path: &Path, base_revision: Revision, base_hash: &Hash) -> io::Result<()> {
-        self.reset_with(path, base_revision, base_hash, &[])
+    fn clear_held(&mut self, path: &Path, base_revision: Revision, base_hash: &Hash, meta: Option<Meta>) -> io::Result<()> {
+        self.poisoned = true;
+        self.file = None;
+        self.len = 0;
+        remove_file_synced(path)?;
+        self.base_revision = base_revision;
+        self.base_hash = *base_hash;
+        self.meta = meta;
+        self.poisoned = false;
+        Ok(())
     }
 
-    fn reset_with(&mut self, path: &Path, base_revision: Revision, base_hash: &Hash, records: &[Record]) -> io::Result<()> {
-        let bytes = journal_bytes(base_revision, base_hash, records)?;
+    fn reset_with(
+        &mut self,
+        path: &Path,
+        base_revision: Revision,
+        base_hash: &Hash,
+        meta: Option<Meta>,
+        records: &[Record],
+    ) -> io::Result<()> {
+        let bytes = journal_bytes(base_revision, base_hash, meta.as_ref(), records)?;
         // A rename may succeed even if the directory sync fails. On any
         // failure, never append to a potentially replaced journal inode.
         self.poisoned = true;
         write_privately(path, &bytes)?;
-        self.file = OpenOptions::new().append(true).open(path)?;
+        self.file = Some(OpenOptions::new().append(true).open(path)?);
         self.len = bytes.len() as u64;
+        self.base_revision = base_revision;
+        self.base_hash = *base_hash;
+        self.meta = meta;
         self.poisoned = false;
+        Ok(())
+    }
+
+    fn materialize_with(&mut self, records: &[Record]) -> io::Result<()> {
+        if self.poisoned {
+            return Err(io::Error::other("the journal is broken; further edits cannot be recorded"));
+        }
+        let bytes = journal_bytes(self.base_revision, &self.base_hash, self.meta.as_ref(), records)?;
+        write_privately(&self.path, &bytes)?;
+        self.file = Some(OpenOptions::new().append(true).open(&self.path)?);
+        self.len = bytes.len() as u64;
         Ok(())
     }
 
@@ -413,6 +682,9 @@ impl Journal {
     pub fn append_all(&mut self, records: &[Record]) -> io::Result<()> {
         let fence = self.lock.fence.clone();
         let _held = fence.hold()?;
+        if self.file.is_none() {
+            return self.materialize_with(records);
+        }
         let mut bytes = Vec::new();
         for record in records {
             bytes.extend(record_bytes(record)?);
@@ -421,6 +693,9 @@ impl Journal {
     }
 
     fn append_held(&mut self, record: &Record, write: impl FnOnce(&mut File, &[u8]) -> io::Result<()>) -> io::Result<()> {
+        if self.file.is_none() {
+            return self.materialize_with(std::slice::from_ref(record));
+        }
         let bytes = record_bytes(record)?;
         self.write_held(&bytes, write)
     }
@@ -429,9 +704,10 @@ impl Journal {
         if self.poisoned {
             return Err(io::Error::other("the journal is broken; further edits cannot be recorded"));
         }
-        if let Err(error) = write(&mut self.file, bytes) {
+        let file = self.file.as_mut().ok_or_else(|| io::Error::other("the journal is not materialized"))?;
+        if let Err(error) = write(file, bytes) {
             // A later successful record must not sit behind a torn one.
-            if self.file.set_len(self.len).is_err() {
+            if file.set_len(self.len).is_err() {
                 self.poisoned = true;
             }
             return Err(error);
@@ -441,7 +717,7 @@ impl Journal {
     }
 }
 
-fn journal_bytes(base_revision: Revision, base_hash: &Hash, records: &[Record]) -> io::Result<Vec<u8>> {
+fn journal_bytes(base_revision: Revision, base_hash: &Hash, meta: Option<&Meta>, records: &[Record]) -> io::Result<Vec<u8>> {
     let header = FileHeader {
         magic: MAGIC,
         version: VERSION.into(),
@@ -450,59 +726,199 @@ fn journal_bytes(base_revision: Revision, base_hash: &Hash, records: &[Record]) 
         base_hash: *base_hash,
     };
     let mut bytes = header.as_bytes().to_vec();
+    if let Some(m) = meta {
+        bytes.extend_from_slice(&meta_record_bytes(m)?);
+    }
     for record in records {
         bytes.extend_from_slice(&record_bytes(record)?);
     }
     Ok(bytes)
 }
 
-fn record_bytes(record: &Record) -> io::Result<Vec<u8>> {
-    let payload = encode(record);
+fn frame_payload(payload: &[u8]) -> io::Result<Vec<u8>> {
     if payload.len() > MAX_RECORD {
         return Err(io::Error::other("journal record is too large"));
     }
-    let header = RecordHeader { len: (payload.len() as u32).into(), crc: crc32fast::hash(&payload).into() };
+    let header = RecordHeader { len: (payload.len() as u32).into(), crc: crc32fast::hash(payload).into() };
     let mut buf = Vec::with_capacity(size_of::<RecordHeader>() + payload.len());
     buf.extend_from_slice(header.as_bytes());
-    buf.extend_from_slice(&payload);
+    buf.extend_from_slice(payload);
     Ok(buf)
+}
+
+fn record_bytes(record: &Record) -> io::Result<Vec<u8>> {
+    frame_payload(&encode(record))
+}
+
+fn meta_record_bytes(meta: &Meta) -> io::Result<Vec<u8>> {
+    frame_payload(&encode_meta(meta))
 }
 
 #[derive(Debug)]
 pub struct Found {
     pub base_revision: Revision,
     pub base_hash: Hash,
+    pub meta: Option<Meta>,
     pub records: Vec<Record>,
     /// A partial or corrupt record was found after the last good one.
     pub torn: bool,
 }
 
-/// Read the journal at `path`, if there is one, up to a torn tail. It is
-/// left as it is: opening a document replaces it.
-pub fn read(path: &Path) -> Result<Option<Found>, crate::document::OpenError> {
-    use crate::document::OpenError;
-    let bytes = match fs::read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
+/// Summary of one journal file on disk (`inspect`, `list_dir`).
+#[derive(Debug, Clone)]
+pub struct Info {
+    pub journal_path: PathBuf,
+    pub file_path: Option<String>,
+    pub timestamp_secs: Option<u64>,
+    pub base_hash: Hash,
+    pub saving_hashes: Vec<Hash>,
+    pub has_base_text: bool,
+    pub tx_count: usize,
+    pub torn: bool,
+    pub unreadable: bool,
+    pub locked: bool,
+    pub size_bytes: u64,
+    /// Hex-encoded blake3 digest of the raw journal bytes on disk.
+    pub digest: String,
+}
+
+/// Inspect a journal file on disk without modifying or locking it.
+/// Refuses symlinks and non-regular files.
+pub fn inspect(path: &Path) -> io::Result<Option<Info>> {
+    use rustix::fs::{Mode, OFlags, openat};
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let Some(leaf) = path.file_name() else {
+        return Ok(None);
     };
-    let (header, mut rest) = FileHeader::read_from_prefix(&bytes).map_err(|_| OpenError::BadJournal)?;
-    if header.magic != MAGIC || !(1..=VERSION).contains(&header.version.get()) {
+    let dir_fd = match openat(rustix::fs::CWD, dir, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(e) => return Err(io::Error::from(e)),
+    };
+    let bytes = match read_regular_in_dir(&dir_fd, leaf) {
+        Ok(Some(b)) => b,
+        Ok(None) => return Ok(None),
+        Err(_) => return Ok(None),
+    };
+    let size_bytes = bytes.len() as u64;
+    let digest = hex_hash(&bytes);
+    let locked = is_locked(path).unwrap_or(false);
+    match parse_journal_bytes(&bytes) {
+        Ok(found) => {
+            let tx_count = found.records.iter().filter(|r| matches!(r, Record::Tx { .. })).count();
+            let saving_hashes = found
+                .records
+                .iter()
+                .filter_map(|r| match r {
+                    Record::Saving { hash } => Some(*hash),
+                    _ => None,
+                })
+                .collect();
+            Ok(Some(Info {
+                journal_path: path.to_path_buf(),
+                file_path: found.meta.as_ref().map(|m| m.path.clone()),
+                timestamp_secs: found.meta.as_ref().map(|m| m.timestamp_secs),
+                base_hash: found.base_hash,
+                saving_hashes,
+                has_base_text: found.meta.as_ref().is_some_and(|m| m.base_text.is_some()),
+                tx_count,
+                torn: found.torn,
+                unreadable: false,
+                locked,
+                size_bytes,
+                digest,
+            }))
+        }
+        Err(_) => Ok(Some(Info {
+            journal_path: path.to_path_buf(),
+            file_path: None,
+            timestamp_secs: None,
+            base_hash: [0u8; 32],
+            saving_hashes: Vec::new(),
+            has_base_text: false,
+            tx_count: 0,
+            torn: false,
+            unreadable: true,
+            locked,
+            size_bytes,
+            digest,
+        })),
+    }
+}
+
+/// List all regular `.journal` files in `dir`, inspecting each without locking them.
+pub fn list_dir(dir: &Path) -> io::Result<Vec<Info>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("journal")
+            && let Ok(Some(info)) = inspect(&path)
+        {
+            out.push(info);
+        }
+    }
+    Ok(out)
+}
+
+fn parse_journal_bytes(bytes: &[u8]) -> Result<Found, crate::document::OpenError> {
+    use crate::document::OpenError;
+    let (header, mut rest) = FileHeader::read_from_prefix(bytes).map_err(|_| OpenError::BadJournal)?;
+    let version = header.version.get();
+    if header.magic != MAGIC || !(1..=VERSION).contains(&version) {
         return Err(OpenError::BadJournal);
     }
+    let mut meta = None;
     let mut records = Vec::new();
     let torn = loop {
         if rest.is_empty() {
             break false;
         }
-        let Some((record, after)) = next_record(rest) else { break true };
-        records.push(record);
+        let Some((raw, after)) = next_raw_record(rest, version) else { break true };
+        match raw {
+            RawRecord::Meta(m) => {
+                // Leading metadata record only (before any tx/saving, version >= 3).
+                if !records.is_empty() || meta.is_some() {
+                    break true;
+                }
+                meta = Some(m);
+            }
+            RawRecord::Record(r) => records.push(r),
+        }
         rest = after;
     };
-    Ok(Some(Found { base_revision: header.base_revision.get(), base_hash: header.base_hash, records, torn }))
+    Ok(Found { base_revision: header.base_revision.get(), base_hash: header.base_hash, meta, records, torn })
 }
 
-fn next_record(bytes: &[u8]) -> Option<(Record, &[u8])> {
+/// Read the journal at `path`, if there is one, up to a torn tail, returning
+/// both the parsed journal and the hex blake3 digest of the raw file bytes.
+pub fn read_with_digest(path: &Path) -> Result<Option<(Found, String)>, crate::document::OpenError> {
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let digest = hex_hash(&bytes);
+    parse_journal_bytes(&bytes).map(|found| Some((found, digest)))
+}
+
+/// Read the journal at `path`, if there is one, up to a torn tail. It is
+/// left as it is: opening a document replaces it.
+pub fn read(path: &Path) -> Result<Option<Found>, crate::document::OpenError> {
+    Ok(read_with_digest(path)?.map(|(found, _)| found))
+}
+
+enum RawRecord {
+    Meta(Meta),
+    Record(Record),
+}
+
+fn next_raw_record(bytes: &[u8], version: u32) -> Option<(RawRecord, &[u8])> {
     let (header, rest) = RecordHeader::read_from_prefix(bytes).ok()?;
     let len = header.len.get() as usize;
     if len > MAX_RECORD || len > rest.len() {
@@ -512,7 +928,7 @@ fn next_record(bytes: &[u8]) -> Option<(Record, &[u8])> {
     if crc32fast::hash(payload) != header.crc.get() {
         return None;
     }
-    Some((decode(payload)?, rest))
+    Some((decode_raw(payload, version)?, rest))
 }
 
 fn split_at_revision(found: &Found, target: Revision) -> io::Result<usize> {
@@ -983,9 +1399,26 @@ const TAG_SAVING: u8 = 2;
 /// operation's runtime and serial. Journals written before operations
 /// have only `TAG_TX`, whose transactions were made in none.
 const TAG_TX_IN: u8 = 3;
+/// Journal metadata: file path, timestamp, and optional base-text snapshot.
+const TAG_META: u8 = 4;
 const OP_RETAIN: u8 = 0;
 const OP_DELETE: u8 = 1;
 const OP_INSERT: u8 = 2;
+
+fn encode_meta(meta: &Meta) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(TAG_META);
+    put_str(&mut out, &meta.path);
+    out.extend_from_slice(&meta.timestamp_secs.to_le_bytes());
+    match &meta.base_text {
+        Some(text) => {
+            out.push(1);
+            put_str(&mut out, text);
+        }
+        None => out.push(0),
+    }
+    out
+}
 
 fn encode(record: &Record) -> Vec<u8> {
     let mut out = Vec::new();
@@ -1064,10 +1497,20 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn decode(payload: &[u8]) -> Option<Record> {
+fn decode_raw(payload: &[u8], version: u32) -> Option<RawRecord> {
     let mut r = Reader(payload);
-    let record = match r.u8()? {
-        tag @ (TAG_TX | TAG_TX_IN) => {
+    let raw = match r.u8()? {
+        TAG_META if version >= 3 => {
+            let path = r.str()?.to_string();
+            let timestamp_secs = r.u64()?;
+            let base_text = match r.u8()? {
+                0 => None,
+                1 => Some(r.str()?.to_string()),
+                _ => return None,
+            };
+            RawRecord::Meta(Meta { path, timestamp_secs, base_text })
+        }
+        tag @ (TAG_TX | TAG_TX_IN) if tag == TAG_TX || version >= 2 => {
             let base = r.u64()?;
             let kind = match r.u8()? {
                 0 => Kind::Edit,
@@ -1102,12 +1545,12 @@ fn decode(payload: &[u8]) -> Option<Record> {
             }
             let changes = ChangeSet::from_edits(pos, edits).ok()?;
             let operation = if tag == TAG_TX_IN { Some(OperationId { runtime: r.u64()?, serial: r.u64()? }) } else { None };
-            Record::Tx { tx: Transaction { base, actor, changes, group, operation }, kind }
+            RawRecord::Record(Record::Tx { tx: Transaction { base, actor, changes, group, operation }, kind })
         }
-        TAG_SAVING => Record::Saving { hash: r.bytes(32)?.try_into().ok()? },
+        TAG_SAVING => RawRecord::Record(Record::Saving { hash: r.bytes(32)?.try_into().ok()? }),
         _ => return None,
     };
-    r.0.is_empty().then_some(record)
+    r.0.is_empty().then_some(raw)
 }
 
 #[cfg(test)]
@@ -1467,7 +1910,9 @@ mod tests {
         let mut journal = Journal::create(&path, 0, &hash(b"base")).unwrap();
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&path), 0o600);
-        journal.reset(&path, 1, &hash(b"next")).unwrap();
+        journal.reset(&path, 1, &hash(b"next"), None).unwrap();
+        assert!(!path.exists());
+        journal.append(&Record::Saving { hash: hash(b"after") }).unwrap();
         assert_eq!(mode(&path), 0o600);
     }
 
@@ -1521,14 +1966,14 @@ mod tests {
         let path = dir.path().join("journal");
         let mut journal = Journal::create(&path, 0, &hash(b"base")).unwrap();
         // A read-only descriptor cannot write or truncate.
-        journal.file = File::open(&path).unwrap();
+        journal.file = Some(File::open(&path).unwrap());
         let record = Record::Saving { hash: hash(b"save") };
         assert!(journal.append(&record).is_err());
         assert!(journal.poisoned);
         assert!(journal.append(&record).unwrap_err().to_string().contains("broken"));
         assert!(
             journal
-                .save_checked(&path, 0, &hash(b"save"), false, || Ok::<(), io::Error>(()), || Ok(()))
+                .save_checked(&path, 0, &hash(b"save"), false, None, || Ok::<(), io::Error>(()), || Ok(()))
                 .unwrap_err()
                 .to_string()
                 .contains("broken")

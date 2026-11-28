@@ -203,6 +203,15 @@ pub enum Place {
     Remote(String),
 }
 
+impl Place {
+    pub fn display_path(&self) -> String {
+        match self {
+            Place::File(p) => p.to_string_lossy().into_owned(),
+            Place::Remote(s) => s.clone(),
+        }
+    }
+}
+
 /// How a stored document's unsaved edits are retained on disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Retention {
@@ -672,6 +681,50 @@ impl From<io::Error> for OpenError {
     }
 }
 
+/// Conflict identity captured under the journal lock when `open_with_journal`
+/// returns `OpenError::JournalMismatch`.
+#[derive(Debug, Clone)]
+pub struct JournalConflict {
+    pub journal_path: PathBuf,
+    pub digest: String,
+    pub has_base_text: bool,
+}
+
+thread_local! {
+    static LAST_CONFLICT: std::cell::RefCell<Option<JournalConflict>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Take the conflict identity recorded under the lock by the most recent
+/// `OpenError::JournalMismatch` on this thread, if any.
+pub fn take_last_journal_conflict() -> Option<JournalConflict> {
+    LAST_CONFLICT.with(|c| c.borrow_mut().take())
+}
+
+/// Text reconstructed by replaying a journal against its stored base snapshot.
+#[derive(Debug, Clone)]
+pub struct RecoveredJournal {
+    pub path: Option<String>,
+    pub base_text: String,
+    pub recovered_text: String,
+    pub tx_count: usize,
+    pub torn: bool,
+}
+
+/// Replay `records` starting from `base_text` at `base_revision`.
+fn replay_on_base(base_text: &str, base_revision: Revision, records: &[Record]) -> Result<(String, usize), OpenError> {
+    let mut doc = Document::new(base_text);
+    doc.first = base_revision;
+    doc.saved = base_revision;
+    let mut tx_count = 0;
+    for record in records {
+        if let Record::Tx { tx, kind } = record {
+            doc.replay(tx.clone(), *kind).map_err(|_| OpenError::BadJournal)?;
+            tx_count += 1;
+        }
+    }
+    Ok((doc.text.to_string(), tx_count))
+}
+
 impl Document {
     /// An in-memory document, not stored anywhere.
     pub fn new(text: &str) -> Document {
@@ -864,6 +917,131 @@ impl Document {
         }
     }
 
+    /// Reconstruct the unsaved text in `journal_path` by replaying its
+    /// transactions on its stored base snapshot, without modifying disk.
+    /// Returns `Ok(None)` when the journal does not exist or has no stored
+    /// base snapshot (legacy v1/v2 journals or files over `MAX_BASE_SNAPSHOT`).
+    pub fn recover_journal_text(journal_path: &Path) -> Result<Option<RecoveredJournal>, OpenError> {
+        let Some(found) = journal::read(journal_path)? else {
+            return Ok(None);
+        };
+        let Some(meta) = found.meta else {
+            return Ok(None);
+        };
+        let Some(base_text) = meta.base_text else {
+            return Ok(None);
+        };
+        let (recovered_text, tx_count) = replay_on_base(&base_text, found.base_revision, &found.records)?;
+        Ok(Some(RecoveredJournal { path: Some(meta.path), base_text, recovered_text, tx_count, torn: found.torn }))
+    }
+
+    /// Open a pinned canonical `path`, discarding any existing journal at
+    /// `journal_path` and starting a clean lazy journal from the file on disk.
+    ///
+    /// Refuses symlinks, non-regular files, and files that are not journals.
+    /// When `expected_digest` is provided, verifies under the journal lock that
+    /// the on-disk journal bytes still match that digest before discarding.
+    pub fn open_pinned_discarding_journal(path: &Path, journal_path: &Path, expected_digest: Option<&str>) -> Result<Document, OpenError> {
+        verify_pinned_path(path, "opening")?;
+        // Check leaf without following symlinks before locking or modifying.
+        let _ = journal::read_regular_no_follow(journal_path)?;
+        let journal_path = file_path(journal_path)?;
+        let lock = journal::Lock::acquire(&journal_path)?;
+        let existing = journal::read_regular_no_follow(&journal_path)?;
+        if let Some(ref raw) = existing {
+            if !journal::has_magic(raw) {
+                return Err(OpenError::Io(io::Error::other("refusing to discard a file that is not an edit journal")));
+            }
+            if let Some(exp) = expected_digest
+                && journal::hex_hash(raw) != exp
+            {
+                return Err(OpenError::Io(io::Error::other("the journal changed since the conflict was reported; open the file again")));
+            }
+        } else if expected_digest.is_some() {
+            return Err(OpenError::Io(io::Error::other("the journal changed since the conflict was reported; open the file again")));
+        }
+        let bytes = read_pinned_bytes(path, None, "opening")?;
+        let disk_hash = bytes.as_ref().map(|b| journal::hash(b));
+        let disk_len = bytes.as_ref().map(|b| b.len() as u64);
+        let text = String::from_utf8(bytes.unwrap_or_default()).map_err(|_| OpenError::NotUtf8)?;
+        let hash = journal::hash(text.as_bytes());
+        let place = Place::File(path.to_path_buf());
+        let meta = journal::Meta::new(place.display_path(), &text);
+        let mut doc = Document::new(&text);
+        let journal = Journal::open_lazy(&journal_path, 0, &hash, Some(meta), &[], lock)?;
+        doc.storage = Some(Storage {
+            place,
+            journal: Some(JournalState { path: journal_path, journal }),
+            fence: journal::Fence::current(),
+            disk_hash,
+            disk_len,
+            decoded: false,
+            location_gen: 0,
+        });
+        Ok(doc)
+    }
+
+    /// Open a pinned canonical `path`, replaying the stale journal's stored
+    /// base snapshot and applying the recovered text as a single unsaved edit
+    /// on top of the current file on disk (so saving writes it cleanly and undo
+    /// reverts to the file on disk).
+    ///
+    /// Replaces the old journal atomically with the new base and replacement
+    /// transaction under one lock and fence, so a failure before publication
+    /// leaves the original journal intact. When `expected_digest` is provided,
+    /// verifies under the lock that the journal has not changed since the
+    /// conflict was reported.
+    pub fn open_pinned_recovering_journal(
+        path: &Path,
+        journal_path: &Path,
+        actor: &Actor,
+        expected_digest: Option<&str>,
+    ) -> Result<Document, OpenError> {
+        verify_pinned_path(path, "opening")?;
+        let _ = journal::read_regular_no_follow(journal_path)?;
+        let journal_path = file_path(journal_path)?;
+        let lock = journal::Lock::acquire(&journal_path)?;
+        if let Some(exp) = expected_digest {
+            let raw = journal::read_regular_no_follow(&journal_path)?.ok_or_else(|| {
+                OpenError::Io(io::Error::other("the journal changed since the conflict was reported; open the file again"))
+            })?;
+            if journal::hex_hash(&raw) != exp {
+                return Err(OpenError::Io(io::Error::other("the journal changed since the conflict was reported; open the file again")));
+            }
+        }
+        let recovered = Self::recover_journal_text(&journal_path)?.ok_or(OpenError::JournalMismatch)?;
+        let bytes = read_pinned_bytes(path, None, "opening")?;
+        let disk_hash = bytes.as_ref().map(|b| journal::hash(b));
+        let disk_len = bytes.as_ref().map(|b| b.len() as u64);
+        let text = String::from_utf8(bytes.unwrap_or_default()).map_err(|_| OpenError::NotUtf8)?;
+        let hash = journal::hash(text.as_bytes());
+        let place = Place::File(path.to_path_buf());
+        let meta = journal::Meta::new(place.display_path(), &text);
+        let mut doc = Document::new(&text);
+        let pending_tx = if recovered.recovered_text != text {
+            let tx = doc.edit(actor, [(0..doc.len(), recovered.recovered_text)]).expect("whole text is a valid range");
+            doc.check(&tx).map_err(|e| OpenError::Io(io::Error::other(e.to_string())))?;
+            Some(tx)
+        } else {
+            None
+        };
+        let records: Vec<Record> = pending_tx.iter().map(|tx| Record::Tx { tx: tx.clone(), kind: Kind::Edit }).collect();
+        let journal = Journal::open_lazy(&journal_path, 0, &hash, Some(meta), &records, lock)?;
+        if let Some(tx) = pending_tx {
+            doc.commit(tx, Kind::Edit);
+        }
+        doc.storage = Some(Storage {
+            place,
+            journal: Some(JournalState { path: journal_path, journal }),
+            fence: journal::Fence::current(),
+            disk_hash,
+            disk_len,
+            decoded: false,
+            location_gen: 0,
+        });
+        Ok(doc)
+    }
+
     fn open_with_journal(
         place: Place,
         disk_hash: Option<journal::Hash>,
@@ -873,12 +1051,14 @@ impl Document {
         lock: journal::Lock,
         decoded: bool,
     ) -> Result<(Document, Recovery), OpenError> {
+        LAST_CONFLICT.with(|c| *c.borrow_mut() = None);
         let hash = journal::hash(text.as_bytes());
+        let meta = journal::Meta::new(place.display_path(), &text);
         let mut doc = Document::new(&text);
         let mut unsaved = Vec::new();
-        let recovery = match journal::read(&journal_path)? {
+        let recovery = match journal::read_with_digest(&journal_path)? {
             None => Recovery::Clean,
-            Some(found) => {
+            Some((found, found_digest)) => {
                 // Replay from the journal's base, or from the last save that
                 // completed (the file then holds that save's text).
                 let start = found.records.iter().rposition(|r| matches!(r, Record::Saving { hash: h } if *h == hash));
@@ -887,7 +1067,32 @@ impl Document {
                     None if found.base_hash == hash => (0, found.base_revision),
                     // No unsaved edits: the file changed elsewhere is the text.
                     None if count_tx(&found.records) == 0 => (found.records.len(), found.base_revision),
-                    None => return Err(OpenError::JournalMismatch),
+                    None => {
+                        // If the journal stored its base snapshot, check whether
+                        // the edits already match the current disk text, or (when
+                        // no Saving marker intervened) were a net no-op back to
+                        // the original base (e.g. edited then undone).
+                        let has_saving = found.records.iter().any(|r| matches!(r, Record::Saving { .. }));
+                        let net_clean = found
+                            .meta
+                            .as_ref()
+                            .and_then(|m| m.base_text.as_deref())
+                            .and_then(|base| replay_on_base(base, found.base_revision, &found.records).ok())
+                            .is_some_and(|(replayed, _)| {
+                                let rh = journal::hash(replayed.as_bytes());
+                                rh == hash || (!has_saving && rh == found.base_hash)
+                            });
+                        if net_clean {
+                            (found.records.len(), found.base_revision)
+                        } else {
+                            let has_base_text = found.meta.as_ref().is_some_and(|m| m.base_text.is_some());
+                            LAST_CONFLICT.with(|c| {
+                                *c.borrow_mut() =
+                                    Some(JournalConflict { journal_path: journal_path.clone(), digest: found_digest, has_base_text });
+                            });
+                            return Err(OpenError::JournalMismatch);
+                        }
+                    }
                 };
                 doc.first = first;
                 doc.saved = first;
@@ -903,9 +1108,9 @@ impl Document {
                 }
             }
         };
-        // Start a fresh journal from the file. Recovered edits stay unsaved:
-        // they are recorded again after the journal's base.
-        let journal = Journal::create_with(&journal_path, doc.first, &hash, &unsaved, lock)?;
+        // Start a fresh lazy journal from the file: clean opens leave no
+        // journal file on disk; recovered edits stay unsaved on disk right away.
+        let journal = Journal::open_lazy(&journal_path, doc.first, &hash, Some(meta), &unsaved, lock)?;
         doc.storage = Some(Storage {
             place,
             journal: Some(JournalState { path: journal_path, journal }),
@@ -1359,9 +1564,10 @@ impl Document {
                 Err(e) => Err(e.into()),
             }
         };
+        let next_meta = Some(journal::Meta::new(path.to_string_lossy().into_owned(), &saved_text.to_string()));
         match &mut s.journal {
             Some(j) => {
-                j.journal.save_checked(&j.path, revision, &text_hash, revision != head, check, || write_target(false))?;
+                j.journal.save_checked(&j.path, revision, &text_hash, revision != head, next_meta, check, || write_target(false))?;
             }
             None => {
                 let _held = s.fence.hold()?;
@@ -1427,9 +1633,10 @@ impl Document {
         }
         s.place = Place::File(r.path);
         s.location_gen += 1;
+        let display_path = s.place.display_path();
         match (s.journal.as_mut(), r.journal, r.lock) {
             (Some(j), Some(new_path), Some(lock)) => {
-                j.journal.move_to(&j.path, &new_path, lock)?;
+                j.journal.move_to(&j.path, &new_path, lock, Some(display_path))?;
                 j.path = new_path;
                 Ok(())
             }
@@ -1508,8 +1715,9 @@ impl Document {
         let s = self.storage.as_mut().ok_or_else(|| io::Error::other("the document has no file"))?;
         s.disk_hash = Some(written_disk_hash);
         s.disk_len = Some(save.disk_len);
+        let next_meta = Some(journal::Meta::new(s.place.display_path(), &self.saved_text.to_string()));
         match &mut s.journal {
-            Some(j) => j.journal.checkpoint(&j.path, save.revision, &save.text_hash),
+            Some(j) => j.journal.checkpoint(&j.path, save.revision, &save.text_hash, next_meta),
             None => Ok(()),
         }
     }
@@ -1647,13 +1855,14 @@ impl Document {
             return Ok(false);
         }
         let hash = journal::hash(text.as_bytes());
+        let next_meta = Some(journal::Meta::new(s.place.display_path(), &text));
         let tx = Transaction { operation, ..self.edit(actor, [(0..self.len(), text)]).expect("the whole text is a range of it") };
         // The journal starts again from the file, as at open; first, so
         // that a failure changes nothing.
         let next = self.revision() + 1;
         let s = self.storage.as_mut().expect("checked above");
         if let Some(j) = &mut s.journal {
-            j.journal.reset(&j.path, next, &hash)?;
+            j.journal.reset(&j.path, next, &hash, next_meta)?;
         }
         s.disk_hash = disk_hash;
         s.disk_len = raw_bytes.map(|b| b.len() as u64);
@@ -2081,17 +2290,39 @@ mod tests {
     fn a_journal_of_the_first_version_is_recovered() {
         let me = actor("me");
         let (_dir, path, journal) = stored("a");
-        let (mut doc, _) = Document::open(&path, &journal).unwrap();
-        edit(&mut doc, &me, 1..1, "b");
-        drop(doc);
-        // As written before operations: version 1, its records the same.
-        let mut bytes = fs::read(&journal).unwrap();
-        bytes[8..12].copy_from_slice(&1u32.to_le_bytes());
-        fs::write(&journal, &bytes).unwrap();
+        // Genuine v1 journal: version 1 header + TAG_TX only (no TAG_META).
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"TXJOURNL");
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        raw.extend_from_slice(&0u64.to_le_bytes());
+        raw.extend_from_slice(&journal::hash(b"a"));
+        // Build TAG_TX payload: insert "b" at byte 1 of "a" (len 1).
+        let mut payload = Vec::new();
+        payload.push(1u8); // TAG_TX
+        payload.extend_from_slice(&0u64.to_le_bytes()); // base = 0
+        payload.push(0u8); // Kind::Edit
+        payload.push(0u8); // Group::New
+        payload.extend_from_slice(&(me.len() as u32).to_le_bytes());
+        payload.extend_from_slice(me.as_bytes());
+        payload.extend_from_slice(&2u32.to_le_bytes()); // 2 ops: Retain(1), Insert("b")
+        payload.push(0u8); // OP_RETAIN
+        payload.extend_from_slice(&1u64.to_le_bytes());
+        payload.push(2u8); // OP_INSERT
+        payload.extend_from_slice(&1u32.to_le_bytes());
+        payload.extend_from_slice(b"b");
+        raw.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        raw.extend_from_slice(&crc32fast::hash(&payload).to_le_bytes());
+        raw.extend_from_slice(&payload);
+        fs::write(&journal, &raw).unwrap();
+
         let (doc, recovery) = Document::open(&path, &journal).unwrap();
         assert_eq!((doc.text().to_string(), recovery), ("ab".into(), Recovery::Replayed { transactions: 1, torn: false }));
-        // Opening wrote it again, as the version this reads.
-        assert_eq!(fs::read(&journal).unwrap()[8..12], 2u32.to_le_bytes());
+        // Opening wrote it again, as version 3 with metadata.
+        assert_eq!(fs::read(&journal).unwrap()[8..12], 3u32.to_le_bytes());
+        let info = journal::inspect(&journal).unwrap().unwrap();
+        assert!(info.has_base_text);
+        assert_eq!(info.file_path.as_deref(), Some(path.to_str().unwrap()));
     }
 
     #[test]
@@ -2105,6 +2336,10 @@ mod tests {
         fs::rename(&path, &moved).unwrap();
         doc.relocate(r).unwrap();
         assert!(!journal.exists());
+        // Moved dirty journal persists the new file path in its metadata.
+        let moved_canon = dir.path().canonicalize().unwrap().join("g.txt");
+        let info = journal::inspect(&moved_journal).unwrap().unwrap();
+        assert_eq!(info.file_path.as_deref(), Some(moved_canon.to_str().unwrap()));
         edit(&mut doc, &me, 2..2, "c");
         drop(doc);
         let (mut doc, recovery) = Document::open(&moved, &moved_journal).unwrap();
@@ -2123,9 +2358,11 @@ mod tests {
         let (mut there, _) = Document::open(&other, &other_journal).unwrap();
         edit(&mut there, &me, 1..1, "h");
         drop(there);
-        let (doc, _) = Document::open(&path, &journal).unwrap();
+        let (mut doc, _) = Document::open(&path, &journal).unwrap();
+        edit(&mut doc, &me, 1..1, "x");
         assert!(doc.prepare_relocation(&other, &other_journal).is_err());
         assert!(journal.exists());
+        assert!(other_journal.exists());
     }
 
     #[test]
@@ -2139,6 +2376,157 @@ mod tests {
         let kept = fs::read(&journal).unwrap();
         assert!(matches!(Document::open(&path, &journal), Err(OpenError::JournalMismatch)));
         assert_eq!(fs::read(&journal).unwrap(), kept);
+    }
+
+    #[test]
+    fn lazy_journal_lifecycle_and_net_noop_recovery() {
+        let me = actor("me");
+        let (_dir, path, journal) = stored("hello");
+        // Clean open does not create a journal file on disk.
+        let (mut doc, _) = Document::open(&path, &journal).unwrap();
+        assert!(!journal.exists());
+        // First edit materializes it with v3 metadata.
+        edit(&mut doc, &me, 5..5, " world");
+        assert!(journal.exists());
+        let info = journal::inspect(&journal).unwrap().unwrap();
+        assert_eq!(info.file_path.as_deref(), Some(path.to_str().unwrap()));
+        assert!(info.has_base_text);
+        assert_eq!(info.tx_count, 1);
+        // Save removes the journal file.
+        doc.save().unwrap();
+        assert!(!journal.exists());
+        // Edit then undo, then drop + external file change: net no-op opens
+        // cleanly without JournalMismatch and removes the stale journal.
+        edit(&mut doc, &me, 0..0, "temp");
+        assert!(journal.exists());
+        doc.undo(&me).unwrap();
+        assert!(!doc.is_dirty());
+        drop(doc);
+        fs::write(&path, "changed externally").unwrap();
+        let (doc, recovery) = Document::open(&path, &journal).unwrap();
+        assert_eq!(recovery, Recovery::Clean);
+        assert_eq!(doc.text().to_string(), "changed externally");
+        assert!(!journal.exists());
+    }
+
+    #[test]
+    fn mismatched_journal_can_be_recovered_or_discarded() {
+        let me = actor("me");
+        let (_dir, path, journal) = stored("line1\nline2\n");
+        let (mut doc, _) = Document::open(&path, &journal).unwrap();
+        edit(&mut doc, &me, 6..6, "unsaved\n");
+        drop(doc);
+        fs::write(&path, "line1\nexternal\n").unwrap();
+        assert!(matches!(Document::open(&path, &journal), Err(OpenError::JournalMismatch)));
+
+        // Inspect/replay without touching disk.
+        let rec = Document::recover_journal_text(&journal).unwrap().unwrap();
+        assert_eq!(rec.base_text, "line1\nline2\n");
+        assert_eq!(rec.recovered_text, "line1\nunsaved\nline2\n");
+
+        // Recover into buffer: dirty against current disk, undo reverts to disk.
+        let digest = journal::inspect(&journal).unwrap().unwrap().digest;
+        let mut recovered = Document::open_pinned_recovering_journal(&path, &journal, &me, Some(&digest)).unwrap();
+        assert!(recovered.is_dirty());
+        assert_eq!(recovered.text().to_string(), "line1\nunsaved\nline2\n");
+        recovered.undo(&me).unwrap();
+        assert_eq!(recovered.text().to_string(), "line1\nexternal\n");
+        assert!(!recovered.is_dirty());
+        recovered.save().unwrap();
+        drop(recovered);
+        assert!(!journal.exists());
+
+        // Discard path: create another conflict, verify stale digest is refused,
+        // then discard with the current digest.
+        let (mut doc, _) = Document::open(&path, &journal).unwrap();
+        edit(&mut doc, &me, 0..0, "stale ");
+        drop(doc);
+        fs::write(&path, "fresh\n").unwrap();
+        assert!(matches!(Document::open(&path, &journal), Err(OpenError::JournalMismatch)));
+        assert!(Document::open_pinned_discarding_journal(&path, &journal, Some("wrong-digest")).is_err());
+        assert!(journal.exists());
+        let digest2 = journal::inspect(&journal).unwrap().unwrap().digest;
+        let clean = Document::open_pinned_discarding_journal(&path, &journal, Some(&digest2)).unwrap();
+        assert!(!clean.is_dirty());
+        assert_eq!(clean.text().to_string(), "fresh\n");
+        assert!(!journal.exists());
+    }
+
+    #[test]
+    fn interrupted_save_then_edit_back_to_original_base_is_not_discarded() {
+        let me = actor("me");
+        let (_dir, path, journal) = stored("A");
+        let (mut doc, _) = Document::open(&path, &journal).unwrap();
+        // Edit A -> B, record Saving(B) without checkpointing, then edit B -> A.
+        edit(&mut doc, &me, 0..1, "B");
+        let rev_b = doc.revision();
+        let hash_b = journal::hash(b"B");
+        doc.storage.as_mut().unwrap().journal.as_mut().unwrap().journal.record_saving_at(&journal, rev_b, &hash_b, false).unwrap();
+        edit(&mut doc, &me, 0..1, "A");
+        drop(doc);
+        // External writer puts C on disk. Replay ends at A, which matches the
+        // original base, NOT the saved B — must preserve the conflict!
+        fs::write(&path, "C").unwrap();
+        assert!(matches!(Document::open(&path, &journal), Err(OpenError::JournalMismatch)));
+        assert!(journal.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recovery_failure_leaves_original_journal_intact() {
+        use std::os::unix::fs::PermissionsExt;
+        let me = actor("me");
+        let (_dir, path, journal) = stored("base");
+        let (mut doc, _) = Document::open(&path, &journal).unwrap();
+        edit(&mut doc, &me, 4..4, "+unsaved");
+        drop(doc);
+        fs::write(&path, "external").unwrap();
+        let original = fs::read(&journal).unwrap();
+
+        // Make the journal directory read-only: Lock::acquire succeeds on the
+        // existing .lock file, and failure occurs during atomic replacement
+        // staging/publication — the original journal must remain intact.
+        let jdir = journal.parent().unwrap();
+        fs::set_permissions(jdir, fs::Permissions::from_mode(0o500)).unwrap();
+        let res = Document::open_pinned_recovering_journal(&path, &journal, &me, None);
+        fs::set_permissions(jdir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(res, Err(OpenError::Io(ref e)) if e.kind() == io::ErrorKind::PermissionDenied));
+        assert_eq!(fs::read(&journal).unwrap(), original);
+        assert_eq!(Document::recover_journal_text(&journal).unwrap().unwrap().recovered_text, "base+unsaved");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_in_dir_refuses_symlinks_nonempty_and_keeps_lock_inode() {
+        use std::os::unix::fs::symlink;
+        let me = actor("me");
+        let (dir, path, journal) = stored("a");
+        let (mut doc, _) = Document::open(&path, &journal).unwrap();
+        edit(&mut doc, &me, 1..1, "b");
+        drop(doc);
+
+        let jdir = journal.parent().unwrap();
+        let jleaf = journal.file_name().unwrap();
+        // require_empty refuses a non-empty journal.
+        assert!(!journal::remove_in_dir(jdir, jleaf, true).unwrap());
+        assert!(journal.exists());
+
+        // Explicit removal deletes the journal payload but keeps the .lock inode.
+        let lock_path = jdir.join(format!("{}.lock", jleaf.to_str().unwrap()));
+        let lock_ino_before = std::os::unix::fs::MetadataExt::ino(&fs::metadata(&lock_path).unwrap());
+        assert!(journal::remove_in_dir(jdir, jleaf, false).unwrap());
+        assert!(!journal.exists());
+        assert!(lock_path.exists());
+        let lock_ino_after = std::os::unix::fs::MetadataExt::ino(&fs::metadata(&lock_path).unwrap());
+        assert_eq!(lock_ino_before, lock_ino_after);
+
+        // Symlink named *.journal is refused and target is untouched.
+        let victim = dir.path().join("victim.txt");
+        fs::write(&victim, "keep").unwrap();
+        let link = jdir.join("evil.journal");
+        symlink(&victim, &link).unwrap();
+        assert!(journal::remove_in_dir(jdir, std::ffi::OsStr::new("evil.journal"), false).is_err());
+        assert_eq!(fs::read(&victim).unwrap(), b"keep");
     }
 
     #[test]
@@ -2180,8 +2568,11 @@ mod tests {
         let (_dir, path, journal) = stored("old");
         let (mut doc, _) = Document::open(&path, &journal).unwrap();
         assert!(!doc.reload(&me).unwrap());
+        // With an on-disk journal (edited then undone so reload is allowed),
+        // failing to clear the journal on a read-only dir changes nothing.
+        edit(&mut doc, &me, 0..0, "x");
+        doc.undo(&me).unwrap();
         fs::write(&path, "new text").unwrap();
-        // Failing to start the journal again changes nothing.
         let dir = path.parent().unwrap();
         let mode = |m| fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(m)).unwrap();
         mode(0o500);

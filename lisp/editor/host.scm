@@ -152,9 +152,19 @@ are left out."
          ;; A file on another machine is not: connecting would hold the
          ;; restart up. Its unsaved edits wait in its journal for it to
          ;; be opened again.
+         (reported (make-hash-table))
          (open (lambda (path)
                  (and (not (remote-path? path))
-                      (guard (e (#t #f))
+                      (guard (e ((journal-mismatch? e)
+                                 (unless (hash-table-ref/default reported path #f)
+                                   (hash-table-set! reported path #t)
+                                   (let ((reason (if (string-contains (error-object-message e) "unreadable")
+                                                     "journal is unreadable"
+                                                     "journal conflicts with file on disk")))
+                                     (message! s (string-append "Skipped " (abbreviate-path path)
+                                                                ": " reason " (open it or run M-x journals)"))))
+                                 #f)
+                                (#t #f))
                         (and (not (private-path? path))
                              (file-document path))))))
          (view-at (lambda (d anchor head scroll)

@@ -78,6 +78,11 @@ fn state_dir() -> std::io::Result<PathBuf> {
         .ok_or_else(|| std::io::Error::other("no XDG_STATE_HOME or HOME"))
 }
 
+/// The directory where edit journals live, without creating it.
+pub fn journals_dir_ro() -> std::io::Result<PathBuf> {
+    Ok(state_dir()?.join("techne/journals"))
+}
+
 fn journal_named_in(state: &Path, path: &Path) -> std::io::Result<PathBuf> {
     let hash = techne_text::journal::hash(path.as_os_str().as_encoded_bytes());
     let name: String = hash[..12].iter().map(|b| format!("{b:02x}")).collect();
