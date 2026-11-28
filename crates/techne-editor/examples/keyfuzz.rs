@@ -268,13 +268,10 @@ fn start(c: &Corpus) -> Runtime {
     // Compile the probes before user code can shadow names such as `quote`.
     // Recompiling their bodies after an evaluation would use those bindings.
     rt.eval(
-        "(define (keyfuzz-before-key)
-           (let ((s (current-session)))
-             (sset! s 'ran-user-code #f)
-             (sset! s 'repeated-keys 0)
-             (sset! s 'completion-token (+ 1 (or (sget s 'completion-token) 0)))
-             (sset! s 'which-key-token (+ 1 (or (sget s 'which-key-token) 0))))
-           (collect-garbage))
+        "(sset! (current-session) 'no-idle-timers #t)
+         (define (keyfuzz-before-key)
+           (sset! (current-session) 'ran-user-code #f)
+           (sset! (current-session) 'repeated-keys 0) (collect-garbage))
          (define (keyfuzz-this-command) (sget (current-session) 'this-command))
          (define (keyfuzz-ran-user-code) (sget (current-session) 'ran-user-code))
          (define (keyfuzz-repeated-keys) (or (sget (current-session) 'repeated-keys) 0))

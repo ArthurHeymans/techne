@@ -254,7 +254,7 @@ With none selected, close the popup and do what RET does without it."
                 (token (+ 1 (or (sget s 'completion-token) 0)))
                 (revision (document-revision d)))
            (sset! s 'completion-token token)
-           (when (>= word completion-auto-prefix)
+           (when (and (not (sget s 'no-idle-timers)) (>= word completion-auto-prefix))
              (spawn (lambda ()
                       (sleep completion-auto-delay)
                       (when (and (eqv? (sget s 'completion-token) token) (not (popup s))
