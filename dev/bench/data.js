@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795879364481,
+  "lastUpdate": 1795879366192,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -69608,6 +69608,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 384436147,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 105062,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "c48ce1a9175c36853a54ca1a699d9e931e3909a9",
+          "message": "Merge pull request #434 from ArthurHeymans/perf/matcher-regexp-fast\n\nUse regex-automata directly on slices in matcher and search",
+          "timestamp": "2026-11-28T16:18:24+01:00",
+          "tree_id": "cfce9589b5610b6aecc9c2c22cbf1fc1d191afeb",
+          "url": "https://github.com/ArthurHeymans/techne/commit/c48ce1a9175c36853a54ca1a699d9e931e3909a9"
+        },
+        "date": 1795879366145,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 449241456,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 384434725,
             "unit": "instructions"
           },
           {
