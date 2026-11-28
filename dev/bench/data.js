@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795880692576,
+  "lastUpdate": 1795880694668,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -69956,6 +69956,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 384434725,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 105062,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "13d8216933322d2f3cc6cfca2f32168d24d4edec",
+          "message": "Merge pull request #435 from ArthurHeymans/perf/matcher-dot-prefilter\n\nPrefilter dot-only regexes in matcher by longest required literal",
+          "timestamp": "2026-11-28T16:40:44+01:00",
+          "tree_id": "3c99c23a8e34f32258179f3cc3694a8a6017a7f8",
+          "url": "https://github.com/ArthurHeymans/techne/commit/13d8216933322d2f3cc6cfca2f32168d24d4edec"
+        },
+        "date": 1795880694611,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 449241145,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 384433772,
             "unit": "instructions"
           },
           {
