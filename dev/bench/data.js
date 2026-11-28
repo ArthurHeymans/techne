@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795881777260,
+  "lastUpdate": 1795881779334,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -70309,6 +70309,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor Lisp loaded",
             "value": 105062,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "6962310ff6ccb74fe70fc28acfad83035bbf6176",
+          "message": "Merge pull request #425 from ArthurHeymans/editor/embark-actions\n\nAdd single-key target action prompter and Embark-inspired actions",
+          "timestamp": "2026-11-28T16:59:05+01:00",
+          "tree_id": "874960d2e9e22a721ae3692b901f7134a1f77a47",
+          "url": "https://github.com/ArthurHeymans/techne/commit/6962310ff6ccb74fe70fc28acfad83035bbf6176"
+        },
+        "date": 1795881779272,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 452499917,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 387712459,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 105493,
             "unit": "data"
           }
         ]
