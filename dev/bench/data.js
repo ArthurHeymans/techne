@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795872981016,
+  "lastUpdate": 1795872982642,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -68564,6 +68564,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 631848415,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 104469,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "distinct": true,
+          "id": "ebfcf577a7e9b597eb5b8eff09fa56d174e80d2d",
+          "message": "keyfuzz: remove eldoc and which-key idle-timer hooks under callgrind\n\neldoc-after-key (300 ms) and which-key-after-key (1000 ms) also spawn\nwall-clock sleep timers on keystrokes that can expire mid-snapshot\nunder callgrind on loaded CI runners. Remove those after-key hooks in\nkeyfuzz::start() so keystroke instruction counts stay deterministic.",
+          "timestamp": "2026-11-28T14:31:38+01:00",
+          "tree_id": "6a8b4ae5c0a48f7201e984b54084feae5ae31dc1",
+          "url": "https://github.com/ArthurHeymans/techne/commit/ebfcf577a7e9b597eb5b8eff09fa56d174e80d2d"
+        },
+        "date": 1795872982575,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 696691007,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 631848088,
             "unit": "instructions"
           },
           {
