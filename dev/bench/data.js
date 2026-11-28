@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795871309441,
+  "lastUpdate": 1795871311604,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -68221,6 +68221,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor Lisp loaded",
             "value": 104459,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "distinct": true,
+          "id": "da4fb032ecba1b645fa73a1eb6f968130a9a6e23",
+          "message": "keyfuzz: suppress auto-completion idle timer under callgrind\n\nIn keyfuzz, press() runs rt.handle() and then rt.snapshot() within the\nsame callgrind-counted keystroke. When a keystroke spawns\ncompletion-after-key's 240 ms wall-clock timer and rt.snapshot() takes\nlonger than 240 ms under callgrind on a loaded runner, open-completion!\n(~30-43M instr, already in KNOWN_SLOW as completion-at-point) fires\ninside that same keystroke's snapshot and is charged to self-insert.\n\nSkip spawning the auto-completion idle timer when session flag\n`no-idle-timers` is set (keeping `C-M-i` and popup `follow!` active),\nand set `no-idle-timers` in keyfuzz::start().",
+          "timestamp": "2026-11-28T14:04:00+01:00",
+          "tree_id": "5f0a5e6d4cbf75c0926143e6fdb65ef4e7e0c92c",
+          "url": "https://github.com/ArthurHeymans/techne/commit/da4fb032ecba1b645fa73a1eb6f968130a9a6e23"
+        },
+        "date": 1795871311532,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 696689877,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 631848415,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 104469,
             "unit": "data"
           }
         ]
