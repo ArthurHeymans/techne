@@ -176,3 +176,20 @@ fn a_language_defined_in_lisp() {
     let err = rt.eval("(define-language bad \"Bad.\" #:grammar 'toml #:highlights \"(nothing) @x\")").unwrap_err();
     assert!(err.to_string().contains("toml"), "{err}");
 }
+
+/// Built-in languages skip eager query compilation at startup, so verify
+/// every built-in highlight and definition query compiles here.
+#[test]
+fn builtin_languages_compile_their_queries() {
+    let mut rt = Runtime::with_document(techne_text::Document::new(""), "emacs").unwrap();
+    rt.eval(
+        "(import (techne languages))
+         (for-each
+           (lambda (l)
+             (syntax-check-language (symbol->string (language-value l 'grammar))
+                                    (language-value l 'highlights)
+                                    (language-value l 'definitions)))
+           builtin-languages)",
+    )
+    .unwrap();
+}
