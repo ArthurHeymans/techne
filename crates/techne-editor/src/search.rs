@@ -13,7 +13,7 @@ use techne_vm::{
     vm::{Capability, Error, INTERRUPTED, Vm},
 };
 
-use regex_cursor::engines::meta::Regex;
+use regex_automata::meta::Regex;
 
 use crate::{
     matcher::{FilterPart, PartKind, compile_regexp, flex_match, parse_filter_parts, regexp_is_match},
