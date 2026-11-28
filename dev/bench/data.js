@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795874532607,
+  "lastUpdate": 1795876183661,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -65390,6 +65390,315 @@ window.BENCHMARK_DATA = {
           {
             "name": "http: /work request (jit)",
             "value": 220976,
+            "unit": "instructions per request"
+          },
+          {
+            "name": "http: /work request (interp)",
+            "value": 686122,
+            "unit": "instructions per request"
+          },
+          {
+            "name": "compile: read",
+            "value": 20008,
+            "unit": "instructions per form"
+          },
+          {
+            "name": "compile: load",
+            "value": 61768,
+            "unit": "instructions per form"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "cd1cfb7921793c655a128d992af3311617b592f9",
+          "message": "Merge pull request #433 from ArthurHeymans/perf/lazy-builtin-syntax-check\n\nSkip redundant built-in tree-sitter query checks on startup",
+          "timestamp": "2026-11-28T15:25:43+01:00",
+          "tree_id": "6e1746020108f385723091902805fbe47709aa54",
+          "url": "https://github.com/ArthurHeymans/techne/commit/cd1cfb7921793c655a128d992af3311617b592f9"
+        },
+        "date": 1795876182155,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "startup (jit)",
+            "value": 14432453,
+            "unit": "instructions"
+          },
+          {
+            "name": "startup (interp)",
+            "value": 14404302,
+            "unit": "instructions"
+          },
+          {
+            "name": "fib (jit)",
+            "value": 374980092,
+            "unit": "instructions"
+          },
+          {
+            "name": "fib (interp)",
+            "value": 2039657568,
+            "unit": "instructions"
+          },
+          {
+            "name": "tak (jit)",
+            "value": 450555419,
+            "unit": "instructions"
+          },
+          {
+            "name": "tak (interp)",
+            "value": 2557669116,
+            "unit": "instructions"
+          },
+          {
+            "name": "nqueens (jit)",
+            "value": 648898387,
+            "unit": "instructions"
+          },
+          {
+            "name": "nqueens (interp)",
+            "value": 3042001162,
+            "unit": "instructions"
+          },
+          {
+            "name": "nqueens GC pause",
+            "value": 276,
+            "unit": "words"
+          },
+          {
+            "name": "bintrees (jit)",
+            "value": 2168126638,
+            "unit": "instructions"
+          },
+          {
+            "name": "bintrees (interp)",
+            "value": 10305693927,
+            "unit": "instructions"
+          },
+          {
+            "name": "bintrees GC pause",
+            "value": 393093,
+            "unit": "words"
+          },
+          {
+            "name": "hof (jit)",
+            "value": 774818701,
+            "unit": "instructions"
+          },
+          {
+            "name": "hof (interp)",
+            "value": 3323920100,
+            "unit": "instructions"
+          },
+          {
+            "name": "hof GC pause",
+            "value": 1048549,
+            "unit": "words"
+          },
+          {
+            "name": "qsort (jit)",
+            "value": 466070514,
+            "unit": "instructions"
+          },
+          {
+            "name": "qsort (interp)",
+            "value": 4243280881,
+            "unit": "instructions"
+          },
+          {
+            "name": "mandel (jit)",
+            "value": 133422435,
+            "unit": "instructions"
+          },
+          {
+            "name": "mandel (interp)",
+            "value": 2554070030,
+            "unit": "instructions"
+          },
+          {
+            "name": "hash (jit)",
+            "value": 424313353,
+            "unit": "instructions"
+          },
+          {
+            "name": "hash (interp)",
+            "value": 663909457,
+            "unit": "instructions"
+          },
+          {
+            "name": "hash GC pause",
+            "value": 229418,
+            "unit": "words"
+          },
+          {
+            "name": "orgparse (jit)",
+            "value": 356669809,
+            "unit": "instructions"
+          },
+          {
+            "name": "orgparse (interp)",
+            "value": 1552056697,
+            "unit": "instructions"
+          },
+          {
+            "name": "callbacks (jit)",
+            "value": 430736419,
+            "unit": "instructions"
+          },
+          {
+            "name": "callbacks (interp)",
+            "value": 1721613170,
+            "unit": "instructions"
+          },
+          {
+            "name": "callbacks GC pause",
+            "value": 327556,
+            "unit": "words"
+          },
+          {
+            "name": "numstr (jit)",
+            "value": 239391531,
+            "unit": "instructions"
+          },
+          {
+            "name": "numstr (interp)",
+            "value": 688279641,
+            "unit": "instructions"
+          },
+          {
+            "name": "tasks (jit)",
+            "value": 242218237,
+            "unit": "instructions"
+          },
+          {
+            "name": "tasks (interp)",
+            "value": 108074090,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor load (jit)",
+            "value": 4276,
+            "unit": "instructions per datum"
+          },
+          {
+            "name": "editor load (interp)",
+            "value": 3659,
+            "unit": "instructions per datum"
+          },
+          {
+            "name": "keys: type (jit)",
+            "value": 762099,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: type-long-line (jit)",
+            "value": 781427,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: type-long-word (jit)",
+            "value": 840251,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: type-rust (jit)",
+            "value": 32328623,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: move-rust (jit)",
+            "value": 9151564,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: type-rust-big (jit)",
+            "value": 32294121,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: move-rust-big (jit)",
+            "value": 9093662,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: indent-after-long-line (jit)",
+            "value": 16241101,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: move (jit)",
+            "value": 701529,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: move-modal (jit)",
+            "value": 684793,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: search-open (jit)",
+            "value": 16271065,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: search-first-key (jit)",
+            "value": 7645117,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: search-narrow (jit)",
+            "value": 6599264,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: search-delete (jit)",
+            "value": 1159337,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: search-yank-line (jit)",
+            "value": 24975629,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: command-first-key (jit)",
+            "value": 1222700,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: completion-filter (jit)",
+            "value": 20538657,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: completion-delete (jit)",
+            "value": 20201246,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "http: plaintext request (jit)",
+            "value": 7297,
+            "unit": "instructions per request"
+          },
+          {
+            "name": "http: plaintext request (interp)",
+            "value": 8726,
+            "unit": "instructions per request"
+          },
+          {
+            "name": "http: /work request (jit)",
+            "value": 220973,
             "unit": "instructions per request"
           },
           {
