@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795876183661,
+  "lastUpdate": 1795876185704,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -69265,6 +69265,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor Lisp loaded",
             "value": 105057,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "cd1cfb7921793c655a128d992af3311617b592f9",
+          "message": "Merge pull request #433 from ArthurHeymans/perf/lazy-builtin-syntax-check\n\nSkip redundant built-in tree-sitter query checks on startup",
+          "timestamp": "2026-11-28T15:25:43+01:00",
+          "tree_id": "6e1746020108f385723091902805fbe47709aa54",
+          "url": "https://github.com/ArthurHeymans/techne/commit/cd1cfb7921793c655a128d992af3311617b592f9"
+        },
+        "date": 1795876185650,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 449246172,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 384436147,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 105062,
             "unit": "data"
           }
         ]
