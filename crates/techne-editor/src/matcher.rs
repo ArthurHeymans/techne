@@ -101,6 +101,16 @@ fn needs_literal_fallback(pattern: &str) -> bool {
     pattern.bytes().any(|b| matches!(b, b'*' | b'+' | b'?' | b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'^' | b'$' | b'\\' | b'|'))
 }
 
+/// Longest exact literal run in a `.`-only pattern that can prefilter raw bytes
+/// without case-folding (any run when case-sensitive, or a case-invariant ASCII
+/// run when case-folding).
+fn required_raw_literal(pattern: &str, fold: bool) -> Option<&str> {
+    pattern
+        .split('.')
+        .filter(|s| !s.is_empty() && (!fold || s.bytes().all(|b| b.is_ascii() && !b.is_ascii_alphabetic())))
+        .max_by_key(|s| s.len())
+}
+
 pub(crate) fn flex_match(haystack: &str, needle: &str) -> bool {
     let mut chars = needle.chars();
     let Some(mut want) = chars.next() else { return true };
@@ -384,8 +394,24 @@ impl Matcher {
                                         .collect(),
                                 );
                             } else {
+                                let prefiltered = required_raw_literal(&part.text, part.fold).map(|lit| {
+                                    let pf = Needle::new(lit.as_bytes());
+                                    if entries.len() * 16 >= rspans.len() {
+                                        entries_with(rtext, rspans, &pf, entries, e.text.len())
+                                    } else {
+                                        entries
+                                            .iter()
+                                            .copied()
+                                            .filter(|&i| {
+                                                let (rf, rt) = rspans[i as usize];
+                                                pf.find(&rtext.as_bytes()[rf as usize..rt as usize]).is_some()
+                                            })
+                                            .collect()
+                                    }
+                                });
+                                let candidates = prefiltered.as_deref().unwrap_or(entries);
                                 found = Some(
-                                    entries
+                                    candidates
                                         .iter()
                                         .copied()
                                         .filter(|&i| {
