@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795874530378,
+  "lastUpdate": 1795874532607,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -68917,6 +68917,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor Lisp loaded",
             "value": 104469,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b3f404d8614f082adb51be5ffbee87c8d85d67f1",
+          "message": "Merge pull request #426 from ArthurHeymans/org/native-org-mode\n\nAdd native Scheme Org-mode, agenda, org-node, Babel, and inline concealment",
+          "timestamp": "2026-11-28T14:57:51+01:00",
+          "tree_id": "396184f5a220d9c435e8573227390278d1a11780",
+          "url": "https://github.com/ArthurHeymans/techne/commit/b3f404d8614f082adb51be5ffbee87c8d85d67f1"
+        },
+        "date": 1795874532552,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 699113095,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 634319950,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 105057,
             "unit": "data"
           }
         ]
