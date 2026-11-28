@@ -412,10 +412,13 @@ list opens when they are."
 (define-face none "Text inside a node that is drawn in the text's own colours." #:inherit 'default #:bg #f)
 (define-face embedded "Code inside a string (a template's substitution), in the text's own colours." #:inherit 'none)
 
+;; Built-in languages are validated by `syntax` tests; skip redundant
+;; tree-sitter query compilation on every editor startup.
 (for-each
  (lambda (l)
-  (register-language! (language-value l 'name) (language-value l 'doc)
-   #:grammar (language-value l 'grammar) #:files (language-value l 'files)
-   #:highlights (language-value l 'highlights) #:last-wins (language-value l 'last-wins)
-   #:definitions (language-value l 'definitions)))
+  (let ((name (language-value l 'name)))
+   (registry-add! %languages name
+                  (%make-language name (language-value l 'doc) (language-value l 'grammar)
+                                  (language-value l 'files) (language-value l 'highlights)
+                                  (language-value l 'last-wins) (language-value l 'definitions)))))
  builtin-languages)
