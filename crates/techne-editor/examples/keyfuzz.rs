@@ -269,6 +269,8 @@ fn start(c: &Corpus) -> Runtime {
     // Recompiling their bodies after an evaluation would use those bindings.
     rt.eval(
         "(sset! (current-session) 'no-idle-timers #t)
+         (remove-hook! 'after-key 'eldoc)
+         (remove-hook! 'after-key 'which-key)
          (define (keyfuzz-before-key)
            (sset! (current-session) 'ran-user-code #f)
            (sset! (current-session) 'repeated-keys 0) (collect-garbage))
