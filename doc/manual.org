@@ -161,6 +161,14 @@ Add dispatcher choices via =org-agenda-custom-commands=, a list of
 | =l=, =C-c h=, =H= | Toggle logs, record a habit completion, or show habit history |
 | =C-c j=, =C-u C-c j= | Open the first meeting link or choose among several |
 
+The agenda follows the Org buffers it was built from: after a change in
+one, such as a TODO marked done in its file, it is built again when you
+come back to it. Files that are not open are read again with =r= or =g=.
+As in Org, a =STYLE: habit= heading shows once its =SCHEDULED= date has
+come, so a habit done today leaves today's agenda until its repeater
+brings it back; set =org-habit-show-all-today= to show every habit. A
+=:HABIT:= quota habit always shows, with its progress.
+
 Agenda actions operate on the original Org heading. Ordinary row edits
 save previously unopened files, but leave already-open buffers modified
 until you save. Refiling across files leaves both buffers modified. If a

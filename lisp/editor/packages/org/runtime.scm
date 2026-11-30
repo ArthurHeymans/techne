@@ -50,6 +50,17 @@ fast-selection key and logging in parentheses, as \"WAIT(w@/!)\".
 asks for one. The default is Doom Emacs's, with REVIEW done."
   #:type '(list-of (list-of string)))
 
+(define-option org-habit-show-all-today #f
+  "Whether every classic habit shows on today's agenda.
+Without it a `STYLE: habit` heading shows once its SCHEDULED date has
+come, so marking it done takes it off today's agenda, as in Org."
+  #:type 'boolean)
+
+;; Call THUNK with the Org options the agenda's evaluator reads.
+(define (with-agenda-options thunk)
+  (parameterize ((org-habit-show-all-today (option #f 'org-habit-show-all-today)))
+    (thunk)))
+
 (define-option org-log-done 'time
   "What to record when a task enters a DONE state: `time`, `note` or #f."
   #:type '(one-of time note #f))
@@ -2294,9 +2305,11 @@ updates headline statistics cookies."
 (define (build-agenda-rows st view-spec src+meta day now-min workday day-start-hour actual-today)
   (let* ((meta-map (make-hash-table))
          (sources (map (lambda (m) (hash-table-set! meta-map (car m) (cdr m)) (car m)) src+meta))
-         (res (org-run-view view-spec sources #:today day #:now-minutes now-min
-                            #:reference-day (agenda-reference-day view-spec day actual-today)
-                            #:workday-minutes workday #:day-start-hour day-start-hour))
+         (res (with-agenda-options
+               (lambda ()
+                 (org-run-view view-spec sources #:today day #:now-minutes now-min
+                               #:reference-day (agenda-reference-day view-spec day actual-today)
+                               #:workday-minutes workday #:day-start-hour day-start-hour))))
          (budget (org-view-result-budget res))
          (booked (cdr (assq 'booked budget)))
          (free (cdr (assq 'free budget)))
@@ -2352,8 +2365,35 @@ updates headline statistics cookies."
                     (map (lambda (e) (agenda-item-row st "Search" "Search" e meta-map)) hits)))))
     (values rows hits)))
 
+;;; The agenda is built from the Org buffers as they were: it notes each
+;;; one's revision, and when the agenda has the keys again after one
+;;; changed (a TODO marked done in its file, say) it is built anew.
+
+(define (org-buffer-revisions)
+  (filter-map (lambda (b)
+                (and (eq? (buffer-mode b) 'org-mode)
+                     (let ((d (buffer-document b))) (cons d (document-revision d)))))
+              (buffer-list)))
+
+(define (same-revisions? a b)
+  (cond ((and (null? a) (null? b)) #t)
+        ((or (null? a) (null? b)) #f)
+        (else (and (eq? (caar a) (caar b)) (= (cdar a) (cdar b)) (same-revisions? (cdr a) (cdr b))))))
+
+(add-hook! 'after-key 'org-agenda-follow-sources
+           (lambda (s key)
+             (let* ((b (current-buffer s)) (st (and b (buffer-state b))))
+               ;; Not inside a prompt or a key sequence: the rows they act
+               ;; on stay put until they end.
+               (when (and (not (sget s 'transient)) (null? (or (sget s 'pending) '()))
+                          (eq? (buffer-mode b) 'org-agenda-mode) (hash-table? st)
+                          (hash-table-ref/default st 'table #f)
+                          (not (same-revisions? (hash-table-ref/default st 'source-revisions '()) (org-buffer-revisions))))
+                 (agenda-refresh-buffer! b)))))
+
 (define (agenda-refresh-buffer! b #:today [today #f] #:now-minutes [now-min #f])
   (let* ((st (buffer-state b))
+         (revisions (org-buffer-revisions))
          (spec (hash-table-ref/default st 'view-spec #f))
          (now-pair (local-now))
          (actual-today (car now-pair))
@@ -2365,6 +2405,7 @@ updates headline statistics cookies."
                       (build-agenda-rows st spec src+meta day nmin
                                          (option b 'org-workday-minutes) (option b 'org-day-start-hour) actual-today)
                       (build-search-rows st (hash-table-ref st 'search-pred) (hash-table-ref st 'search-raw) src+meta))))
+      (hash-table-set! st 'source-revisions revisions)
       (hash-table-set! st 'table (present! (buffer-document b) rows))
       (hash-table-set! st 'result result)
       (hash-table-set! st 'last-day day)
@@ -3137,9 +3178,11 @@ if configured, otherwise cycle its TODO sequence."
                (title (agenda-entry-title entry)))
           (if spec
               (show-explanation-buffer! s title
-                (org-explain-heading spec src h #:today day #:now-minutes (hash-table-ref st 'last-now-min)
-                                     #:reference-day (agenda-reference-day spec day (car (local-now)))
-                                     #:day-start-hour (option b 'org-day-start-hour)))
+                (with-agenda-options
+                 (lambda ()
+                   (org-explain-heading spec src h #:today day #:now-minutes (hash-table-ref st 'last-now-min)
+                                        #:reference-day (agenda-reference-day spec day (car (local-now)))
+                                        #:day-start-hour (option b 'org-day-start-hour)))))
               (let* ((proof (org-query-explain (hash-table-ref st 'search-pred) entry #:today day))
                      (text (string-join (cons (string-append "Org query: " title) (format-proof-lines proof "  ")) "\n"))
                      (out (make-generated-buffer! "*Org Explain*" (make-document text) 'special-mode)))
@@ -3151,9 +3194,11 @@ if configured, otherwise cycle its TODO sequence."
     (let* ((d (doc s))
            (src (make-org-source (or (document-path d) (buffer-name (current-buffer s))) text ol))
            (now-pair (local-now))
-           (exp (org-explain-heading (org-default-day-view) src h
-                                     #:today (car now-pair) #:now-minutes (cdr now-pair)
-                                     #:day-start-hour (option (current-buffer s) 'org-day-start-hour))))
+           (exp (with-agenda-options
+                 (lambda ()
+                   (org-explain-heading (org-default-day-view) src h
+                                        #:today (car now-pair) #:now-minutes (cdr now-pair)
+                                        #:day-start-hour (option (current-buffer s) 'org-day-start-hour))))))
       (show-explanation-buffer! s (org-heading-title text h) exp))))
 
 (define (agenda-each-item b proc)

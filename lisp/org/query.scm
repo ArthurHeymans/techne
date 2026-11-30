@@ -16,7 +16,7 @@
          org-entry-day org-entry-time org-entry-end-time org-entry-effort
          org-entry-tags org-entry-category org-entry-habit org-entry-label org-entry-key
          org-parse-effort-minutes org-format-duration
-         org-expand-entries
+         org-expand-entries org-habit-show-all-today
          org-query-eval org-query-explain
          org-group-spec? make-org-group-spec org-group-spec-name org-group-spec-pred
          org-group-spec-render org-group-spec-multi?
@@ -214,6 +214,19 @@ group routing. SPAN is the number of days to expand."
            (else
             (if (<= from-day base to-day) (list (cons base t)) '()))))))))
 
+(define org-habit-show-all-today (make-parameter #f)
+  "Whether a classic habit shows on today's agenda when it is not due.
+As Org's option of that name: without it a `STYLE: habit` heading shows
+only once its SCHEDULED date has come, so one done today leaves the
+agenda until its repeater brings it back.")
+
+;; Whether the habit of section ELEMS, scheduled SCHED (#f without), shows
+;; on REFERENCE-DAY. A `:HABIT:` quota always does; a classic one, as
+;; org-habit shows it, once due, or always with `org-habit-show-all-today`.
+(define (habit-shown? elems sched reference-day)
+  (or (org-section-property elems "HABIT")
+      (and sched (or (org-habit-show-all-today) (<= (org-timestamp-day sched) reference-day)))))
+
 (define (expand-heading-occurrences src h today span reference-day warning-days day-start-hour now-min week-start
                                     #:skip-scheduled-if-deadline-shown [skip-sched? #t])
   (let* ((text (org-source-text src))
@@ -252,9 +265,11 @@ group routing. SPAN is the number of days to expand."
                      (hev (org-habit-evaluate hspec events logical-today
                                               #:now-minutes now-min #:week-start week-start #:since since
                                               #:day-start-hour day-start-hour)))
-                (list (make-e 'habit reference-day (and sched (org-timestamp-time sched))
-                              (and sched (org-timestamp-end-time sched))
-                              hev (org-habit-eval-summary hev))))
+                (if (habit-shown? elems sched reference-day)
+                    (list (make-e 'habit reference-day (and sched (org-timestamp-time sched))
+                                  (and sched (org-timestamp-end-time sched))
+                                  hev (org-habit-eval-summary hev)))
+                    '()))
               (let ((acc '())
                     (dead-shown? #f))
                 ;; Deadline occurrences (including projected repeater dates in [today, end-day])
@@ -699,7 +714,7 @@ Returns an alist describing occurrences, discard proof, and routing."
         `((status . excluded)
           (reason . ,(if (org-heading-done? (org-source-outline src) h)
                          "Heading is in a DONE state"
-                         "Heading generated no occurrences for this date span (no SCHEDULED, DEADLINE, active timestamp, or HABIT)"))
+                         "Heading generated no occurrences for this date span (no SCHEDULED, DEADLINE, active timestamp, or HABIT; a STYLE: habit heading shows once its SCHEDULED date has come)"))
           (occurrences . ()))
         (let ((traces
                (map (lambda (e)
