@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796022076569,
+  "lastUpdate": 1796022078443,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -70657,6 +70657,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor Lisp loaded",
             "value": 105493,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "a7ea7ff8cdea0c1a6dcbdaa18432b9acafd408c2",
+          "message": "Merge pull request #436 from ArthurHeymans/editor/journal-recovery\n\nAdd edit journal v3 snapshots, lazy lifecycle, and conflict recovery",
+          "timestamp": "2026-11-30T07:56:09+01:00",
+          "tree_id": "5599a20daade2caf8024cefe5a46cc96ee4bd9bc",
+          "url": "https://github.com/ArthurHeymans/techne/commit/a7ea7ff8cdea0c1a6dcbdaa18432b9acafd408c2"
+        },
+        "date": 1796022078350,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 458939820,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 394653450,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 107055,
             "unit": "data"
           }
         ]
