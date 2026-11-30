@@ -2252,9 +2252,20 @@ updates headline statistics cookies."
                                  'org.agenda.grid)))))))
          merged)))
 
+;; Which heading an entry is: its file and where the heading starts in the
+;; snapshot the agenda was built from. Marks are keyed by it and keyed
+;; again, or dropped, each time the agenda is built (`agenda-rekey-marks`),
+;; so a mark never passes to another heading that took its place.
 (define (agenda-mark-key e)
-  (let* ((src (org-entry-source e)) (h (org-entry-heading e)))
-    (list (org-source-path src) (org-heading-index h) (org-heading-title (org-source-text src) h))))
+  (list (org-source-path (org-entry-source e)) (org-heading-start (org-entry-heading e))))
+
+;; MARKS, each (key . entry-info), keyed by where their headings are now;
+;; those whose heading is gone are left out.
+(define (agenda-rekey-marks marks)
+  (filter-map (lambda (mark)
+                (let-values (((d _opened _text _ol h) (guard (e (#t (values #f #f #f #f #f))) (resolve-agenda-target (cdr mark)))))
+                  (and h (cons (list (car (car mark)) (org-heading-start h)) (cdr mark)))))
+              marks))
 
 (define (agenda-entry-visible? st e)
   (every (lambda (spec) ((caddr spec) e)) (hash-table-ref/default st 'filters '())))
@@ -2392,6 +2403,8 @@ updates headline statistics cookies."
                  (agenda-refresh-buffer! b)))))
 
 (define (agenda-refresh-buffer! b #:today [today #f] #:now-minutes [now-min #f])
+  (let ((st (buffer-state b)))
+    (hash-table-set! st 'marks (agenda-rekey-marks (hash-table-ref/default st 'marks '()))))
   (let* ((st (buffer-state b))
          (revisions (org-buffer-revisions))
          (spec (hash-table-ref/default st 'view-spec #f))
@@ -2466,8 +2479,20 @@ updates headline statistics cookies."
          (pair (org-doc-outline d))
          (same? (if orig-buf (equal? snap-rev (document-revision d))
                     (equal? (car pair) (org-source-text src))))
-         (h (resolve-heading-in-outline src (org-entry-heading entry) (car pair) (cdr pair) same?)))
+         (h (or (resolve-heading-in-outline src (org-entry-heading entry) (car pair) (cdr pair) same?)
+                (and orig-buf (not same?) (document=? d (buffer-document orig-buf))
+                     (follow-heading d snap-rev (org-entry-heading entry) (cdr pair))))))
     (values d (not live-buf) (car pair) (cdr pair) h)))
+
+;; Heading H of document D as of revision REV, in D's outline OL now,
+;; following the edits since as Org's markers do; #f if its headline was
+;; deleted or D's history is gone.
+(define (follow-heading d rev h ol)
+  (let ((start (document-map-position d (org-heading-start h) rev))
+        (end (document-map-position d (org-heading-line-end h) rev)))
+    (and start end (< start end)
+         (let ((now (org-heading-at ol start)))
+           (and now (= (org-heading-start now) start) now)))))
 
 (define (apply-agenda-source-edits! d v rev opened-now? edits)
   (when (pair? edits)
@@ -2481,7 +2506,35 @@ updates headline statistics cookies."
                (ft-edits (org-edit-update-todo-filetag (car pair) (cdr pair))))
           (when (pair? ft-edits) (view-edit-at! v (document-revision d) ft-edits "extend"))))
       ;; Checked save refuses disk changes rather than clobbering them.
-      (save-document! d))))
+      ;; The edit is made by then: open the file in a buffer, so that it is
+      ;; not lost and can be saved once the conflict is resolved.
+      (guard (e (#t (add-buffer! d)
+                    (error (string-append "Edited " (abbreviate-path (document-path d))
+                                          " but could not save it; it is open in a buffer: " (error-text e)))))
+        (save-document! d)))))
+
+;; The headings of the subtree of H in OL, H first.
+(define (subtree-headings ol h)
+  (let ((hs (org-outline-headings ol)) (end (org-heading-subtree-end h)))
+    (let loop ((i (org-heading-index h)) (acc '()))
+      (if (and (< i (vector-length hs)) (< (org-heading-start (vector-ref hs i)) end))
+          (loop (+ i 1) (cons (vector-ref hs i) acc))
+          (reverse acc)))))
+
+;; Refuse to move the subtree of H in TEXT and OL to DEST-OL (#f for an
+;; archive): not with a clock running in it, which would then be lost to
+;; the agenda's clock commands, and not to a file whose keywords would
+;; turn its TODO states into title text.
+(define (check-movable! text ol h dest-ol)
+  (let ((hs (subtree-headings ol h)))
+    (when (any (lambda (x) (any org-clock-open? (org-clock-records text ol x))) hs)
+      (error "Clock out of this subtree before moving it"))
+    (when dest-ol
+      (let* ((known (org-outline-all-keywords dest-ol))
+             (lost (delete-duplicates (filter (lambda (k) (and k (not (member k known)))) (map org-heading-keyword hs)))))
+        (unless (null? lost)
+          (error (string-append "The destination has no TODO keyword " (string-join lost ", ")
+                                "; the move would turn it into title text")))))))
 
 (define (mutate-entry-source! s entry-info make-edits)
   ;; Resolve against the snapshot, refusing to edit ambiguous/stale headings.
@@ -3332,6 +3385,9 @@ if configured, otherwise cycle its TODO sequence."
 
 ;; Resolve every mark and compute all byte splices before applying any.
 ;; Merge changes for each document into one checked edit and one undo step.
+;; Each document's edits are one change. When one fails, the marks of the
+;; documents already changed are cleared (one whose save failed after its
+;; edit is open in a buffer to save) and the others kept, to try again.
 (define (agenda-bulk-edit! s b marks edit)
   (let ((plans '()))
     (for-each
@@ -3341,18 +3397,30 @@ if configured, otherwise cycle its TODO sequence."
          (let* ((edits (edit text ol h))
                 (old (find (lambda (plan) (document=? d (vector-ref plan 0))) plans)))
            (if old
-               (vector-set! old 4 (append edits (vector-ref old 4)))
+               (begin (vector-set! old 4 (append edits (vector-ref old 4)))
+                      (vector-set! old 5 (cons mark (vector-ref old 5))))
                (let ((v (make-view d "user")))
                  (check-editable! v)
-                 (set! plans (cons (vector d v (document-revision d) opened? edits) plans)))))))
+                 (set! plans (cons (vector d v (document-revision d) opened? edits (list mark)) plans)))))))
      marks)
-    (for-each (lambda (p)
-                (apply-agenda-source-edits! (vector-ref p 0) (vector-ref p 1) (vector-ref p 2)
-                                            (vector-ref p 3) (vector-ref p 4)))
-              (reverse plans))
-    (hash-table-set! (buffer-state b) 'marks '())
-    (agenda-refresh-buffer! b)
-    (message! s (string-append "Updated " (number->string (length marks)) " agenda item(s)"))))
+    (let loop ((ps (reverse plans)) (done 0))
+      (if (null? ps)
+          (begin
+            (hash-table-set! (buffer-state b) 'marks '())
+            (agenda-refresh-buffer! b)
+            (message! s (string-append "Updated " (number->string (length marks)) " agenda item(s)")))
+          (let* ((p (car ps)) (d (vector-ref p 0)) (rev (vector-ref p 2))
+                 (failure (guard (e (#t e))
+                            (apply-agenda-source-edits! d (vector-ref p 1) rev (vector-ref p 3) (vector-ref p 4))
+                            #f)))
+            (if (not failure)
+                (loop (cdr ps) (+ done (length (vector-ref p 5))))
+                (let* ((edited? (not (= rev (document-revision d))))
+                       (left (append-map (lambda (p) (vector-ref p 5)) (if edited? (cdr ps) ps))))
+                  (hash-table-set! (buffer-state b) 'marks left)
+                  (agenda-refresh-buffer! b)
+                  (message! s (string-append (error-text failure) " (" (number->string (length left))
+                                             " marked item(s) left to retry)")))))))))
 
 (define (agenda-bulk-todo! s b marks)
   (let* ((outlines (map (lambda (mark) (org-source-outline (org-entry-source (cadr mark)))) marks))
@@ -3434,7 +3502,12 @@ if configured, otherwise cycle its TODO sequence."
          (content (org-edit-relevel-subtree (org-slice-bytes text from to)
                     (- (if target (+ 1 (org-heading-level target)) 1) (org-heading-level h))))
          (del (list from to ""))
-         (insertions (org-capture-append-edits (document-string td) content #:heading target)))
+         ;; An archive already holding the subtree (a retry after the
+         ;; source failed to save) is not appended to again.
+         (insertions (if (and archive? (string-contains (document-string td) content))
+                         '()
+                         (org-capture-append-edits (document-string td) content #:heading target))))
+    (check-movable! text (cdr (org-doc-outline d)) h (and (not archive?) (cdr (org-doc-outline td))))
     (check-editable! sv)
     (check-editable! tv)
     (cond
@@ -3444,7 +3517,7 @@ if configured, otherwise cycle its TODO sequence."
        (apply-agenda-source-edits! d sv rev opened? (cons del insertions)))
       (else
        (let ((before (document-string td)))
-         (view-edit-at! tv t-rev insertions "new")
+         (when (pair? insertions) (view-edit-at! tv t-rev insertions "new"))
          (let ((after-insert (document-revision td)))
            (guard (e (#t
                       (unless (and archive? (not (document-dirty? td)))

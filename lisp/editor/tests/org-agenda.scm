@@ -66,17 +66,31 @@
     (view-set-ranges! (session-view s) (list (list hold-pos hold-pos)) 0)
     (press-keys s "C-c ?")
     (check-true "explain reports HOLD as discarded" (and (string-contains (text s) "discarded") #t)))
-  ;; Stale agenda row refusal: insert a heading above in src-doc without refreshing agenda,
-  ;; then pressing C-c h on the stale row must refuse rather than mutating the wrong heading.
-  (let ((v-src (make-view src-doc "user")))
+  ;; A row whose source changed since the agenda was drawn follows its
+  ;; heading, as Org's markers do: a heading inserted above does not send
+  ;; the edit to another heading; one whose heading was deleted is refused.
+  (let ((v-src (make-view src-doc "user"))
+        (pray-row! (lambda ()
+                     (let* ((txt (text s))
+                            (ci (string-contains txt "Pray"))
+                            (pray-pos (bytevector-length (string->utf8 (substring txt 0 ci)))))
+                       (view-set-ranges! (session-view s) (list (list pray-pos pray-pos)) 0)))))
+    (show-buffer! s (buffer-named "*Org Agenda*"))
+    (pray-row!)
     (view-edit-at! v-src (document-revision src-doc) '((0 0 "* Inserted top\n")) "new")
-    (let ((after-insert (document-string src-doc)))
-      (show-buffer! s (buffer-named "*Org Agenda*"))
-
-      (let* ((txt (text s))
-             (ci (string-contains txt "Pray"))
-             (pray-pos (bytevector-length (string->utf8 (substring txt 0 ci)))))
-        (view-set-ranges! (session-view s) (list (list pray-pos pray-pos)) 0)
+    (let ((before (document-string src-doc)))
+      (press-keys s "C-c h")
+      (check "a row follows its heading past an insertion above" "Logged habit completion" (echo-line s))
+      (let* ((after (document-string src-doc)) (pray (string-contains after "Pray")) (ship (string-contains after "* TODO Ship")))
+        (check-true "the habit line went under Pray"
+                    (let ((logged (string-contains after "- Habit: 1 [" (string-contains before ":LOGBOOK:"))))
+                      (and logged (< pray logged ship))))))
+    (pray-row!)
+    (let* ((now (document-string src-doc))
+           (from (bytevector-length (string->utf8 (substring now 0 (string-contains now "* Pray")))))
+           (to (bytevector-length (string->utf8 (substring now 0 (string-contains now "* TODO Ship"))))))
+      (view-edit-at! v-src (document-revision src-doc) (list (list from to "")) "new")
+      (let ((after-delete (document-string src-doc)))
         (press-keys s "C-c h")
-        (check "stale agenda row refuses edit" "Agenda item is stale; press g to refresh" (echo-line s))
-        (check "stale refusal leaves source untouched" after-insert (document-string src-doc)))))))
+        (check "a row whose heading was deleted refuses the edit" "Agenda item is stale; press g to refresh" (echo-line s))
+        (check "and leaves the source untouched" after-delete (document-string src-doc)))))))
