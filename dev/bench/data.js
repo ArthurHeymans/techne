@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796059897377,
+  "lastUpdate": 1796059899697,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -71005,6 +71005,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor Lisp loaded",
             "value": 107055,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4f9e31edd81c7b0e2bce3911ad47be5c50160f39",
+          "message": "Merge pull request #437 from ArthurHeymans/editor/doom-parity\n\nMake editing and Org feel like Doom Emacs",
+          "timestamp": "2026-11-30T18:26:18+01:00",
+          "tree_id": "aa2e3644907d709b03d76932b6930d4ec2703698",
+          "url": "https://github.com/ArthurHeymans/techne/commit/4f9e31edd81c7b0e2bce3911ad47be5c50160f39"
+        },
+        "date": 1796059899615,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 463543141,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 399283434,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 108632,
             "unit": "data"
           }
         ]
