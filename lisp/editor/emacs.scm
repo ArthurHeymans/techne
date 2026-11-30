@@ -296,6 +296,13 @@ the motion without shift deactivates it again."
 (define delete-selection-commands '(self-insert yank newline newline-and-indent)
   "The commands that replace an active region in `delete-selection-mode`.")
 
+(define delete-selection-supersede '(delete-char)
+  "The commands that `delete-selection-mode` runs `delete-region` in place of.")
+
+(define-command (delete-region s n)
+  "Delete the active region, without saving it as a kill."
+  (if (use-region? s) (delete-region! s) (message! s "The mark is not active, so there is no region")))
+
 (define shift-select-commands
   '(forward-char backward-char forward-word backward-word next-line previous-line
     beginning-of-line end-of-line beginning-of-buffer end-of-buffer back-to-indentation
@@ -362,6 +369,10 @@ the motion without shift deactivates it again."
           ((and (memq name delete-selection-commands) (not (emacs-option s 'delete-selection-mode)))
            (sset! s 'extend #f)
            (move! s (lambda (p) p)))
+          ;; As delsel's `supersede`: C-d deletes a region in place of
+          ;; deleting a character.
+          ((and (memq name delete-selection-supersede) (use-region? s) (emacs-option s 'delete-selection-mode))
+           (set! name 'delete-region))
           ((and (memq name shift-select-commands) (sget s 'shift-region) (not shifted))
            (sset! s 'extend #f)
            (move! s (lambda (p) p))))

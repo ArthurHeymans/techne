@@ -17,25 +17,34 @@
   (indent org-clock-record-indent))
 
 (define (org-clock-records text outline h)
-  "Read heading H's LOGBOOK clock records in TEXT and OUTLINE.
+  "Read heading H's clock records in TEXT and OUTLINE.
+They are the CLOCK: lines of its section, in LOGBOOK, another drawer or
+the body, as Org reads them wherever `org-clock-into-drawer` put them.
 The records retain byte ranges so edits need not rewrite the heading."
-  (let* ((limit (org-heading-section-end outline h))
-         (elems (org-parse-section text (org-heading-body-start h) limit))
-         (drawer (org-section-logbook elems))
-         (lines (if drawer (cadddr (org-element-data drawer)) '())))
-    (filter-map
-     (lambda (e)
-       (and (eq? (car e) 'clock)
-            (let* ((ts (cadr e)) (end (org-timestamp-end ts))
-                   (from (cadddr e))
-                   (ci (org-char-index-at-byte text from))
-                   (nl (string-contains text "\n" ci))
-                   (line (substring text ci (or nl (string-length text))))
-                   (indent (or (string-contains line "CLOCK: ") 0))
-                   (to (+ from (org-utf8-length line) (if nl 1 0))))
-              (and (org-timestamp-time ts) (or (not end) (org-timestamp-time end))
-                   (make-org-clock-record ts end from to (substring line 0 indent))))))
-     lines)))
+  (let* ((from (org-heading-body-start h))
+         (limit (org-heading-section-end outline h))
+         (body (org-slice-bytes text from limit)))
+    (let loop ((lines (string-split body "\n")) (b from) (acc '()))
+      (if (null? lines)
+          (reverse acc)
+          (let* ((line (car lines))
+                 (next (+ b (org-utf8-length line) 1))
+                 (to (min next limit))
+                 (indent (string-contains line "CLOCK: "))
+                 (rec (and indent
+                           (string=? (string-trim (substring line 0 indent)) "")
+                           (clock-record line indent b to))))
+            (loop (cdr lines) next (if rec (cons rec acc) acc)))))))
+
+;; The record of LINE, a CLOCK: line at bytes [FROM, TO) with INDENT
+;; before it, or #f if its timestamps lack times.
+(define (clock-record line indent from to)
+  (let* ((rest (string-trim (substring line (+ indent 7) (string-length line))))
+         (arrow (string-contains rest " => "))
+         (ts (parse-org-timestamp (string-trim (if arrow (substring rest 0 arrow) rest))))
+         (end (and ts (org-timestamp-end ts))))
+    (and ts (org-timestamp-time ts) (or (not end) (org-timestamp-time end))
+         (make-org-clock-record ts end from to (substring line 0 indent)))))
 
 (define (org-clock-open? record)
   "Return whether RECORD has not been clocked out."

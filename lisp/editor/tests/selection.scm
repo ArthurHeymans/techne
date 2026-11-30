@@ -29,7 +29,10 @@
 
 (define-test "<delete> deletes the region, C-d a character"
   (check "<delete>" " two" (text (run (emacs "one two") "C-SPC M-f <delete>")))
-  (check "C-d ignores the region, as delete-char does" "on two" (text (run (emacs "one two") "C-f C-SPC C-f C-d"))))
+  (check "C-d deletes it too, as delsel supersedes delete-char" "oe two" (text (run (emacs "one two") "C-f C-SPC C-f C-d")))
+  (let ((s (emacs "one two")))
+    (set-option! (quote delete-selection-mode) #f #:buffer (current-buffer s))
+    (check "without delete-selection-mode C-d deletes a character" "on two" (text (run s "C-f C-SPC C-f C-d")))))
 
 (define-test "DEL without a region or with a count deletes characters"
   (check "no region" "on two" (text (run (emacs "one two") "M-f DEL")))
@@ -99,3 +102,7 @@
     (let ((now (current-buffer s)))
       (run s "C-x k C-g")
       (check "C-g kills nothing" #t (and (memq now (buffer-list)) #t)))))
+
+(define-test "C-SPC after a shifted selection starts a region of its own"
+  (let ((s (run (emacs "abc") "S-<right> C-SPC C-f")))
+    (check "the region runs from the mark" '((1 2)) (sel s))))

@@ -1837,7 +1837,7 @@
       "is_macro": false
     },
     "read-multiple-choice": {
-      "description": "(read-multiple-choice s prompt choices accept)  procedure, @lisp@/editor/minibuffer.scm:873\n\nAsk in session S for one of CHOICES with a single key.\nCHOICES are (key description value [face]). PROMPT is shown in the echo\narea and the choices below the panes, as which-key shows keys, each\ndescription in its FACE if it has one. A choice's key calls (ACCEPT\nsession value) in the operation of the command that asked. A key may\nbe a sequence, as \"k x\": its first key shows the choices under it.\n\\[keyboard-quit] quits, and another key asks again. Return at once.",
+      "description": "(read-multiple-choice s prompt choices accept)  procedure, @lisp@/editor/minibuffer.scm:873\n\nAsk in session S for one of CHOICES with a single key.\nCHOICES are (key description value [face]). PROMPT is shown in the echo\narea and the choices below the panes, as which-key shows keys, each\ndescription in its FACE if it has one. A choice's key calls (ACCEPT\nsession value) in the operation of the command that asked. A key may\nbe a sequence, as \"k x\": its first key shows the choices under it;\nno key may be another's prefix. \\[keyboard-quit] quits, and another\nkey asks again. A prompt still open is quit first. Return at once.",
       "is_macro": false
     },
     "record-arguments": {

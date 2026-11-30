@@ -322,3 +322,9 @@
                 (check "b slice in between" (substring b 3 40) (org-slice-bytes b (start-of b 3) (start-of b 40)))
                 (check "char index" i (org-char-index-at-byte a from))))
             (list 3000 10 2600 70 64 128 1 1500)))
+
+;; The longest keyword wins, one with a space over a word of it.
+(let* ((ol (org-parse-outline "* WAIT FOR reply\n* WAIT now\n" #:todo-sequences '(("WAIT" "WAIT FOR" "|" "DONE"))))
+       (hs (org-outline-headings ol)))
+  (check "WAIT FOR, not WAIT" "WAIT FOR" (org-heading-keyword (vector-ref hs 0)))
+  (check "WAIT alone" "WAIT" (org-heading-keyword (vector-ref hs 1))))

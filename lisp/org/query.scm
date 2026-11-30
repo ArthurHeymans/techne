@@ -16,7 +16,7 @@
          org-entry-day org-entry-time org-entry-end-time org-entry-effort
          org-entry-tags org-entry-category org-entry-habit org-entry-label org-entry-key
          org-parse-effort-minutes org-format-duration
-         org-expand-entries org-habit-show-all-today
+         org-expand-entries org-habit-show-all-today org-habit-today
          org-query-eval org-query-explain
          org-group-spec? make-org-group-spec org-group-spec-name org-group-spec-pred
          org-group-spec-render org-group-spec-multi?
@@ -220,12 +220,20 @@ As Org's option of that name: without it a `STYLE: habit` heading shows
 only once its SCHEDULED date has come, so one done today leaves the
 agenda until its repeater brings it back.")
 
+(define org-habit-today (make-parameter #f)
+  "The actual day today, or #f for any day.
+As Org's `org-habit-show-habits-only-for-today`, a classic habit shows
+only in an agenda showing that day, not in one of other days.")
+
 ;; Whether the habit of section ELEMS, scheduled SCHED (#f without), shows
 ;; on REFERENCE-DAY. A `:HABIT:` quota always does; a classic one, as
-;; org-habit shows it, once due, or always with `org-habit-show-all-today`.
+;; org-habit shows it, on today's agenda once due, or always due with
+;; `org-habit-show-all-today`.
 (define (habit-shown? elems sched reference-day)
   (or (org-section-property elems "HABIT")
-      (and sched (or (org-habit-show-all-today) (<= (org-timestamp-day sched) reference-day)))))
+      (and sched
+           (or (not (org-habit-today)) (= reference-day (org-habit-today)))
+           (or (org-habit-show-all-today) (<= (org-timestamp-day sched) reference-day)))))
 
 (define (expand-heading-occurrences src h today span reference-day warning-days day-start-hour now-min week-start
                                     #:skip-scheduled-if-deadline-shown [skip-sched? #t])

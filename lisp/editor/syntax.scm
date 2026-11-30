@@ -279,6 +279,7 @@ many; a negative count marks the ones before point."
   (let* ((b (at-buffer s)) (r (list-ref (ranges s) (view-primary (session-view s))))
          (anchor (if (sget s 'extend) (car r) (cadr r))))
     (sset! s 'extend #t)
+    (sset! s 'shift-region #f)
     (view-set-ranges! (session-view s)
                       (list (list anchor (if (< n 0) (sexp-start b (cadr r) (- n)) (sexp-end b (cadr r) (max 1 n)))))
                       0)))
@@ -343,6 +344,7 @@ many; a negative count marks the ones before point."
     ;; The innermost: the last to start.
     (let ((d (fold (lambda (d best) (if (> (car d) (car best)) d best)) (car around) around)))
       (sset! s 'extend #t)
+      (sset! s 'shift-region #f)
       (view-set-ranges! (session-view s) (list (list (car d) (cadr d))) 0))))
 
 ;; imenu's asking, per session: its query goes over the whole text, on
@@ -388,6 +390,7 @@ list opens when they are."
                        (else (loop (node-parent b node)))))))
     (unless node (error "Nothing wider to select"))
     (sset! s 'extend #t)
+    (sset! s 'shift-region #f)
     (view-set-ranges! (session-view s) (list (list (node-start node) (node-end node))) 0)))
 
 (define-command (describe-syntax-at-point s n)

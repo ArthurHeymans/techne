@@ -58,7 +58,8 @@ come, so marking it done takes it off today's agenda, as in Org."
 
 ;; Call THUNK with the Org options the agenda's evaluator reads.
 (define (with-agenda-options thunk)
-  (parameterize ((org-habit-show-all-today (option #f 'org-habit-show-all-today)))
+  (parameterize ((org-habit-show-all-today (option #f 'org-habit-show-all-today))
+                 (org-habit-today (car (local-now))))
     (thunk)))
 
 (define-option org-log-done 'time
@@ -1224,12 +1225,34 @@ lines unfolded. Use `org-shifttab` (`S-TAB`) for global cycling."
 ;; change as the buffer's options say.
 (define (org-set-heading-todo! s kw)
   (let-values (((text ol h) (org-current-heading s)))
-    (let ((b (current-buffer s)))
-      (unless (or (not kw) (member kw (org-outline-all-keywords ol)))
-        (error "Not a TODO keyword of this file" kw))
-      (org-apply-session-edits! s (org-edit-set-todo text ol h kw
-                                                     #:log-done (option b 'org-log-done)
-                                                     #:log-into-drawer (option b 'org-log-into-drawer))))))
+    (org-set-todo-in! (session-view s) text ol h kw)))
+
+;; Set the keyword of heading H, of TEXT and OL as the document of view V
+;; has them now, to KW through V.
+(define (org-set-todo-in! v text ol h kw)
+  (let ((b (document-buffer (view-document v))))
+    (unless (or (not kw) (member kw (org-outline-all-keywords ol)))
+      (error "Not a TODO keyword of this file" kw))
+    (check-editable! v)
+    (let ((edits (org-edit-set-todo text ol h kw
+                                    #:log-done (option b 'org-log-done)
+                                    #:log-into-drawer (option b 'org-log-into-drawer))))
+      (when (pair? edits) (view-edit! v edits "new")))))
+
+;; The heading at point now, to change once a prompt is answered: a
+;; procedure taking the keyword, which sets it on that heading, followed
+;; through the edits since, wherever point has gone; one deleted since is
+;; refused.
+(define (org-todo-setter s)
+  (let-values (((text ol h) (org-current-heading s)))
+    (let* ((v (session-view s)) (d (view-document v)) (rev (document-revision d)))
+      (lambda (kw)
+        (let* ((pair (org-doc-outline d))
+               (now (if (= rev (document-revision d))
+                        h
+                        (follow-heading d rev h (cdr pair)))))
+          (unless now (error "The heading is gone"))
+          (org-set-todo-in! v (car pair) (cdr pair) now kw))))))
 
 ;; Every keyword of OL by its sequences, in order, as Org's
 ;; `org-todo-keywords-1`.
@@ -1242,8 +1265,31 @@ lines unfolded. Use `org-shifttab` (`S-TAB`) for global cycling."
 ;; The fast-selection choices of OL, (key keyword keyword face) in the order of
 ;; its keywords, then SPC for none. A key several keywords have goes to
 ;; the one in the sequence of CURRENT, else to the first, as in Org.
+;; OL's keyword specs, one for each keyword, with a key for every one when
+;; any has a key: those without get the first letter of their name not
+;; taken, else a digit, as Org's `org-assign-fast-keys` gives them.
+(define (org-fast-key-specs ol)
+  (let* ((specs (let loop ((sps (org-outline-todo-specs ol)) (seen '()) (acc '()))
+                  (cond ((null? sps) (reverse acc))
+                        ((member (car (car sps)) seen) (loop (cdr sps) seen acc))
+                        (else (loop (cdr sps) (cons (car (car sps)) seen) (cons (car sps) acc)))))))
+    (if (not (any cadr specs))
+        specs
+        (let loop ((sps specs) (new '()))
+          (if (null? sps)
+              (reverse new)
+              (let ((sp (car sps)))
+                (if (cadr sp)
+                    (loop (cdr sps) (cons sp new))
+                    (let* ((used (filter-map cadr (append new (cdr sps))))
+                           (letters (string->list (string-downcase (car sp))))
+                           (key (or (find (lambda (c) (not (memv c used))) letters)
+                                    (let digit ((c #\0))
+                                      (if (memv c used) (digit (integer->char (+ 1 (char->integer c)))) c)))))
+                      (loop (cdr sps) (cons (cons (car sp) (cons key (cddr sp))) new))))))))))
+
 (define (org-todo-fast-choices ol current)
-  (let* ((keyed (filter cadr (org-outline-todo-specs ol)))
+  (let* ((keyed (filter cadr (org-fast-key-specs ol)))
          (seq (org-keyword-sequence ol current))
          (preferred (if seq (append (car seq) (cdr seq)) '()))
          (claims (let loop ((sps (append (filter (lambda (sp) (member (car sp) preferred)) keyed)
@@ -1275,7 +1321,7 @@ Org does."
             ((equal? raw '(16)) (org-todo-switch-sequence! s 1))
             ((pair? (org-todo-fast-choices ol cur))
              (read-multiple-choice s org-todo-prompt (org-todo-fast-choices ol cur)
-                                   (lambda (s kw) (org-set-heading-todo! s kw))))
+                                   (let ((setter (org-todo-setter s))) (lambda (s kw) (setter kw)))))
             (else
              (let ((b (current-buffer s)))
                (org-apply-session-edits! s (org-edit-cycle-todo text ol h
@@ -2386,10 +2432,12 @@ updates headline statistics cookies."
                      (let ((d (buffer-document b))) (cons d (document-revision d)))))
               (buffer-list)))
 
+;; Whether A and B, each ((document . revision) ...), have the same
+;; documents at the same revisions, in whatever order: visiting buffers
+;; reorders the buffer list without changing any.
 (define (same-revisions? a b)
-  (cond ((and (null? a) (null? b)) #t)
-        ((or (null? a) (null? b)) #f)
-        (else (and (eq? (caar a) (caar b)) (= (cdar a) (cdar b)) (same-revisions? (cdr a) (cdr b))))))
+  (and (= (length a) (length b))
+       (every (lambda (x) (let ((y (assq (car x) b))) (and y (= (cdr x) (cdr y))))) a)))
 
 (add-hook! 'after-key 'org-agenda-follow-sources
            (lambda (s key)
@@ -2399,7 +2447,7 @@ updates headline statistics cookies."
                (when (and (not (sget s 'transient)) (null? (or (sget s 'pending) '()))
                           (eq? (buffer-mode b) 'org-agenda-mode) (hash-table? st)
                           (hash-table-ref/default st 'table #f)
-                          (not (same-revisions? (hash-table-ref/default st 'source-revisions '()) (org-buffer-revisions))))
+                          (agenda-stale? st))
                  (agenda-refresh-buffer! b)))))
 
 (define (agenda-refresh-buffer! b #:today [today #f] #:now-minutes [now-min #f])
@@ -2425,7 +2473,20 @@ updates headline statistics cookies."
       (hash-table-set! st 'last-now-min nmin)
       result)))
 
+;; The agenda row at point's entry, as (entry buffer revision), or #f:
+;; the row you see. Its heading is followed through the edits since
+;; (`resolve-agenda-target`); an agenda one of whose Org buffers changed
+;; is then built anew, so what the action did is shown.
 (define (agenda-entry-at s)
+  (let* ((b (current-buffer s)) (st (and b (buffer-state b))) (ep (agenda-row-entry s)))
+    (when (and (hash-table? st) (hash-table-ref/default st 'table #f) (agenda-stale? st))
+      (agenda-refresh-buffer! b))
+    ep))
+
+(define (agenda-stale? st)
+  (not (same-revisions? (hash-table-ref/default st 'source-revisions '()) (org-buffer-revisions))))
+
+(define (agenda-row-entry s)
   (let* ((b (current-buffer s))
          (st (and b (buffer-state b)))
          (table (and (hash-table? st) (hash-table-ref/default st 'table #f)))

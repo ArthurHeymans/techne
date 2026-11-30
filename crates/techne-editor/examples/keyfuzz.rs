@@ -88,6 +88,10 @@ const KNOWN_SLOW: &[(&str, &str, u64, &str)] = &[
     // As on main: the minibuffer's input matched against a 1 MB line
     // (72 M narrowing).
     ("long-line", "search-all-buffers", 110_000_000, "matching a line of a megabyte"),
+    // The same, the input brought back from the history (39.4 M for
+    // `long-line-modal SPC a SPC s B | M-n`, #437).
+    ("long-line", "minibuffer-next-history", 110_000_000, "matching a line of a megabyte"),
+    ("long-line", "minibuffer-previous-history", 110_000_000, "matching a line of a megabyte"),
     // The same over this buffer's lines (some 39 M ASCII, up to 79.6 M
     // once a non-ASCII edit makes the 1 MB line UTF-8 folded).
     ("long-line", "search-lines", 110_000_000, "matching a line of a megabyte"),

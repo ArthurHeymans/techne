@@ -22,3 +22,13 @@
     (check "second day minutes" 60 (org-clock-window-minutes rec (+ day 1) (+ day 2) end))
     (check "cancel restores original content" source
            (apply-clock clocked (lambda (text ol h) (org-edit-clock-finish text ol h end #t))))))
+
+(define-test "clocks outside LOGBOOK are read too"
+  (let* ((text "* TODO Task\nCLOCK: [2032-02-28 Sat 08:00]\n:CLOCKS:\n  CLOCK: [2032-02-27 Fri 08:00]--[2032-02-27 Fri 09:00] =>  1:00\n:END:\n* Next\n")
+         (ol (org-parse-outline text))
+         (recs (org-clock-records text ol (vector-ref (org-outline-headings ol) 0))))
+    (check "both" 2 (length recs))
+    (check "the bare one is open" #t (org-clock-open? (car recs)))
+    (check "closing it edits its line"
+           "* TODO Task\nCLOCK: [2032-02-28 Sat 08:00]--[2032-02-28 Sat 09:30] => 1:30\n:CLOCKS:\n  CLOCK: [2032-02-27 Fri 08:00]--[2032-02-27 Fri 09:00] =>  1:00\n:END:\n* Next\n"
+           (apply-clock text (lambda (text ol h) (org-edit-clock-finish text ol h (cons (parse-iso-date "2032-02-28") 570) #f))))))

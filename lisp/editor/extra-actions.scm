@@ -458,8 +458,11 @@ Press \\[act-default-at-point] to run the default action or
                 (if (current-operation) (go) (call-in-operation (start-operation! 'minibuffer-export s) go))))))
           ((and mb-ctx (string=? key "A"))
            (let* ((marked (caddr mb-ctx))
-                  (src (if (pair? marked) marked (cdr ((cadr mb-ctx) #f))))
-                  (res (batch-targets-and-actions* src)))
+                  (bounded (and (not (pair? marked)) ((cadr mb-ctx) act-all-limit)))
+                  (src (if (pair? marked) marked (cdr bounded)))
+                  (res (if (and bounded (> (car bounded) act-all-limit))
+                           (string-append (number->string (car bounded)) " matches are too many to act on all; narrow them or mark some")
+                           (batch-targets-and-actions* src))))
              (if (string? res)
                  (begin
                    (release-action-op! op hold #t)

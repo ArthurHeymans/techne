@@ -28,7 +28,7 @@
   (let ((s (run (editing "* Task\n") "C-c C-t")))
     (let ((hints (editor-key-hints s)))
       (check "the keys are shown in the keywords' order"
-             '("t" "p" "r" "s" "w" "h" "i" "d" "k" "T" "S" "W" "D" "o" "y" "n" "SPC" "C-g")
+             '("t" "p" "r" "s" "w" "h" "i" "d" "k" "e" "T" "S" "W" "D" "o" "y" "n" "SPC" "C-g")
              (map car hints))
       (check "with the keyword" "TODO" (cadr (assoc "t" hints))))
     (check "the prompt" "[a-z..]:Set [SPC]:clear" (sget s 'message))
@@ -93,3 +93,30 @@
     (run s "C-S-<left>")
     (check "C-S-<left> goes back" "* OKAY Task\n" (text s)))
   (check "C-u 2 C-c C-t" "* PROJ Task\n" (text (run (editing "* Task\n") "C-u 2 C-c C-t"))))
+
+(define-test "keywords without a key get one, as Org assigns them"
+  (let ((s (run (editing "* TODO Task\n") "C-c C-t")))
+    (check "REVIEW on e" "REVIEW" (cadr (assoc "e" (editor-key-hints s))))
+    (run s "e")
+    (check "e sets REVIEW" "* REVIEW Task\n" (text s)))
+  (let ((s (run (editing "#+TODO: TODO(t) | DONE\n* Task\n") "C-n C-c C-t")))
+    (check "DONE gets d" '("t" "d" "SPC" "C-g") (map car (editor-key-hints s)))))
+
+(define-test "the picker changes the heading it was opened on"
+  (let ((s (run (editing "* TODO First\n* TODO Second\n") "C-c C-t")))
+    (view-set-ranges! (session-view s) '((13 13)) 0)
+    (run s "w")
+    (check "First is WAIT, Second untouched" "* WAIT First\n* TODO Second\n" (text s))))
+
+(define-test "a choice key may not be another's prefix"
+  (let ((s (editing "* Task\n")))
+    (check-true "refused" (guard (e (#t #t)) (read-multiple-choice s "?" '(("k" "a" 1) ("k x" "b" 2)) (lambda (s v) #f)) #f))))
+
+(define-test "a second prompt quits the first"
+  (let ((s (run (editing "* TODO Task\n") "C-c C-t")))
+    (read-multiple-choice s "Other: " '(("a" "A" a)) (lambda (s v) (message! s "took a")))
+    (check "the second's keys" '("a" "C-g") (map car (editor-key-hints s)))
+    (run s "a")
+    (check "its choice" "took a" (sget s 'message))
+    (check "the first changed nothing" "* TODO Task\n" (text s))
+    (check "no prompt left" #f (sget s 'transient))))

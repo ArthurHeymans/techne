@@ -46,7 +46,10 @@
 ;;; string gets an index once, the byte offset of every 64th character,
 ;;; so each offset after that costs a search and at most 64 characters,
 ;;; wherever it is and whichever strings were asked about in between.
-;;; The last few strings' indexes are kept.
+;;; The last few strings' indexes are kept, by identity: the texts are
+;;; snapshots (`document-string`, `file->string`) that nothing mutates;
+;;; a string changed with `string-set!` after an offset was asked of it
+;;; would be answered from its old index.
 
 (define %index-step 64)
 (define %index-slots 8)
@@ -316,17 +319,20 @@
                               (loop (+ j 1)) j)))
              (w1-word (if (> w1-end-ci after-stars-ci) (substring s after-stars-ci w1-end-ci) #f))
              (w1-kw? (and w1-word (or (member w1-word todo) (member w1-word done)) #t))
-             ;; A keyword with a space in it, as "[ ]", is not one word.
+             ;; A keyword with a space in it, as "[ ]", is not one word;
+             ;; the longest that matches wins, WAIT FOR over WAIT.
              (spaced-at? (lambda (k)
                            (let ((e (+ after-stars-ci (string-length k))))
                              (and (string-index k #\space)
                                   (<= e content-end-ci)
                                   (string=? (substring s after-stars-ci e) k)
                                   (or (= e content-end-ci) (blank-char? (string-ref s e)))))))
-             (spaced (and w1-word (not w1-kw?) (or (find spaced-at? todo) (find spaced-at? done))))
+             (spaced (and w1-word
+                          (fold (lambda (k best) (if (and (spaced-at? k) (or (not best) (> (string-length k) (string-length best)))) k best))
+                                #f (append todo done))))
              (w1-end-ci (if spaced (+ after-stars-ci (string-length spaced)) w1-end-ci))
              (w1 (or spaced w1-word))
-             (is-kw (or w1-kw? (and spaced #t)))
+             (is-kw (or (and spaced #t) w1-kw?))
              (kw (if is-kw w1 #f))
              (kw-end-byte (if is-kw (advance-bytes s after-stars-ci after-stars-byte w1-end-ci) after-stars-byte))
              (kw-range (if is-kw (cons after-stars-byte kw-end-byte) #f))

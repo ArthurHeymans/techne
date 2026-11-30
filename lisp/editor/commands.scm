@@ -18,7 +18,7 @@
          doc ranges point move! motion-extent check-editable! edit! insert-text! delete-extents!
          kill-save! kill-ring kill-ring-max yank-text clipboard-in! take-clipboard-out! current-prefix
          undo! redo! search!
-         region-text replace-region! search-all goto-next! fold-case-for use-region?)
+         region-text replace-region! search-all goto-next! fold-case-for use-region? delete-region!)
 
 (define (doc s)
   "Return the document the commands of session S act on."
@@ -370,6 +370,12 @@ The region is active while the mark is (`extend`), as Emacs's
 
 ;; Delete N characters by motion M, or the active region instead, as
 ;; `delete-active-region` says.
+(define (delete-region! s)
+  "Delete the active region of session S, as one change, and deactivate it."
+  (let ((r (region s)))
+    (sset! s 'extend #f)
+    (delete-extents! s r #f 'new)))
+
 (define (delete-char-or-region! s m opposite n)
   (let ((how (and (= n 1) (use-region? s) (option (document-buffer (doc s)) 'delete-active-region))))
     (if how
@@ -447,6 +453,8 @@ The region is active."
 (define-command (set-mark s n)
   "Start a region at point: motions now extend it."
   (sset! s 'extend #t)
+  ;; A region of its own, not a shifted motion's that the next motion ends.
+  (sset! s 'shift-region #f)
   (set-ranges! s (lambda (a h) (list h h))))
 
 (define-hook keyboard-quit-hook "When `keyboard-quit` runs: (session).")
