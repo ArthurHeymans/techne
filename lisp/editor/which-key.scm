@@ -32,7 +32,8 @@
 (add-hook! 'after-key 'which-key (lambda (s key) (which-key-after-key s)))
 
 (define (which-key-after-key s)
-  (unless (sget s 'action-prompt)
+  ;; Keys a prompt shows (an action's, a choice's) stay until it ends.
+  (unless (sget s 'action-prompt-hints)
     (call-with-values (lambda () (typed-prefix s))
       (lambda (keys maps)
         (let ((token (+ 1 (or (sget s 'which-key-token) 0))))

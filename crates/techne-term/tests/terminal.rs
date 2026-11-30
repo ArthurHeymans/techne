@@ -447,11 +447,12 @@ fn a_runtime_that_ends_before_any_input_is_not_restarted() {
 fn the_minibuffer_is_drawn_below_the_panes() {
     let mut t = Tty::new("abc", 60, 12);
     t.send(KITTY);
-    t.send(b"\x1bxforward-");
+    // Anchored, so delete-forward-char is left out.
+    t.send(b"\x1bx^forward-");
     // Input line, then the candidates in two columns; the panes shrank.
     let row = |t: &Tty, r: usize| t.grid.row_text(r).trim_end().to_string();
-    assert_eq!(row(&t, 7), "1/3 M-x forward-");
-    assert_eq!(t.grid.cursor, Some((7, 16)));
+    assert_eq!(row(&t, 7), "1/3 M-x ^forward-");
+    assert_eq!(t.grid.cursor, Some((7, 17)));
     assert!(row(&t, 8).starts_with("forward-char (C-f)    Move forward by"), "{}", row(&t, 8));
     assert!(row(&t, 9).starts_with("forward-sexp (C-M-f)  Move over"), "{}", row(&t, 9));
     assert!(row(&t, 10).starts_with("forward-word (M-f)    Move to the end"), "{}", row(&t, 10));

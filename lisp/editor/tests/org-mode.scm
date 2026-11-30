@@ -100,8 +100,8 @@
 ;; 4. TODO cycling, priority, checkbox toggle, undo
 (let ((s (editing "emacs" "todo.org" "* Alpha [0/2]\n- [ ] first\n- [ ] second\n")))
   (set-option! 'org-log-done #f #:buffer (current-buffer s))
-  (press-keys s "C-c C-t")
-  (check "C-c C-t cycles to TODO" "* TODO Alpha [0/2]\n- [ ] first\n- [ ] second\n" (text s))
+  (press-keys s "C-c C-t t")
+  (check "C-c C-t t sets TODO" "* TODO Alpha [0/2]\n- [ ] first\n- [ ] second\n" (text s))
   (press-keys s "C-c ,")
   (check "C-c , sets priority #A" "* TODO [#A] Alpha [0/2]\n- [ ] first\n- [ ] second\n" (text s))
   (press-keys s "C-n C-c C-c")

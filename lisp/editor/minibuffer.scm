@@ -43,7 +43,7 @@
          editor-minibuffer open-minibuffer close-minibuffer! abort-minibuffer! minibuffer-replace-document! with-pane act-on! act-at-point act-default-at-point
          minibuffer-history add-history! history-length history-save-interval keep-histories! save-histories!
          take-target pattern-parts matches? match-spans candidate-row
-         set-extra-actions! extra-action collect-candidates-buffer!)
+         set-extra-actions! extra-action collect-candidates-buffer! read-multiple-choice)
 
 ;;; Candidates: text to match and show, a suffix shown after it (a key),
 ;;; an annotation in a column of its own, as Marginalia aligns them, and a
@@ -841,7 +841,7 @@ Falls back to the input target; closes the minibuffer first."
             ("C-f" forward-char) ("C-b" backward-char) ("M-f" forward-word) ("M-b" backward-word)
             ("C-a" beginning-of-line) ("C-e" end-of-line) ("<left>" backward-char) ("<right>" forward-char)
             ("<home>" beginning-of-line) ("<end>" end-of-line)
-            ("C-d" delete-char) ("<delete>" delete-char) ("DEL" delete-backward-char)
+            ("C-d" delete-char) ("<delete>" delete-forward-char) ("DEL" delete-backward-char)
             ("M-d" kill-word) ("M-DEL" backward-kill-word) ("C-k" kill-line) ("C-y" yank)
             ("C-/" undo)))
 
@@ -865,6 +865,49 @@ Falls back to the input target; closes the minibuffer first."
            (sset! s 'mb-pending '())
            (message! s (string-append (string-join keys " ") " is undefined in the minibuffer")))))
   (preview! s))
+
+;;; Choosing with one key, as Emacs's `read-multiple-choice` and Org's
+;;; fast TODO selection do: the prompt in the echo area, the keys below
+;;; the panes as which-key shows them, the next key taking its choice.
+
+(define (read-multiple-choice s prompt choices accept)
+  "Ask in session S for one of CHOICES with a single key.
+CHOICES are (key description value). PROMPT is shown in the echo area
+and the choices below the panes, as which-key shows keys. A choice's
+key calls (ACCEPT session value) in the operation of the command that
+asked; \\[keyboard-quit] quits, and another key asks again. Return at
+once."
+  (let* ((op (current-operation))
+         (hold #f)
+         (done! (lambda ()
+                  (when (eq? (sget s 'transient) (sget s 'choice-reader))
+                    (sset! s 'transient #f))
+                  (sset! s 'choice-reader #f)
+                  (sset! s 'action-prompt-hints #f)
+                  (when (eq? (sget s 'which-key) 'action-prompt) (sset! s 'which-key #f))))
+         (release! (lambda (cancel?)
+                     (when (and op cancel?) (operation-cancelled! op))
+                     (when hold (operation-release! op hold))))
+         (reader
+          (lambda (s key)
+            (let ((c (assoc key choices)))
+              (cond (c (done!)
+                       (guard (e (#t (message! s (error-text e))))
+                         (dynamic-wind
+                          (lambda () #f)
+                          (lambda () (if op (call-in-operation op (lambda () (accept s (caddr c)))) (accept s (caddr c))))
+                          (lambda () (release! #f)))))
+                    ((member key '("C-g" "ESC")) (done!) (release! #t) (message! s "Quit"))
+                    (else (message! s (string-append key " is not one of the choices. " prompt))))))))
+    (set! hold (and op (operation-hold! op #:cancel done!)))
+    ;; A pending which-key timer must not hide the choices.
+    (sset! s 'which-key-token (+ 1 (or (sget s 'which-key-token) 0)))
+    (sset! s 'choice-reader reader)
+    (sset! s 'transient reader)
+    (sset! s 'action-prompt-hints
+           (lambda () (append (map (lambda (c) (list (car c) (cadr c) #f)) choices) (list (list "C-g" "quit" #f)))))
+    (sset! s 'which-key 'action-prompt)
+    (message! s prompt)))
 
 ;;; What the frontend shows: (prompt input-view rows selected
 ;;; input-selected?), rows around the selected one.

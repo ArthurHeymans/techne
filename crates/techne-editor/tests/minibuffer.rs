@@ -66,10 +66,11 @@ fn a_command_by_name() {
     let m = s.minibuffer.as_ref().unwrap();
     assert!(m.prompt.ends_with("M-x "), "{}", m.prompt);
     assert_eq!(m.rows.len(), 17, "as many candidates are shown as vertico-count");
-    // Parts match in any order; the matched text is marked.
+    // Parts match in any order; the matched text is marked. Shorter names
+    // come first, as vertico sorts them.
     type_text(&mut rt, "char forw");
     let s = rt.snapshot();
-    assert_eq!(shown(&s), ["forward-char (C-f)"], "with its key, not matched");
+    assert_eq!(shown(&s), ["forward-char (C-f)", "delete-forward-char (<delete>)"], "with its key, not matched");
     let row = &s.minibuffer.as_ref().unwrap().rows[0];
     assert!(
         row.columns[0].iter().any(|r| r.text == "forw" && r.style.and_then(|id| s.style(id).fg).map(|c| c.rgb) == Some([0x89, 0xdc, 0xeb])),
@@ -517,6 +518,7 @@ fn histories() {
     // M-x remembers the command taken, not what was typed for it.
     keys(&mut rt, "M-x");
     type_text(&mut rt, "kill-word");
+    keys(&mut rt, "C-n");
     assert_eq!(selected(&rt.snapshot()), "backward-kill-word (M-DEL)");
     keys(&mut rt, "M-RET");
     // M-p brings it back, what was typed kept for M-n; the command taken

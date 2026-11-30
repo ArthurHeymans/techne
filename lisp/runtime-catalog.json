@@ -1836,6 +1836,10 @@
       "description": "(read-file-name s prompt initial accept)  procedure, @lisp@/editor/buffers.scm:719\n\nRead a file name in the minibuffer of S with PROMPT and INITIAL.\nThe name is completed a directory at a time: the candidates are the\nentries of the input's directory. Taking a directory goes into it;\n(ACCEPT session path) gets a file's absolute path, also one that does\nnot exist yet. The input naming a directory that exists is selected\nfirst, as vertico selects it: taking it as it is gives ACCEPT the\ndirectory's path, with its slash.",
       "is_macro": false
     },
+    "read-multiple-choice": {
+      "description": "(read-multiple-choice s prompt choices accept)  procedure, @lisp@/editor/minibuffer.scm:866\n\nAsk in session S for one of CHOICES with a single key.\nCHOICES are (key description value). PROMPT is shown in the echo area\nand the choices below the panes, as which-key shows keys. A choice's\nkey calls (ACCEPT session value) in the operation of the command that\nasked; \\[keyboard-quit] quits, and another key asks again. Return at\nonce.",
+      "is_macro": false
+    },
     "record-arguments": {
       "description": "(record-arguments record)  procedure, @lisp@/editor/operations.scm:452\n\nReturn the `arguments` field of RECORD, a `operation-record` record.",
       "is_macro": false

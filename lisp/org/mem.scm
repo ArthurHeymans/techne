@@ -259,19 +259,22 @@ Inspects TEXT and OL; returns `'()` when already up to date."
   (live? org-mem-file-live?))
 
 (define-record-type <org-mem-index>
-  (%make-org-mem-index roots files nodes backlinks todo-keywords done-keywords)
+  (%make-org-mem-index roots files nodes backlinks todo-keywords done-keywords todo-sequences)
   org-mem-index?
   (roots org-mem-index-roots set-org-mem-index-roots!)
   (files org-mem-index-files)
   (nodes org-mem-index-nodes)
   (backlinks org-mem-index-backlinks)
   (todo-keywords org-mem-index-todo-keywords)
-  (done-keywords org-mem-index-done-keywords))
+  (done-keywords org-mem-index-done-keywords)
+  (todo-sequences org-mem-index-todo-sequences))
 
-(define (make-org-mem roots #:todo-keywords [todo '("TODO")] #:done-keywords [done '("DONE")])
+(define (make-org-mem roots #:todo-keywords [todo '("TODO")] #:done-keywords [done '("DONE")]
+                      #:todo-sequences [sequences #f])
   "Create an empty in-memory Org index watching directory ROOTS.
-Uses optional TODO-KEYWORDS and DONE-KEYWORDS defaults."
-  (%make-org-mem-index roots (make-hash-table) (make-hash-table) (make-hash-table) todo done))
+Files without `#+TODO:` lines get the keywords of SEQUENCES, or else
+of TODO-KEYWORDS and DONE-KEYWORDS, as `org-parse-outline` takes them."
+  (%make-org-mem-index roots (make-hash-table) (make-hash-table) (make-hash-table) todo done sequences))
 
 ;; ----- Fast single-file extraction -----
 
@@ -441,6 +444,7 @@ with matching `(mtime, size)` are skipped without re-reading or parsing."
   (let* ((files-tbl (org-mem-index-files idx))
          (todo (org-mem-index-todo-keywords idx))
          (done (org-mem-index-done-keywords idx))
+         (sequences (org-mem-index-todo-sequences idx))
          (now-sec (inexact->exact (floor (current-second))))
          (live-map (make-hash-table))
          (seen (make-hash-table))
@@ -477,7 +481,8 @@ with matching `(mtime, size)` are skipped without re-reading or parsing."
                                             (equal? (cadr attrs2) sz)
                                             (equal? (caddr attrs2) mt)
                                             (not racy?)))
-                              (ol (org-parse-outline txt #:todo-keywords todo #:done-keywords done)))
+                              (ol (org-parse-outline txt #:todo-keywords todo #:done-keywords done
+                                                     #:todo-sequences sequences)))
                          ;; Store #f mtime when racy/changing so the next sync re-verifies.
                          (hash-table-set! files-tbl path
                                           (org-mem-scan-file path txt ol (and stable? mt) sz #f))

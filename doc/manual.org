@@ -407,6 +407,13 @@ paste through the kill ring, which the system clipboard joins;
 \[yank-pop] chooses an older kill, previewing it in place. ~undo~ and
 ~redo~ go through the document's history, which survives a crash.
 
+As in Doom Emacs, \[delete-backward-char] deletes an active region
+(~delete-active-region~), and typing, yanking or \[newline-and-indent]
+replace it (~delete-selection-mode~). With ~shift-select-mode~ a motion
+key with shift, as S-<right>, C-S-<left> or M-F, selects what it moves
+over, as a drag with the mouse does; the same motion without shift ends
+such a region.
+
 \[isearch-forward] searches as you type. In the Emacs profile, while it
 searches, C-y, C-w and M-s C-e add the last kill, the next word or the
 rest of the line to the search string, M-y an older kill instead,

@@ -38,13 +38,17 @@ When empty, open `org-mode` buffers are queried."
   "Org filenames under `org-directory` always included in the agenda."
   #:type '(list-of string))
 
-(define-option org-todo-keywords '("TODO" "NEXT" "WAIT" "REVIEW" "HOLD")
-  "Default open TODO keywords when a file has no #+TODO directive."
-  #:type '(list-of string))
-
-(define-option org-done-keywords '("DONE" "KILL" "CANCELLED")
-  "Default DONE keywords when a file has no #+TODO directive."
-  #:type '(list-of string))
+(define-option org-todo-keywords
+  '(("TODO(t)" "PROJ(p)" "LOOP(r)" "STRT(s)" "WAIT(w)" "HOLD(h)" "IDEA(i)" "|" "DONE(d)" "KILL(k)" "REVIEW")
+    ("[ ](T)" "[-](S)" "[?](W)" "|" "[X](D)")
+    ("|" "OKAY(o)" "YES(y)" "NO(n)"))
+  "The TODO keyword sequences of a file without #+TODO lines.
+Each lists keywords as a #+TODO line does, and Emacs's
+`org-todo-keywords`: the open ones, \"|\", the done ones, each with its
+fast-selection key and logging in parentheses, as \"WAIT(w@/!)\".
+\\[org-todo] cycles through a heading's sequence, or with fast keys
+asks for one. The default is Doom Emacs's, with REVIEW done."
+  #:type '(list-of (list-of string)))
 
 (define-option org-log-done 'time
   "What to record when a task enters a DONE state: `time`, `note` or #f."
@@ -138,6 +142,10 @@ for a calendar, or an Org query predicate for a list of headings."
 (define-face org.stars.leading "Leading stars hidden on an Org heading." #:fg 'base)
 (define-face org.todo "An open Org TODO keyword." #:fg 'red #:weight 'bold)
 (define-face org.todo.review "An Org REVIEW keyword." #:fg 'sky #:weight 'bold)
+(define-face org.todo.active "An Org keyword of work going on, as STRT." #:inherit 'org.todo #:fg 'blue)
+(define-face org.todo.onhold "An Org keyword of work waiting, as WAIT and HOLD." #:inherit 'org.todo #:fg 'peach)
+(define-face org.todo.project "An Org PROJ keyword." #:inherit 'org.todo #:fg 'teal)
+(define-face org.todo.cancel "An Org keyword of work dropped, as KILL and NO." #:inherit 'org.todo #:fg 'overlay2)
 (define-face org.done "A completed Org DONE keyword." #:fg 'green #:weight 'bold #:strike #t)
 (define-face org.priority "An Org priority cookie such as [#A]." #:fg 'peach #:weight 'bold)
 (define-face org.tag "Org heading tags." #:fg 'overlay2)
@@ -198,23 +206,20 @@ for a calendar, or an Org query predicate for a list of headings."
 
 (define %org-cache (make-hash-table))
 
-(define (doc-org-options d)
-  (let ((b (document-buffer d)))
-    (if b
-        (values (option b 'org-todo-keywords) (option b 'org-done-keywords))
-        (values (option #f 'org-todo-keywords) (option #f 'org-done-keywords)))))
+(define (doc-todo-sequences d)
+  (option (document-buffer d) 'org-todo-keywords))
 
 (define (org-doc-outline d)
-  (let-values (((todo done) (doc-org-options d)))
-    (let* ((rev (document-revision d))
-           (ckey (list rev todo done))
-           (cached (hash-table-ref/default %org-cache d #f)))
-      (if (and cached (equal? (car cached) ckey))
-          (cdr cached)
-          (let* ((text (document-string d))
-                 (ol (org-parse-outline text #:todo-keywords todo #:done-keywords done)))
-            (hash-table-set! %org-cache d (cons ckey (cons text ol)))
-            (cons text ol))))))
+  (let* ((seqs (doc-todo-sequences d))
+         (rev (document-revision d))
+         (ckey (list rev seqs))
+         (cached (hash-table-ref/default %org-cache d #f)))
+    (if (and cached (equal? (car cached) ckey))
+        (cdr cached)
+        (let* ((text (document-string d))
+               (ol (org-parse-outline text #:todo-sequences seqs)))
+          (hash-table-set! %org-cache d (cons ckey (cons text ol)))
+          (cons text ol)))))
 
 ;; Per-document revision-keyed caches so cursor/arrow-key navigation does not
 ;; re-parse sections or recompute highlights/conceals/inlays on every frame.
@@ -395,10 +400,19 @@ for a calendar, or an Org query predicate for a list of headings."
     ((5) 'org.heading.5)
     (else 'org.heading.6)))
 
+(define-option org-todo-keyword-faces
+  '(("[-]" org.todo.active) ("STRT" org.todo.active) ("[?]" org.todo.onhold) ("WAIT" org.todo.onhold)
+    ("HOLD" org.todo.onhold) ("PROJ" org.todo.project) ("NO" org.todo.cancel) ("KILL" org.todo.cancel)
+    ("REVIEW" org.todo.review))
+  "The faces of particular TODO keywords, each (keyword face).
+Other keywords are drawn `org.todo`, or `org.done` when done. The
+default is Doom Emacs's, as its `org-todo-keyword-faces`."
+  #:type '(list-of (list-of (or string symbol) #:min 2 #:max 2)))
+
 (define (todo-keyword-face ol kw)
   (cond
+    ((assoc kw (option #f 'org-todo-keyword-faces)) => cadr)
     ((member kw (org-outline-done-keywords ol)) 'org.done)
-    ((string=? kw "REVIEW") 'org.todo.review)
     (else 'org.todo)))
 
 (define (inline-highlights inlines)
@@ -499,10 +513,9 @@ for a calendar, or an Org query predicate for a list of headings."
 (define (org-highlight-layer d from to)
   (let* ((rev (document-revision d))
          (b (document-buffer d))
-         (todo (if b (option b 'org-todo-keywords) (option #f 'org-todo-keywords)))
-         (done (if b (option b 'org-done-keywords) (option #f 'org-done-keywords)))
+         (seqs (doc-todo-sequences d))
          (hide-stars? (if b (option b 'org-hide-leading-stars) #t))
-         (ckey (list rev from to hide-stars? todo done))
+         (ckey (list rev from to hide-stars? seqs))
          (cached (hash-table-ref/default %org-layer-cache d #f)))
     (if (and cached (equal? (car cached) ckey))
         (cdr cached)
@@ -1192,14 +1205,96 @@ lines unfolded. Use `org-shifttab` (`S-TAB`) for global cycling."
 
 ;; ----- Task & metadata commands -----
 
-(define-command (org-todo s n)
-  "Cycle the current Org heading's TODO keyword."
+;; Set the keyword of the heading at point to KW, none if #f, logging the
+;; change as the buffer's options say.
+(define (org-set-heading-todo! s kw)
   (let-values (((text ol h) (org-current-heading s)))
-    (let* ((b (current-buffer s))
-           (log-done (option b 'org-log-done))
-           (drawer (option b 'org-log-into-drawer))
-           (edits (org-edit-cycle-todo text ol h #:log-done log-done #:log-into-drawer drawer)))
-      (org-apply-session-edits! s edits))))
+    (let ((b (current-buffer s)))
+      (unless (or (not kw) (member kw (org-outline-all-keywords ol)))
+        (error "Not a TODO keyword of this file" kw))
+      (org-apply-session-edits! s (org-edit-set-todo text ol h kw
+                                                     #:log-done (option b 'org-log-done)
+                                                     #:log-into-drawer (option b 'org-log-into-drawer))))))
+
+;; Every keyword of OL by its sequences, in order, as Org's
+;; `org-todo-keywords-1`.
+(define (org-outline-all-keywords ol)
+  (delete-duplicates (append-map (lambda (seq) (append (car seq) (cdr seq))) (org-outline-todo-sequences ol))))
+
+(define (org-keyword-sequence ol kw)
+  (and kw (find (lambda (seq) (or (member kw (car seq)) (member kw (cdr seq)))) (org-outline-todo-sequences ol))))
+
+;; The fast-selection choices of OL, (key keyword keyword) in the order of
+;; its keywords, then SPC for none. A key several keywords have goes to
+;; the one in the sequence of CURRENT, else to the first, as in Org.
+(define (org-todo-fast-choices ol current)
+  (let* ((keyed (filter cadr (org-outline-todo-specs ol)))
+         (seq (org-keyword-sequence ol current))
+         (preferred (if seq (append (car seq) (cdr seq)) '()))
+         (claims (let loop ((sps (append (filter (lambda (sp) (member (car sp) preferred)) keyed)
+                                         (filter (lambda (sp) (not (member (car sp) preferred))) keyed)))
+                            (seen '()) (acc '()))
+                   (cond ((null? sps) acc)
+                         ((memv (cadr (car sps)) seen) (loop (cdr sps) seen acc))
+                         (else (loop (cdr sps) (cons (cadr (car sps)) seen) (cons (car sps) acc)))))))
+    (if (null? keyed)
+        '()
+        (append (filter-map (lambda (sp) (and (memq sp claims) (list (string (cadr sp)) (car sp) (car sp)))) keyed)
+                (list (list "SPC" "clear" #f))))))
+
+(define-command (org-todo s n)
+  "Change the TODO state of the current Org heading.
+When its keywords have fast-selection keys, as \"TODO(t)\", ask for the
+state with one key, SPC for none; otherwise cycle to the next state of
+the heading's sequence. With a number N set the Nth keyword; with
+\\[universal-argument] \\[universal-argument] start the next sequence, as
+Org does."
+  (let-values (((text ol h) (org-current-heading s)))
+    (let ((raw (current-prefix s)) (cur (org-heading-keyword h)) (all (org-outline-all-keywords ol)))
+      (cond ((integer? raw)
+             (if (<= 1 raw (length all))
+                 (org-set-heading-todo! s (list-ref all (- raw 1)))
+                 (error "No such TODO keyword" raw)))
+            ((equal? raw '(16)) (org-todo-switch-sequence! s 1))
+            ((pair? (org-todo-fast-choices ol cur))
+             (read-multiple-choice s "[a-z..]:Set [SPC]:clear" (org-todo-fast-choices ol cur)
+                                   (lambda (s kw) (org-set-heading-todo! s kw))))
+            (else
+             (let ((b (current-buffer s)))
+               (org-apply-session-edits! s (org-edit-cycle-todo text ol h
+                                                                #:log-done (option b 'org-log-done)
+                                                                #:log-into-drawer (option b 'org-log-into-drawer)))))))))
+
+;; Set the heading's keyword to the first of the sequence STEP away from
+;; its own (the first sequence's without one), as Org's nextset and
+;; previousset do.
+(define (org-todo-switch-sequence! s step)
+  (let-values (((text ol h) (org-current-heading s)))
+    (let* ((heads (map (lambda (seq) (car (append (car seq) (cdr seq))))
+                       (filter (lambda (seq) (pair? (append (car seq) (cdr seq)))) (org-outline-todo-sequences ol))))
+           (seq (org-keyword-sequence ol (org-heading-keyword h)))
+           (i (and seq (list-index (lambda (hd) (equal? hd (car (append (car seq) (cdr seq))))) heads)))
+           (n (length heads)))
+      (when (> n 0)
+        (org-set-heading-todo! s (list-ref heads (if i (modulo (+ i step) n) (if (> step 0) 0 (- n 1)))))))))
+
+(define-command (org-shift-control-right s n)
+  "Switch the current Org heading to the next TODO keyword sequence."
+  (org-todo-switch-sequence! s 1))
+
+(define-command (org-shift-control-left s n)
+  "Switch the current Org heading to the previous TODO keyword sequence."
+  (org-todo-switch-sequence! s -1))
+
+;; The keyword STEP from the heading's in all the file's keywords, none
+;; past either end, as Org's S-<right> and S-<left> go.
+(define (org-todo-step! s step)
+  (let-values (((text ol h) (org-current-heading s)))
+    (let* ((all (org-outline-all-keywords ol))
+           (cur (org-heading-keyword h))
+           (i (and cur (list-index (lambda (k) (string=? k cur)) all)))
+           (j (cond (i (+ i step)) ((> step 0) 0) (else (- (length all) 1)))))
+      (org-set-heading-todo! s (and (<= 0 j) (< j (length all)) (list-ref all j))))))
 
 (define-command (org-priority s n)
   "Cycle the current Org heading's priority (#A -> #B -> #C -> none)."
@@ -1354,31 +1449,24 @@ preserving existing time/repeater/warning; empty clears DEADLINE."
     (move! s (lambda (_) (min (cdr res) (document-length (doc s)))))))
 
 (define-command (org-shift-right s n)
-  "Shift timestamp at point +1 day, or cycle heading TODO forward."
+  "Shift timestamp at point +1 day, or set the heading's next TODO keyword.
+The keywords are all the file's, in order, then none."
   (let* ((d (doc s))
          (pair (org-doc-outline d))
          (ts-edits (org-edit-shift-timestamp-at (car pair) (point s) (max 1 n))))
     (if (pair? ts-edits)
         (org-apply-session-edits! s ts-edits)
-        (org-todo s n))))
+        (org-todo-step! s 1))))
 
 (define-command (org-shift-left s n)
-  "Shift timestamp at point -1 day, or cycle heading TODO backward."
+  "Shift timestamp at point -1 day, or set the heading's previous TODO keyword.
+The keywords are all the file's, in order, then none."
   (let* ((d (doc s))
          (pair (org-doc-outline d))
          (ts-edits (org-edit-shift-timestamp-at (car pair) (point s) (- (max 1 n)))))
     (if (pair? ts-edits)
         (org-apply-session-edits! s ts-edits)
-        (let-values (((text ol h) (org-current-heading s)))
-          (let* ((all (append (org-outline-todo-keywords ol) (org-outline-done-keywords ol)))
-                 (cur (org-heading-keyword h))
-                 (prev (if (not cur)
-                           (and (pair? all) (car (reverse all)))
-                           (let loop ((xs all) (last #f))
-                             (cond ((null? xs) #f)
-                                   ((string=? (car xs) cur) last)
-                                   (else (loop (cdr xs) (car xs))))))))
-            (org-apply-session-edits! s (org-edit-set-todo text ol h prev #:log-done #f)))))))
+        (org-todo-step! s -1))))
 
 (define-command (org-shift-up s n)
   "Shift timestamp at point +1 day, or raise heading priority."
@@ -1914,9 +2002,7 @@ updates headline statistics cookies."
   "Return the synced global `org-mem-index` covering watched dirs and open buffers."
   (let ((roots (org-resolved-watch-dirs)))
     (when (not %org-mem)
-      (set! %org-mem (make-org-mem roots
-                                   #:todo-keywords (option #f 'org-todo-keywords)
-                                   #:done-keywords (option #f 'org-done-keywords))))
+      (set! %org-mem (make-org-mem roots #:todo-sequences (option #f 'org-todo-keywords))))
     (unless (equal? (org-mem-index-roots %org-mem) roots)
       (set-org-mem-index-roots! %org-mem roots))
     (org-mem-sync! %org-mem #:live-buffers (live-org-buffer-entries))))
@@ -1945,8 +2031,7 @@ updates headline statistics cookies."
                          (option #f 'org-default-agenda-files)))
          (cfg-files (map (lambda (f) (absolute-path (expand-tilde f))) (option #f 'org-agenda-files)))
          (disk-candidates (append todo-files def-files cfg-files))
-         (todo (option #f 'org-todo-keywords))
-         (done (option #f 'org-done-keywords))
+         (seqs (option #f 'org-todo-keywords))
          (from-disk
           (filter-map
            (lambda (abs)
@@ -1958,7 +2043,7 @@ updates headline statistics cookies."
                         (and (path-exists? abs)
                              (guard (e (#t #f))
                                (let* ((txt (file->string abs))
-                                      (ol (org-parse-outline txt #:todo-keywords todo #:done-keywords done)))
+                                      (ol (org-parse-outline txt #:todo-sequences seqs)))
                                  (list (make-org-source abs txt ol) #f #f))))))))
            disk-candidates)))
     (append from-buffers from-disk)))
@@ -1985,8 +2070,8 @@ updates headline statistics cookies."
 (define (todo-badge-face ol kw)
   (cond
     ((not kw) 'org.keyword)
-    ((member kw (org-outline-done-keywords ol)) 'org.agenda.done.badge)
     ((string-ci=? kw "REVIEW") 'org.agenda.review.badge)
+    ((member kw (org-outline-done-keywords ol)) 'org.agenda.done.badge)
     (else 'org.agenda.todo.badge)))
 
 (define (prio-badge-face prio)
@@ -4075,7 +4160,7 @@ and \\[org-agenda-log-habit] records a habit completion."
 (define-mode org-mode
   "Outline-based notes management and organizer.
 \\[org-cycle] folds or unfolds headings and drawers, \\[org-shifttab]
-cycles global visibility, \\[org-todo] cycles TODO state,
+cycles global visibility, \\[org-todo] changes the TODO state,
 \\[org-ctrl-c-ctrl-c] toggles checkboxes, \\[org-meta-return] inserts a
 heading, and \\[org-open-at-point] follows links."
   #:parent 'text-mode
@@ -4136,6 +4221,8 @@ heading, and \\[org-open-at-point] follows links."
            ("S-<right>" org-shift-right)
            ("S-<up>" org-shift-up)
            ("S-<down>" org-shift-down)
+           ("C-S-<right>" org-shift-control-right)
+           ("C-S-<left>" org-shift-control-left)
            ("M-<left>" org-do-promote)
            ("M-<right>" org-do-demote)
            ("M-S-<left>" org-promote-subtree)
