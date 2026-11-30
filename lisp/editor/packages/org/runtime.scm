@@ -193,6 +193,10 @@ for a calendar, or an Org query predicate for a list of headings."
 (define-face org.agenda.todo.badge "TODO pill badge in `*Org Agenda*`." #:fg 'base #:bg 'red #:weight 'bold)
 (define-face org.agenda.review.badge "REVIEW pill badge in `*Org Agenda*`." #:fg 'base #:bg 'sky #:weight 'bold)
 (define-face org.agenda.done.badge "DONE pill badge in `*Org Agenda*`." #:fg 'base #:bg 'green #:weight 'bold)
+(define-face org.agenda.active.badge "STRT and [-] pill badge in `*Org Agenda*`." #:fg 'base #:bg 'blue #:weight 'bold)
+(define-face org.agenda.onhold.badge "WAIT, HOLD and [?] pill badge in `*Org Agenda*`." #:fg 'base #:bg 'peach #:weight 'bold)
+(define-face org.agenda.project.badge "PROJ pill badge in `*Org Agenda*`." #:fg 'base #:bg 'teal #:weight 'bold)
+(define-face org.agenda.cancel.badge "KILL and NO pill badge in `*Org Agenda*`." #:fg 'base #:bg 'overlay2 #:weight 'bold)
 (define-face org.agenda.prio.a "Priority #A badge in `*Org Agenda*`." #:fg 'base #:bg 'mauve #:weight 'bold)
 (define-face org.agenda.prio.b "Priority #B badge in `*Org Agenda*`." #:fg 'base #:bg 'peach #:weight 'bold)
 (define-face org.agenda.prio.c "Priority #C badge in `*Org Agenda*`." #:fg 'text #:bg 'surface2 #:weight 'bold)
@@ -1224,7 +1228,7 @@ lines unfolded. Use `org-shifttab` (`S-TAB`) for global cycling."
 (define (org-keyword-sequence ol kw)
   (and kw (find (lambda (seq) (or (member kw (car seq)) (member kw (cdr seq)))) (org-outline-todo-sequences ol))))
 
-;; The fast-selection choices of OL, (key keyword keyword) in the order of
+;; The fast-selection choices of OL, (key keyword keyword face) in the order of
 ;; its keywords, then SPC for none. A key several keywords have goes to
 ;; the one in the sequence of CURRENT, else to the first, as in Org.
 (define (org-todo-fast-choices ol current)
@@ -1239,7 +1243,9 @@ lines unfolded. Use `org-shifttab` (`S-TAB`) for global cycling."
                          (else (loop (cdr sps) (cons (cadr (car sps)) seen) (cons (car sps) acc)))))))
     (if (null? keyed)
         '()
-        (append (filter-map (lambda (sp) (and (memq sp claims) (list (string (cadr sp)) (car sp) (car sp)))) keyed)
+        (append (filter-map (lambda (sp) (and (memq sp claims)
+                                              (list (string (cadr sp)) (car sp) (car sp) (todo-keyword-face ol (car sp)))))
+                            keyed)
                 (list (list "SPC" "clear" #f))))))
 
 (define-command (org-todo s n)
@@ -1257,7 +1263,7 @@ Org does."
                  (error "No such TODO keyword" raw)))
             ((equal? raw '(16)) (org-todo-switch-sequence! s 1))
             ((pair? (org-todo-fast-choices ol cur))
-             (read-multiple-choice s "[a-z..]:Set [SPC]:clear" (org-todo-fast-choices ol cur)
+             (read-multiple-choice s org-todo-prompt (org-todo-fast-choices ol cur)
                                    (lambda (s kw) (org-set-heading-todo! s kw))))
             (else
              (let ((b (current-buffer s)))
@@ -1270,13 +1276,21 @@ Org does."
 ;; previousset do.
 (define (org-todo-switch-sequence! s step)
   (let-values (((text ol h) (org-current-heading s)))
-    (let* ((heads (map (lambda (seq) (car (append (car seq) (cdr seq))))
-                       (filter (lambda (seq) (pair? (append (car seq) (cdr seq)))) (org-outline-todo-sequences ol))))
-           (seq (org-keyword-sequence ol (org-heading-keyword h)))
-           (i (and seq (list-index (lambda (hd) (equal? hd (car (append (car seq) (cdr seq))))) heads)))
-           (n (length heads)))
-      (when (> n 0)
-        (org-set-heading-todo! s (list-ref heads (if i (modulo (+ i step) n) (if (> step 0) 0 (- n 1)))))))))
+    (let ((kw (org-sequence-head ol (org-heading-keyword h) step)))
+      (when kw (org-set-heading-todo! s kw)))))
+
+;; The first keyword of the sequence STEP away from CURRENT's in OL, the
+;; first or last sequence's without CURRENT; #f without keywords.
+(define (org-sequence-head ol current step)
+  (let* ((heads (map (lambda (seq) (car (append (car seq) (cdr seq))))
+                     (filter (lambda (seq) (pair? (append (car seq) (cdr seq)))) (org-outline-todo-sequences ol))))
+         (seq (org-keyword-sequence ol current))
+         (i (and seq (list-index (lambda (hd) (equal? hd (car (append (car seq) (cdr seq))))) heads)))
+         (n (length heads)))
+    (and (> n 0) (list-ref heads (if i (modulo (+ i step) n) (if (> step 0) 0 (- n 1)))))))
+
+;; The TODO picker's prompt, as Org's fast selection shows it.
+(define org-todo-prompt "[a-z..]:Set [SPC]:clear")
 
 (define-command (org-shift-control-right s n)
   "Switch the current Org heading to the next TODO keyword sequence."
@@ -1918,6 +1932,26 @@ updates headline statistics cookies."
             (else
              (message! s (string-append "Unsupported link: " raw))))))))
 
+;; Open the link RAW of document D: a web address, id:, file: relative
+;; to D's directory, or *Heading in D.
+(define (org-open-link! s d raw)
+  (cond
+    ((or (string-prefix? "https://" raw) (string-prefix? "http://" raw))
+     (open-external-url! s raw))
+    ((string-prefix? "id:" raw)
+     (let* ((nid (string-trim (substring raw 3)))
+            (nd (org-mem-find-node (org-mem-current-index) nid)))
+       (if nd (org-visit-node! s nd) (message! s (string-append "Org node not found: " nid)))))
+    ((string-prefix? "file:" raw)
+     (let* ((path (substring raw 5))
+            (base (and (document-path d) (directory-of (absolute-path (document-path d))))))
+       (file-visit! s (if (or (string-prefix? "/" path) (string-prefix? "~" path) (not base)) path (path-join-clean base path)))))
+    ((string-prefix? "*" raw)
+     (show-document! s d)
+     (let ((pair (org-doc-outline d)))
+       (jump-to-heading-title! s (cdr pair) (car pair) (substring raw 1))))
+    (else (message! s (string-append "Unsupported link: " raw)))))
+
 (define-command (org-open-meeting-link s n)
   "Open a meeting link in the current Org entry. With a prefix, choose the link."
   (if (not (eq? (buffer-mode (session-buffer s)) 'org-mode))
@@ -2067,12 +2101,18 @@ updates headline statistics cookies."
       ((<= width 1) (substring s 0 width))
       (else (string-append (substring s 0 (- width 1)) "…")))))
 
+;; A keyword's pill in the agenda takes the colour its face has in text.
 (define (todo-badge-face ol kw)
-  (cond
-    ((not kw) 'org.keyword)
-    ((string-ci=? kw "REVIEW") 'org.agenda.review.badge)
-    ((member kw (org-outline-done-keywords ol)) 'org.agenda.done.badge)
-    (else 'org.agenda.todo.badge)))
+  (if (not kw)
+      'org.keyword
+      (case (todo-keyword-face ol kw)
+        ((org.todo.review) 'org.agenda.review.badge)
+        ((org.todo.active) 'org.agenda.active.badge)
+        ((org.todo.onhold) 'org.agenda.onhold.badge)
+        ((org.todo.project) 'org.agenda.project.badge)
+        ((org.todo.cancel) 'org.agenda.cancel.badge)
+        ((org.done) 'org.agenda.done.badge)
+        (else 'org.agenda.todo.badge))))
 
 (define (prio-badge-face prio)
   (case prio
@@ -2482,8 +2522,15 @@ updates headline statistics cookies."
   (and (mutate-entry-source! s ep make-edits)
        (begin (agenda-refresh-buffer! b) #t)))
 
-;; Choices can be taken by their Org key or by completing the description.
+;; Choices (key description value): with a key each, one key takes one,
+;; as Org's prompts read a character; otherwise their keys take them or
+;; their descriptions complete.
 (define (org-read-choice s prompt choices accept)
+  (if (every car choices)
+      (read-multiple-choice s prompt choices accept)
+      (org-complete-choice s prompt choices accept)))
+
+(define (org-complete-choice s prompt choices accept)
   (let ((map* (make-keymap)))
     (completing-read
      s prompt
@@ -2931,18 +2978,129 @@ updates headline statistics cookies."
                  (delete-duplicates (append (org-outline-todo-keywords ol) (org-outline-done-keywords ol))))
             (list (list "SPC" "No TODO state" #f)))))
 
+;; With fast keys, ask with one key as in an Org buffer; FORCE-PICKER?
+;; without them completes the keywords; else cycle.
 (define (agenda-change-todo! s force-picker?)
   (let ((ep (agenda-entry-at s)) (b (current-buffer s)))
     (if (not ep)
         (message! s "No agenda item on this line")
         (let* ((ol (org-source-outline (org-entry-source (car ep))))
-               (choices (agenda-todo-choices ol))
+               (cur (org-heading-keyword (org-entry-heading (car ep))))
+               (fast (org-todo-fast-choices ol cur))
                (apply-state (lambda (s state)
                               (when (agenda-edit! s b ep (agenda-todo-edit state))
                                 (message! s "Updated TODO state")))))
-          (if (or force-picker? (any cadr (org-outline-todo-specs ol)))
-              (org-read-choice s "TODO state: " choices apply-state)
-              (apply-state s 'cycle))))))
+          (cond ((pair? fast) (read-multiple-choice s org-todo-prompt fast apply-state))
+                (force-picker? (org-complete-choice s "TODO state: " (agenda-todo-choices ol) apply-state))
+                (else (apply-state s 'cycle)))))))
+
+(define (agenda-switch-sequence! s step)
+  (let ((ep (agenda-entry-at s)))
+    (if (not ep)
+        (message! s "No agenda item on this line")
+        (let* ((ol (org-source-outline (org-entry-source (car ep))))
+               (kw (org-sequence-head ol (org-heading-keyword (org-entry-heading (car ep))) step)))
+          (when kw (agenda-edit! s (current-buffer s) ep (agenda-todo-edit kw)))))))
+
+(define-command (org-agenda-todo-nextset s n)
+  "Switch the agenda row's heading to the next TODO keyword sequence."
+  (agenda-switch-sequence! s 1))
+
+(define-command (org-agenda-todo-previousset s n)
+  "Switch the agenda row's heading to the previous TODO keyword sequence."
+  (agenda-switch-sequence! s -1))
+
+;; Call (PROC text outline heading) on the agenda row's source heading.
+(define (with-agenda-heading s proc)
+  (let ((ep (agenda-entry-at s)))
+    (if (not ep)
+        (message! s "No agenda item on this line")
+        (let-values (((d _opened text ol h) (resolve-agenda-target ep)))
+          (if h (proc d text ol h) (message! s "Agenda item is stale; press r to refresh"))))))
+
+(define (read-note s accept)
+  (completing-read s "Note: " '() #:require-match #f #:select-input (lambda (input) #t)
+                   #:accept (lambda (s c) (let ((note (string-trim (cand->string c))))
+                                            (unless (string-null? note) (accept s note))))))
+
+(define (note-edits note)
+  (lambda (text ol h) (org-edit-add-logbook-line text ol h (org-format-note-log note (local-now)))))
+
+(define-command (org-add-note s n)
+  "Add a note to the current Org heading's LOGBOOK."
+  (let ((v (session-view s)))
+    (read-note s (lambda (s note)
+                   (let-values (((text ol h) (org-current-heading s)))
+                     (check-editable! v)
+                     (view-edit! v ((note-edits note) text ol h) "new"))))))
+
+(define-command (org-agenda-add-note s n)
+  "Add a note to the LOGBOOK of the agenda row's source heading."
+  (let ((ep (agenda-entry-at s)) (b (current-buffer s)))
+    (if (not ep)
+        (message! s "No agenda item on this line")
+        (read-note s (lambda (s note) (when (agenda-edit! s b ep (note-edits note)) (message! s "Note added")))))))
+
+;; The links of a heading's text, the bracket ones' targets and bare URLs.
+(define (org-links-in text)
+  (delete-duplicates
+   (filter-map (lambda (in) (and (eq? (org-inline-kind in) 'link) (car (org-inline-data in))))
+               (org-parse-inline text 0 (org-utf8-length text)))))
+
+(define-command (org-agenda-open-link s n)
+  "Open a link of the agenda row's entry, asking which with several."
+  (with-agenda-heading s
+    (lambda (d text ol h)
+      (let ((links (org-links-in (org-slice-bytes text (org-heading-start h) (org-heading-subtree-end h))))
+            (open (lambda (s raw) (org-open-link! s d raw))))
+        (cond ((null? links) (message! s "No link in this entry"))
+              ((null? (cdr links)) (open s (car links)))
+              (else (completing-read s "Link: " links #:accept (lambda (s c) (open s (cand->string c))))))))))
+
+(define-command (org-agenda-show-tags s n)
+  "Show the tags of the agenda row's heading, inherited ones too."
+  (with-agenda-heading s
+    (lambda (d text ol h)
+      (let ((tags (org-heading-all-tags ol h)))
+        (message! s (if (null? tags) "No tags" (string-append "Tags are :" (string-join tags ":") ":")))))))
+
+(define-command (org-agenda-set-property s n)
+  "Set a property on the agenda row's heading (prompts for NAME=VALUE)."
+  (agenda-prompt-edit! s
+    (lambda (_text _ol _h)
+      (values "Property (NAME=VALUE): " "" '()
+              (lambda (text ol h input)
+                (let ((eq (string-index input #\=)))
+                  (if (not eq)
+                      (error "Use NAME=VALUE (empty value deletes)")
+                      (let ((k (string-trim (substring input 0 eq))) (v (string-trim (substring input (+ eq 1)))))
+                        (org-edit-set-property text ol h k (if (string-null? v) #f v))))))))))
+
+(define-command (org-agenda-toggle-archive-tag s n)
+  "Add or remove the ARCHIVE tag of the agenda row's heading."
+  (agenda-edit-at! s (lambda (text ol h)
+                       (let ((tags (org-heading-tags h)))
+                         (org-edit-set-tags text ol h (if (member "ARCHIVE" tags)
+                                                         (remove (lambda (t) (string=? t "ARCHIVE")) tags)
+                                                         (append tags (list "ARCHIVE"))))))))
+
+(define-command (org-agenda-kill s n)
+  "Delete the agenda row's source subtree, after asking."
+  (let ((ep (agenda-entry-at s)) (b (current-buffer s)))
+    (if (not ep)
+        (message! s "No agenda item on this line")
+        (read-multiple-choice s "Delete this entry and its subtree? (y or n)" '(("y" "yes" #t) ("n" "no" #f))
+          (lambda (s yes?)
+            (when (and yes? (agenda-edit! s b ep (lambda (text ol h) (list (list (org-heading-start h) (org-heading-subtree-end h) "")))))
+              (message! s "Entry deleted")))))))
+
+(define-command (org-agenda-capture s n)
+  "Capture an Org entry, as \\[org-capture] does."
+  (run-command s 'org-capture 1))
+
+(define-command (org-agenda-exit s n)
+  "Leave the agenda, killing its buffer."
+  (run-command s 'kill-buffer 1))
 
 (define-command (org-agenda-todo s n)
   "Change the TODO state of the agenda row. Use the source's fast keys
@@ -3448,6 +3606,12 @@ if configured, otherwise cycle its TODO sequence."
     ("d" org-agenda-day-view) ("w" org-agenda-week-view) ("y" org-agenda-year-view)
     ("v" org-agenda-view-dispatch)
     ("t" org-agenda-todo) ("C-c C-t" org-agenda-todo)
+    ("C-S-<right>" org-agenda-todo-nextset) ("C-S-<left>" org-agenda-todo-previousset)
+    ("z" org-agenda-add-note) ("C-c C-z" org-agenda-add-note) ("C-c C-o" org-agenda-open-link)
+    ("T" org-agenda-show-tags) ("C-c C-x p" org-agenda-set-property) ("C-c C-x a" org-agenda-toggle-archive-tag)
+    ("C-c $" org-agenda-archive) ("C-c C-x C-s" org-agenda-archive) ("C-k" org-agenda-kill)
+    ("k" org-agenda-capture) ("x" org-agenda-exit) ("Q" org-agenda-exit)
+    ("o" delete-other-windows) ("L" recenter-top-bottom)
     ("C-c C-s" org-agenda-schedule) ("C-c C-d" org-agenda-deadline)
     ("S-<right>" org-agenda-do-date-later) ("S-<left>" org-agenda-do-date-earlier)
     ("s" org-save-all-agenda-buffers) ("C-x C-s" org-save-all-agenda-buffers)
@@ -4188,6 +4352,7 @@ heading, and \\[org-open-at-point] follows links."
            ("C-c C-x e" org-set-effort)
            ("C-c C-x i" org-id-get-create)
            ("C-c C-x C-a" org-archive-subtree)
+           ("C-c C-z" org-add-note)
            ("C-c C-w" org-refile)
            ("C-c C-e" org-export)
            ("C-c '" org-edit-special)

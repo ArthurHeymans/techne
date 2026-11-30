@@ -872,13 +872,34 @@ Falls back to the input target; closes the minibuffer first."
 
 (define (read-multiple-choice s prompt choices accept)
   "Ask in session S for one of CHOICES with a single key.
-CHOICES are (key description value). PROMPT is shown in the echo area
-and the choices below the panes, as which-key shows keys. A choice's
-key calls (ACCEPT session value) in the operation of the command that
-asked; \\[keyboard-quit] quits, and another key asks again. Return at
-once."
+CHOICES are (key description value [face]). PROMPT is shown in the echo
+area and the choices below the panes, as which-key shows keys, each
+description in its FACE if it has one. A choice's key calls (ACCEPT
+session value) in the operation of the command that asked. A key may
+be a sequence, as \"k x\": its first key shows the choices under it.
+\\[keyboard-quit] quits, and another key asks again. Return at once."
   (let* ((op (current-operation))
          (hold #f)
+         ;; The keys typed of a longer choice key.
+         (typed '())
+         (hints
+          (lambda ()
+            (let* ((p (if (null? typed) "" (string-append (string-join typed " ") " ")))
+                   (under (filter (lambda (c) (string-prefix? p (car c))) choices))
+                   (seen '()))
+              (append
+               (filter-map
+                (lambda (c)
+                  (let* ((rest (substring (car c) (string-length p) (string-length (car c))))
+                         (next (car (string-split rest " ")))
+                         (more? (not (string=? next rest))))
+                    (cond ((member next seen) #f)
+                          (else (set! seen (cons next seen))
+                                (if more?
+                                    (list next (string-append "+" (cadr c)) #t)
+                                    (append (list next (cadr c) #f) (if (pair? (cdddr c)) (list (cadddr c)) '())))))))
+                under)
+               (list (list "C-g" "quit" #f))))))
          (done! (lambda ()
                   (when (eq? (sget s 'transient) (sget s 'choice-reader))
                     (sset! s 'transient #f))
@@ -890,22 +911,25 @@ once."
                      (when hold (operation-release! op hold))))
          (reader
           (lambda (s key)
-            (let ((c (assoc key choices)))
-              (cond (c (done!)
+            (let* ((keys (string-join (append typed (list key)) " "))
+                   (c (assoc keys choices)))
+              (cond ((and (not c) (any (lambda (c) (string-prefix? (string-append keys " ") (car c))) choices))
+                     (set! typed (append typed (list key)))
+                     (message! s (string-append prompt " " keys "-")))
+                    (c (done!)
                        (guard (e (#t (message! s (error-text e))))
                          (dynamic-wind
                           (lambda () #f)
                           (lambda () (if op (call-in-operation op (lambda () (accept s (caddr c)))) (accept s (caddr c))))
                           (lambda () (release! #f)))))
                     ((member key '("C-g" "ESC")) (done!) (release! #t) (message! s "Quit"))
-                    (else (message! s (string-append key " is not one of the choices. " prompt))))))))
+                    (else (message! s (string-append keys " is not one of the choices. " prompt))))))))
     (set! hold (and op (operation-hold! op #:cancel done!)))
     ;; A pending which-key timer must not hide the choices.
     (sset! s 'which-key-token (+ 1 (or (sget s 'which-key-token) 0)))
     (sset! s 'choice-reader reader)
     (sset! s 'transient reader)
-    (sset! s 'action-prompt-hints
-           (lambda () (append (map (lambda (c) (list (car c) (cadr c) #f)) choices) (list (list "C-g" "quit" #f)))))
+    (sset! s 'action-prompt-hints hints)
     (sset! s 'which-key 'action-prompt)
     (message! s prompt)))
 

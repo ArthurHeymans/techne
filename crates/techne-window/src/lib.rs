@@ -837,7 +837,11 @@ impl App {
                     color: fg_of(snap.chrome.which_key_key, frame_fg),
                 });
                 pieces.push(at(" : ", column_left + keys, fg_of(snap.chrome.which_key_separator, frame_fg)));
-                let color = if h.prefix { fg_of(snap.chrome.which_key_group, frame_fg) } else { frame_fg };
+                let color = match h.face {
+                    Some(id) => fg_of(id, frame_fg),
+                    None if h.prefix => fg_of(snap.chrome.which_key_group, frame_fg),
+                    None => frame_fg,
+                };
                 pieces.push(Piece {
                     source: Source::Label(&h.description),
                     left: pad + (column_left + keys + 3) as f32 * cw,

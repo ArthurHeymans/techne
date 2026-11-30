@@ -8,7 +8,7 @@
 (require "date.scm")
 (require "syntax.scm")
 
-(provide org-apply-edits org-format-state-log
+(provide org-apply-edits org-format-state-log org-format-note-log
          org-edit-set-todo org-edit-cycle-todo
          org-edit-set-priority org-edit-set-tags
          org-edit-set-planning org-edit-set-property org-edit-add-logbook-line
@@ -96,6 +96,14 @@ Records transition to TO-STATE from FROM-STATE."
         (from-q (string-append "\"" (or from-state "") "\""))
         (ts (now->inactive-ts now)))
     (string-append "- State " (pad-right to-q 12) " from " (pad-right from-q 12) " " ts)))
+
+(define (org-format-note-log note now)
+  "Format a LOGBOOK note taken at NOW, as Org's `org-add-note` writes it.
+NOTE's lines follow the first, indented under the item."
+  (string-append "- Note taken on " (now->inactive-ts now) " \\\\"
+                 (apply string-append
+                        (map (lambda (l) (string-append "\n  " l))
+                             (string-split (string-trim-right note) "\n")))))
 
 ;; ----- Headline field edits -----
 

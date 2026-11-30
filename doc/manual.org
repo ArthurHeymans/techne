@@ -145,8 +145,12 @@ Add dispatcher choices via =org-agenda-custom-commands=, a list of
 | =n= / =p=, =N= / =P= | Move by line or skip to the next or previous item |
 | =C-c C-n= / =C-c C-p= | Move between calendar date headings |
 | =RET=, =TAB=, =C-SPC= | Switch to the source, visit it in another pane, or preview without leaving the agenda |
-| =t= or =C-c C-t= | Choose by a file's =#+TODO= fast keys, or cycle if none are set |
+| =t= or =C-c C-t= | Pick the state with one key, as in an Org buffer, or cycle if the keywords have no fast keys |
+| =C-S-<right>= / =C-S-<left>= | Switch the heading to the next or previous keyword sequence |
 | =C-c l T= (modal: =SPC m T=) | Pick any TODO state, even without fast keys |
+| =z= or =C-c C-z=, =T=, =C-c C-o= | Add a note to the LOGBOOK, show the tags, open a link of the entry |
+| =C-c C-x p=, =C-c C-x a=, =C-k= | Set a property, toggle the ARCHIVE tag, delete the entry after asking |
+| =k=, =x= / =Q=, =o=, =L= | Capture, leave the agenda, keep only its pane, recenter |
 | =C-c C-s=, =C-c C-d= | Set or clear schedule and deadline |
 | =,=, =+= / =-=, =e=, =:= | Set priority, raise or lower it, set effort, or edit tags |
 | =C-c C-w=, =$= | Refile or archive the source subtree |

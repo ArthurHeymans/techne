@@ -68,7 +68,8 @@
 (define (editor-key-hints s)
   "Return the keys which-key shows in session S, while it shows them.
 Each is (key description prefix?), for a key that can follow the
-prefix typed or an active target action prompt."
+prefix typed or an active target action prompt, or (key description
+prefix? face) to draw the description in a face."
   (let ((hints (sget s 'action-prompt-hints)))
     (if hints
         (hints)
