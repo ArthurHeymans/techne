@@ -40,44 +40,74 @@
           ((< cp #x10000) 3)
           (else 4))))
 
-(define %utf8-len-cache-str #f)
-(define %utf8-len-cache-val 0)
-(define %byte-cursor-str #f)
-(define %byte-cursor-byte 0)
-(define %byte-cursor-char 0)
+;;; Byte offsets over strings. Positions are UTF-8 byte offsets, as the
+;;; document's, but the text is a string indexed by character: an offset
+;;; is found by counting the bytes of the characters before it. A long
+;;; string gets an index once, the byte offset of every 64th character,
+;;; so each offset after that costs a search and at most 64 characters,
+;;; wherever it is and whichever strings were asked about in between.
+;;; The last few strings' indexes are kept.
+
+(define %index-step 64)
+(define %index-slots 8)
+;; Each slot #f or (string utf8-length . offsets).
+(define %indexes (make-vector %index-slots #f))
+(define %index-next 0)
+
+;; ASCII text needs no offsets: a byte is a character.
+(define (build-byte-index s)
+  (let* ((len (string-length s))
+         (total (bytevector-length (string->utf8 s))))
+    (if (= len total)
+        (cons s (cons total #f))
+        (let ((offsets (make-vector (+ 1 (quotient len %index-step)) 0)))
+          (let loop ((i 0) (b 0))
+            (when (= 0 (remainder i %index-step)) (vector-set! offsets (quotient i %index-step) b))
+            (if (< i len)
+                (loop (+ i 1) (+ b (char-utf8-len (string-ref s i))))
+                (cons s (cons b offsets))))))))
+
+;; The index of S, (string utf8-length . offsets), building it if needed.
+(define (byte-index s)
+  (let loop ((k 0))
+    (cond ((= k %index-slots)
+           (let ((entry (build-byte-index s)))
+             (vector-set! %indexes %index-next entry)
+             (set! %index-next (modulo (+ %index-next 1) %index-slots))
+             entry))
+          ((let ((e (vector-ref %indexes k))) (and e (eq? (car e) s))) (vector-ref %indexes k))
+          (else (loop (+ k 1))))))
 
 (define (org-utf8-length s)
   "Return the length of string S in UTF-8 bytes."
-  (if (and (> (string-length s) 64) (eq? s %utf8-len-cache-str))
-      %utf8-len-cache-val
-      (let ((n (bytevector-length (string->utf8 s))))
-        (when (> (string-length s) 64)
-          (set! %utf8-len-cache-str s)
-          (set! %utf8-len-cache-val n))
-        n)))
+  (if (> (string-length s) %index-step)
+      (cadr (byte-index s))
+      (bytevector-length (string->utf8 s))))
 
-;; Internal: return (values char-index actual-byte) for TARGET-BYTE.
-;; Uses a single-slot monotonic cursor cache for non-ASCII strings > 64 chars.
+;; Internal: return (values char-index actual-byte) for TARGET-BYTE: the
+;; first character boundary at or after it.
 (define (org-char+byte-at-byte s target-byte)
   (let ((len (string-length s)))
     (cond
       ((<= target-byte 0) (values 0 0))
-      ((= len (org-utf8-length s))
-       (let ((c (min target-byte len))) (values c c)))
+      ((<= len %index-step)
+       (let loop ((i 0) (b 0))
+         (if (or (>= b target-byte) (>= i len))
+             (values i b)
+             (loop (+ i 1) (+ b (char-utf8-len (string-ref s i)))))))
       (else
-       (let* ((cacheable? (> len 64))
-              (resume? (and cacheable? (eq? s %byte-cursor-str) (>= target-byte %byte-cursor-byte)))
-              (start-i (if resume? %byte-cursor-char 0))
-              (start-b (if resume? %byte-cursor-byte 0)))
-         (let loop ((i start-i) (b start-b))
-           (if (or (>= b target-byte) (>= i len))
-               (begin
-                 (when cacheable?
-                   (set! %byte-cursor-str s)
-                   (set! %byte-cursor-byte b)
-                   (set! %byte-cursor-char i))
-                 (values i b))
-               (loop (+ i 1) (+ b (char-utf8-len (string-ref s i)))))))))))
+       (let* ((entry (byte-index s)) (offsets (cddr entry)))
+         (if (not offsets)
+             (let ((c (min target-byte len))) (values c c))
+             ;; The last indexed character at or before TARGET-BYTE.
+             (let search ((lo 0) (hi (- (vector-length offsets) 1)))
+               (if (< lo hi)
+                   (let ((mid (quotient (+ lo hi 1) 2)))
+                     (if (<= (vector-ref offsets mid) target-byte) (search mid hi) (search lo (- mid 1))))
+                   (let loop ((i (* lo %index-step)) (b (vector-ref offsets lo)))
+                     (if (or (>= b target-byte) (>= i len))
+                         (values i b)
+                         (loop (+ i 1) (+ b (char-utf8-len (string-ref s i))))))))))))))
 
 (define (org-char-index-at-byte s target-byte)
   "Return the character index in S at UTF-8 byte TARGET-BYTE."
