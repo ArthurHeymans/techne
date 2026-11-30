@@ -179,7 +179,7 @@ fn terminal_interrupts_the_child_and_killing_the_buffer_reaps_it() {
     until(&mut rt, |s| s.pane().text.to_string().contains("interrupted"));
     key(&mut rt, "<f12>");
     key(&mut rt, "M-x");
-    typing(&mut rt, "kill-buffer");
+    typing(&mut rt, "kill-current-buffer");
     key(&mut rt, "RET");
     assert!(!rt.snapshot().pane().status.contains("*terminal*"));
     let deadline = Instant::now() + Duration::from_secs(5);

@@ -179,8 +179,10 @@ its unique ID, refresh before editing it.
 
 A buffer is what you switch to: a file, a view the editor makes, the
 REPL. \[find-file] opens a file, completing its name;
-\[switch-to-buffer] switches to another buffer; \[kill-buffer] takes
-one off the list; \[save-buffer] writes a file. The messages shown so
+\[switch-to-buffer] switches to another buffer; \[kill-buffer] asks
+which one to take off the list, the focused one first, and
+\[kill-current-buffer] takes the focused one off without asking;
+\[save-buffer] writes a file. The messages shown so
 far are in *Messages*, \[view-echo-area-messages].
 
 Saving is refused if the file changed on disk since it was read. The

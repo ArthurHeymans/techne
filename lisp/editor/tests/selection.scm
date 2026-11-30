@@ -10,6 +10,8 @@
 (require "../dispatch.scm")
 (require "../commands.scm")
 (require "../modes.scm")
+(require "../buffers.scm")
+(require "../minibuffer.scm")
 
 (define (emacs text)
   (start-session (make-view (make-document text) "user") "emacs"))
@@ -83,3 +85,17 @@
     (check "dragged" '((0 3)) (sel s))
     (run s "C-f")
     (check "deactivated" #f (sget s 'extend))))
+
+(define-test "C-x k asks which buffer to kill, the focused one first"
+  (let* ((s (emacs "one"))
+         (other (make-generated-buffer! "*other*" (make-document "two") 'text-mode))
+         (here (current-buffer s)))
+    (run s "C-x k")
+    (check-true "the minibuffer asks" (and (sget s 'minibuffer) #t))
+    (check "nothing killed yet" #t (and (memq here (buffer-list)) #t))
+    (check "the focused buffer is offered first" (buffer-name here) (candidate-text (minibuffer-selected s)))
+    (run s "RET")
+    (check "RET kills it" #f (memq here (buffer-list)))
+    (let ((now (current-buffer s)))
+      (run s "C-x k C-g")
+      (check "C-g kills nothing" #t (and (memq now (buffer-list)) #t)))))

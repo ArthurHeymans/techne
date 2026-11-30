@@ -3141,7 +3141,7 @@ updates headline statistics cookies."
 
 (define-command (org-agenda-exit s n)
   "Leave the agenda, killing its buffer."
-  (run-command s 'kill-buffer 1))
+  (run-command s 'kill-current-buffer 1))
 
 (define-command (org-agenda-todo s n)
   "Change the TODO state of the agenda row. Use the source's fast keys

@@ -35,7 +35,7 @@ editor shortcuts such as `M-x` and `C-x` stay with the active editor profile.
 
 The child can request bracketed paste. In copy mode, `M-x terminal-yank`
 can also send the latest kill to the child. Switching buffers leaves the
-child running. To stop it and discard the buffer, use `M-x kill-buffer`.
+child running. To stop it and discard the buffer, use `C-x k` (`kill-buffer`).
 An interactive shell that exits successfully (for example, after `C-d` at
 an empty prompt) closes its buffer. Set `terminal-close-on-exit` to `#f`
 to keep it. Failed or interrupted shells and `terminal-command` runs

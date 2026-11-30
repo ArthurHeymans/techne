@@ -129,7 +129,7 @@ fn killing_a_buffer_shown_twice() {
     type_text(&mut rt, "two");
     keys(&mut rt, "RET C-x b");
     type_text(&mut rt, "scratch");
-    keys(&mut rt, "RET C-x 2 C-x k");
+    keys(&mut rt, "RET C-x 2 C-x k RET");
     let s = rt.snapshot();
     let names: Vec<&str> = s.panes.iter().map(|p| p.status.split("  ").next().unwrap()).collect();
     assert_eq!(names, ["*lens two*", "*lens two*"]);

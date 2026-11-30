@@ -81,7 +81,7 @@ fn a_buffer_shown_elsewhere_gets_a_view_of_its_own() {
 #[test]
 fn killing_a_buffer_takes_it_from_every_frontend() {
     let mut rt = two();
-    keys(&mut rt, Client::FIRST, "C-x k");
+    keys(&mut rt, Client::FIRST, "C-x k RET");
     let b = snapshot(&mut rt, OTHER);
     assert!(b.pane().status.starts_with("*Messages*"), "{}", b.pane().status);
 }
@@ -154,7 +154,7 @@ fn an_aborted_preview_does_not_bring_back_a_killed_buffer() {
     rt.attach(OTHER, None, "emacs").unwrap();
     keys(&mut rt, Client::FIRST, "C-x b");
     type_text(&mut rt, Client::FIRST, "Messages");
-    keys(&mut rt, OTHER, "C-x k");
+    keys(&mut rt, OTHER, "C-x k RET");
     // Shown as *Messages* is: read-only.
     keys(&mut rt, Client::FIRST, "C-g x");
     let a = snapshot(&mut rt, Client::FIRST);
