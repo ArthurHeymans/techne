@@ -43,7 +43,7 @@
          editor-minibuffer open-minibuffer close-minibuffer! abort-minibuffer! minibuffer-replace-document! with-pane act-on! act-at-point act-default-at-point
          minibuffer-history add-history! history-length history-save-interval keep-histories! save-histories!
          take-target pattern-parts matches? match-spans candidate-row
-         set-extra-actions! extra-action collect-candidates-buffer!)
+         set-extra-actions! extra-action collect-candidates-buffer! read-multiple-choice act-all-limit)
 
 ;;; Candidates: text to match and show, a suffix shown after it (a key),
 ;;; an annotation in a column of its own, as Marginalia aligns them, and a
@@ -232,7 +232,8 @@ reading; \\[minibuffer-abort] undoes what it did to the panes, and
 calls ABORT, if given, for what else they did. PATTERN gives the part
 of the input candidates are matched against (the file name after its
 directory). KEYMAP, if given, holds the keys of what is being read
-(a file name's, say): it is looked up before `minibuffer-map`.
+(a file name's, say): it is looked up before `minibuffer-map`. A key
+bound to a candidate accepts it directly, like pressing RET on it.
 SELECT-INPUT, if given, is a procedure (input) saying when the input
 itself is selected first rather than the first candidate, as vertico
 selects an existing directory's name. INPUT-TARGET, if given, is a
@@ -560,7 +561,8 @@ It goes after the part the pattern leaves out."
 Without one, or with the input selected, take the input if a match is
 not required."
   (open-minibuffer s)
-  (let ((c (minibuffer-selected s)) (mb (minibuffer s)))
+  (let ((c (or (sget s 'mb-keyed-choice) (minibuffer-selected s))) (mb (minibuffer s)))
+    (sset! s 'mb-keyed-choice #f)
     (cond (c (accept! s c (completed mb c)))
           ((mb-require-match mb) (message! s "No match"))
           (else (let ((input (minibuffer-input s))) (accept! s (candidate input) input))))))
@@ -797,10 +799,21 @@ Optional MB-CTX enables batch/meta keys (E, S, A)."
   (let ((mb (open-minibuffer s)))
     (extra-action 'collect-cmd s (mb-prompt mb) (minibuffer-candidates-bounded mb 200))))
 
+(define act-all-limit 1000
+  "The most matches \\[minibuffer-act-all] acts on without marks.
+More are refused, to be narrowed or marked first: acting on every line
+of a large search would take minutes.")
+
 (define-command (minibuffer-act-all s n)
-  "Act on all marked candidates, or all matches if none are marked."
+  "Act on all marked candidates, or all matches if none are marked.
+Without marks, at most `act-all-limit` matches."
   (let ((mb (open-minibuffer s)))
-    (extra-action 'act-all s (if (pair? (mb-marked mb)) (mb-marked mb) (minibuffer-candidates s)))))
+    (if (pair? (mb-marked mb))
+        (extra-action 'act-all s (mb-marked mb))
+        (let ((total (matches mb)))
+          (if (> total act-all-limit)
+              (message! s (string-append (number->string total) " matches are too many to act on all; narrow them or mark some"))
+              (extra-action 'act-all s (minibuffer-candidates s)))))))
 
 (define-command (minibuffer-act s n)
   "Act on the selected candidate's target in the minibuffer.
@@ -839,7 +852,7 @@ Falls back to the input target; closes the minibuffer first."
             ("C-f" forward-char) ("C-b" backward-char) ("M-f" forward-word) ("M-b" backward-word)
             ("C-a" beginning-of-line) ("C-e" end-of-line) ("<left>" backward-char) ("<right>" forward-char)
             ("<home>" beginning-of-line) ("<end>" end-of-line)
-            ("C-d" delete-char) ("<delete>" delete-char) ("DEL" delete-backward-char)
+            ("C-d" delete-char) ("<delete>" delete-forward-char) ("DEL" delete-backward-char)
             ("M-d" kill-word) ("M-DEL" backward-kill-word) ("C-k" kill-line) ("C-y" yank)
             ("C-/" undo)))
 
@@ -851,6 +864,11 @@ Falls back to the input target; closes the minibuffer first."
   (let* ((keys (append (or (sget s 'mb-pending) '()) (list key)))
          (binding (minibuffer-binding (minibuffer-keymaps s) keys)))
     (cond ((keymap? binding) (sset! s 'mb-pending keys))
+          ((candidate? binding)
+           (sset! s 'mb-pending '())
+           ;; Run through the same command/error handling as RET.
+           (sset! s 'mb-keyed-choice binding)
+           (run-command s 'minibuffer-accept 1 #:operation #f))
           ((symbol? binding) (sset! s 'mb-pending '()) (run-command s binding 1 #:operation #f))
           ((and (null? (cdr keys)) (printable-key? key))
            (insert-text! s (string (key-char key)) "new"))
@@ -858,6 +876,88 @@ Falls back to the input target; closes the minibuffer first."
            (sset! s 'mb-pending '())
            (message! s (string-append (string-join keys " ") " is undefined in the minibuffer")))))
   (preview! s))
+
+;;; Choosing with one key, as Emacs's `read-multiple-choice` and Org's
+;;; fast TODO selection do: the prompt in the echo area, the keys below
+;;; the panes as which-key shows them, the next key taking its choice.
+
+(define (read-multiple-choice s prompt choices accept)
+  "Ask in session S for one of CHOICES with a single key.
+CHOICES are (key description value [face]). PROMPT is shown in the echo
+area and the choices below the panes, as which-key shows keys, each
+description in its FACE if it has one. A choice's key calls (ACCEPT
+session value) in the operation of the command that asked. A key may
+be a sequence, as \"k x\": its first key shows the choices under it;
+no key may be another's prefix. \\[keyboard-quit] quits, and another
+key asks again. A prompt still open is quit first. Return at once."
+  (for-each (lambda (c)
+              (when (any (lambda (o) (and (not (eq? o c))
+                                          (or (string=? (car o) (car c)) (string-prefix? (string-append (car c) " ") (car o)))))
+                         choices)
+                (error "A choice's key is another's or a prefix of it" (car c))))
+            choices)
+  (let ((previous (sget s 'choice-abort))) (when previous (previous)))
+  (let* ((op (current-operation))
+         (hold #f)
+         ;; The keys typed of a longer choice key.
+         (typed '())
+         (hints
+          (lambda ()
+            (let* ((p (if (null? typed) "" (string-append (string-join typed " ") " ")))
+                   (under (filter (lambda (c) (string-prefix? p (car c))) choices))
+                   (seen '()))
+              (append
+               (filter-map
+                (lambda (c)
+                  (let* ((rest (substring (car c) (string-length p) (string-length (car c))))
+                         (next (car (string-split rest " ")))
+                         (more? (not (string=? next rest))))
+                    (cond ((member next seen) #f)
+                          (else (set! seen (cons next seen))
+                                (if more?
+                                    (list next (string-append "+" (cadr c)) #t)
+                                    (append (list next (cadr c) #f) (if (pair? (cdddr c)) (list (cadddr c)) '())))))))
+                under)
+               (list (list "C-g" "quit" #f))))))
+         (reader #f)
+         ;; Both are idempotent, and leave a later prompt's state alone.
+         (done! (lambda ()
+                  (when (eq? (sget s 'choice-reader) reader)
+                    (when (eq? (sget s 'transient) reader) (sset! s 'transient #f))
+                    (sset! s 'choice-reader #f)
+                    (sset! s 'choice-abort #f)
+                    (sset! s 'action-prompt-hints #f)
+                    (when (eq? (sget s 'which-key) 'action-prompt) (sset! s 'which-key #f)))))
+         (release! (lambda (cancel?)
+                     (when (and op cancel?) (operation-cancelled! op))
+                     (let ((h hold))
+                       (set! hold #f)
+                       (when h (operation-release! op h))))))
+    (set! reader
+          (lambda (s key)
+            (let* ((keys (string-join (append typed (list key)) " "))
+                   (c (assoc keys choices)))
+              (cond ((and (not c) (any (lambda (c) (string-prefix? (string-append keys " ") (car c))) choices))
+                     (set! typed (append typed (list key)))
+                     (message! s (string-append prompt " " keys "-")))
+                    (c (done!)
+                       (guard (e (#t (message! s (error-text e))))
+                         (dynamic-wind
+                          (lambda () #f)
+                          (lambda () (if op (call-in-operation op (lambda () (accept s (caddr c)))) (accept s (caddr c))))
+                          (lambda () (release! #f)))))
+                    ((member key '("C-g" "ESC")) (done!) (release! #t) (message! s "Quit"))
+                    (else (message! s (string-append keys " is not one of the choices. " prompt)))))))
+    ;; The operation cancelled from elsewhere ends the prompt and its hold.
+    (set! hold (and op (operation-hold! op #:cancel (lambda () (done!) (release! #f)))))
+    ;; A pending which-key timer must not hide the choices.
+    (sset! s 'which-key-token (+ 1 (or (sget s 'which-key-token) 0)))
+    (sset! s 'choice-reader reader)
+    (sset! s 'choice-abort (lambda () (done!) (release! #t)))
+    (sset! s 'transient reader)
+    (sset! s 'action-prompt-hints hints)
+    (sset! s 'which-key 'action-prompt)
+    (message! s prompt)))
 
 ;;; What the frontend shows: (prompt input-view rows selected
 ;;; input-selected?), rows around the selected one.

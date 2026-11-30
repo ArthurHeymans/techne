@@ -40,44 +40,77 @@
           ((< cp #x10000) 3)
           (else 4))))
 
-(define %utf8-len-cache-str #f)
-(define %utf8-len-cache-val 0)
-(define %byte-cursor-str #f)
-(define %byte-cursor-byte 0)
-(define %byte-cursor-char 0)
+;;; Byte offsets over strings. Positions are UTF-8 byte offsets, as the
+;;; document's, but the text is a string indexed by character: an offset
+;;; is found by counting the bytes of the characters before it. A long
+;;; string gets an index once, the byte offset of every 64th character,
+;;; so each offset after that costs a search and at most 64 characters,
+;;; wherever it is and whichever strings were asked about in between.
+;;; The last few strings' indexes are kept, by identity: the texts are
+;;; snapshots (`document-string`, `file->string`) that nothing mutates;
+;;; a string changed with `string-set!` after an offset was asked of it
+;;; would be answered from its old index.
+
+(define %index-step 64)
+(define %index-slots 8)
+;; Each slot #f or (string utf8-length . offsets).
+(define %indexes (make-vector %index-slots #f))
+(define %index-next 0)
+
+;; ASCII text needs no offsets: a byte is a character.
+(define (build-byte-index s)
+  (let* ((len (string-length s))
+         (total (bytevector-length (string->utf8 s))))
+    (if (= len total)
+        (cons s (cons total #f))
+        (let ((offsets (make-vector (+ 1 (quotient len %index-step)) 0)))
+          (let loop ((i 0) (b 0))
+            (when (= 0 (remainder i %index-step)) (vector-set! offsets (quotient i %index-step) b))
+            (if (< i len)
+                (loop (+ i 1) (+ b (char-utf8-len (string-ref s i))))
+                (cons s (cons b offsets))))))))
+
+;; The index of S, (string utf8-length . offsets), building it if needed.
+(define (byte-index s)
+  (let loop ((k 0))
+    (cond ((= k %index-slots)
+           (let ((entry (build-byte-index s)))
+             (vector-set! %indexes %index-next entry)
+             (set! %index-next (modulo (+ %index-next 1) %index-slots))
+             entry))
+          ((let ((e (vector-ref %indexes k))) (and e (eq? (car e) s))) (vector-ref %indexes k))
+          (else (loop (+ k 1))))))
 
 (define (org-utf8-length s)
   "Return the length of string S in UTF-8 bytes."
-  (if (and (> (string-length s) 64) (eq? s %utf8-len-cache-str))
-      %utf8-len-cache-val
-      (let ((n (bytevector-length (string->utf8 s))))
-        (when (> (string-length s) 64)
-          (set! %utf8-len-cache-str s)
-          (set! %utf8-len-cache-val n))
-        n)))
+  (if (> (string-length s) %index-step)
+      (cadr (byte-index s))
+      (bytevector-length (string->utf8 s))))
 
-;; Internal: return (values char-index actual-byte) for TARGET-BYTE.
-;; Uses a single-slot monotonic cursor cache for non-ASCII strings > 64 chars.
+;; Internal: return (values char-index actual-byte) for TARGET-BYTE: the
+;; first character boundary at or after it.
 (define (org-char+byte-at-byte s target-byte)
   (let ((len (string-length s)))
     (cond
       ((<= target-byte 0) (values 0 0))
-      ((= len (org-utf8-length s))
-       (let ((c (min target-byte len))) (values c c)))
+      ((<= len %index-step)
+       (let loop ((i 0) (b 0))
+         (if (or (>= b target-byte) (>= i len))
+             (values i b)
+             (loop (+ i 1) (+ b (char-utf8-len (string-ref s i)))))))
       (else
-       (let* ((cacheable? (> len 64))
-              (resume? (and cacheable? (eq? s %byte-cursor-str) (>= target-byte %byte-cursor-byte)))
-              (start-i (if resume? %byte-cursor-char 0))
-              (start-b (if resume? %byte-cursor-byte 0)))
-         (let loop ((i start-i) (b start-b))
-           (if (or (>= b target-byte) (>= i len))
-               (begin
-                 (when cacheable?
-                   (set! %byte-cursor-str s)
-                   (set! %byte-cursor-byte b)
-                   (set! %byte-cursor-char i))
-                 (values i b))
-               (loop (+ i 1) (+ b (char-utf8-len (string-ref s i)))))))))))
+       (let* ((entry (byte-index s)) (offsets (cddr entry)))
+         (if (not offsets)
+             (let ((c (min target-byte len))) (values c c))
+             ;; The last indexed character at or before TARGET-BYTE.
+             (let search ((lo 0) (hi (- (vector-length offsets) 1)))
+               (if (< lo hi)
+                   (let ((mid (quotient (+ lo hi 1) 2)))
+                     (if (<= (vector-ref offsets mid) target-byte) (search mid hi) (search lo (- mid 1))))
+                   (let loop ((i (* lo %index-step)) (b (vector-ref offsets lo)))
+                     (if (or (>= b target-byte) (>= i len))
+                         (values i b)
+                         (loop (+ i 1) (+ b (char-utf8-len (string-ref s i))))))))))))))
 
 (define (org-char-index-at-byte s target-byte)
   "Return the character index in S at UTF-8 byte TARGET-BYTE."
@@ -208,8 +241,13 @@
 (define (parse-todo-directive val)
   ;; "TODO(t) NEXT(n!) | DONE(d!) CANCELLED(c@)"
   ;; -> (values todo-list done-list specs)
-  (let* ((words (string-split (string-trim val)))
-         (bar (list-index (lambda (w) (string=? w "|")) words))
+  (parse-todo-sequence (string-split (string-trim val))))
+
+;; The words of one sequence, as a #+TODO line has them or Emacs's
+;; `org-todo-keywords` lists them (where a keyword can be "[ ]"): the
+;; open keywords, "|", the done ones; without "|" the last is done.
+(define (parse-todo-sequence words)
+  (let* ((bar (list-index (lambda (w) (string=? w "|")) words))
          (raw-todo (if bar (take words bar)
                        (if (null? words) '() (reverse (cdr (reverse words))))))
          (raw-done (if bar (drop words (+ bar 1))
@@ -279,8 +317,22 @@
              (w1-end-ci (let loop ((j after-stars-ci))
                           (if (and (< j content-end-ci) (not (blank-char? (string-ref s j))))
                               (loop (+ j 1)) j)))
-             (w1 (if (> w1-end-ci after-stars-ci) (substring s after-stars-ci w1-end-ci) #f))
-             (is-kw (and w1 (or (member w1 todo) (member w1 done)) #t))
+             (w1-word (if (> w1-end-ci after-stars-ci) (substring s after-stars-ci w1-end-ci) #f))
+             (w1-kw? (and w1-word (or (member w1-word todo) (member w1-word done)) #t))
+             ;; A keyword with a space in it, as "[ ]", is not one word;
+             ;; the longest that matches wins, WAIT FOR over WAIT.
+             (spaced-at? (lambda (k)
+                           (let ((e (+ after-stars-ci (string-length k))))
+                             (and (string-index k #\space)
+                                  (<= e content-end-ci)
+                                  (string=? (substring s after-stars-ci e) k)
+                                  (or (= e content-end-ci) (blank-char? (string-ref s e)))))))
+             (spaced (and w1-word
+                          (fold (lambda (k best) (if (and (spaced-at? k) (or (not best) (> (string-length k) (string-length best)))) k best))
+                                #f (append todo done))))
+             (w1-end-ci (if spaced (+ after-stars-ci (string-length spaced)) w1-end-ci))
+             (w1 (or spaced w1-word))
+             (is-kw (or (and spaced #t) w1-kw?))
              (kw (if is-kw w1 #f))
              (kw-end-byte (if is-kw (advance-bytes s after-stars-ci after-stars-byte w1-end-ci) after-stars-byte))
              (kw-range (if is-kw (cons after-stars-byte kw-end-byte) #f))
@@ -369,31 +421,49 @@
   (let ((n (count-stars-at text i end)))
     (and (> n 0) (or (= (+ i n) end) (char=? (string-ref text (+ i n)) #\space)))))
 
+;; The sequences and specs of a document without #+TODO lines: those of
+;; SEQUENCES, each a list of words as `parse-todo-sequence` takes it, or
+;; else one sequence of TODO and DONE.
+(define (todo-defaults sequences todo done)
+  (if (pair? sequences)
+      (let loop ((ss sequences) (seqs '()) (specs '()))
+        (if (null? ss)
+            (values (reverse seqs) (reverse specs))
+            (let-values (((td dn sp) (parse-todo-sequence (car ss))))
+              (loop (cdr ss) (cons (cons td dn) seqs) (append (reverse sp) specs)))))
+      (values (list (cons todo done)) '())))
+
 (define (org-parse-outline text #:todo-keywords [default-todo '("TODO")]
-                           #:done-keywords [default-done '("DONE")])
+                           #:done-keywords [default-done '("DONE")]
+                           #:todo-sequences [default-sequences #f])
   "Parse Org TEXT into an `org-outline` of UTF-8 byte ranges.
-DEFAULT-TODO and DEFAULT-DONE provide fallback TODO/DONE keyword lists
-when the document contains no `#+TODO:` directives."
-  (let* ((len (string-length text))
-         (total-bytes (org-utf8-length text)))
+Without `#+TODO:` directives in the document its keywords are those of
+DEFAULT-SEQUENCES, a list of sequences of words such as
+`(\"TODO(t)\" \"|\" \"DONE(d)\")`, as Emacs's `org-todo-keywords` has
+them; without those, one sequence of DEFAULT-TODO and DEFAULT-DONE."
+  (let*-values (((len) (string-length text))
+                ((total-bytes) (org-utf8-length text))
+                ((default-seqs default-specs) (todo-defaults default-sequences default-todo default-done)))
     ;; Pass 1: scan preamble (before first heading) for file-level :PROPERTIES: and #+KEYWORDS.
     (let preamble-loop ((i 0) (b 0) (in-props #f) (props-start #f) (props-acc '())
                         (file-props '()) (file-props-range #f) (seen-non-comment #f)
                         (keywords '()) (seqs-acc '()) (spec-acc '()) (filetags '())
                         (in-block #f))
       (if (>= i len)
-          (let* ((seqs (if (null? seqs-acc) (list (cons default-todo default-done)) (reverse seqs-acc)))
+          (let* ((seqs (if (null? seqs-acc) default-seqs (reverse seqs-acc)))
+                 (specs (if (null? seqs-acc) default-specs (reverse spec-acc)))
                  (todo (delete-duplicates (append-map car seqs)))
                  (done (delete-duplicates (append-map cdr seqs))))
             (make-org-outline (vector) (reverse keywords) file-props file-props-range
-                              todo done seqs (reverse spec-acc) (delete-duplicates (reverse filetags))))
+                              todo done seqs specs (delete-duplicates (reverse filetags))))
           (let* ((le (find-line-end text i len))
                  (le-byte (advance-bytes text i b le))
                  (next-i (if (< le len) (+ le 1) le))
                  (next-b (if (< le len) (+ le-byte 1) le-byte)))
             (if (heading-starts-at? text i le)
                 ;; Reached first heading: finalize preamble and scan all headings.
-                (let* ((seqs (if (null? seqs-acc) (list (cons default-todo default-done)) (reverse seqs-acc)))
+                (let* ((seqs (if (null? seqs-acc) default-seqs (reverse seqs-acc)))
+                       (specs (if (null? seqs-acc) default-specs (reverse spec-acc)))
                        (todo (delete-duplicates (append-map car seqs)))
                        (done (delete-duplicates (append-map cdr seqs)))
                        (headings-rev
@@ -410,7 +480,7 @@ when the document contains no `#+TODO:` directives."
                                     (hloop hnext-i hnext-b acc))))))
                        (vec (link-heading-tree! (list->vector (reverse headings-rev)) total-bytes)))
                   (make-org-outline vec (reverse keywords) file-props file-props-range
-                                    todo done seqs (reverse spec-acc) (delete-duplicates (reverse filetags))))
+                                    todo done seqs specs (delete-duplicates (reverse filetags))))
                 ;; Still in preamble
                 (let* ((line (substring text i le))
                        (trimmed (string-trim line))
@@ -498,16 +568,19 @@ when the document contains no `#+TODO:` directives."
 
 (define (org-outline-update outline new-text edit-from edit-to replacement
                             #:todo-keywords [default-todo '("TODO")]
-                            #:done-keywords [default-done '("DONE")])
+                            #:done-keywords [default-done '("DONE")]
+                            #:todo-sequences [default-sequences #f])
   "Incrementally update OUTLINE for NEW-TEXT after an edit.
-REPLACEMENT replaces [EDIT-FROM, EDIT-TO). DEFAULT-TODO and
-DEFAULT-DONE are fallback keyword lists if the preamble is reparsed."
+REPLACEMENT replaces [EDIT-FROM, EDIT-TO). DEFAULT-TODO, DEFAULT-DONE
+and DEFAULT-SEQUENCES are the defaults `org-parse-outline` takes, used
+if the preamble is reparsed."
   (let* ((headings (org-outline-headings outline))
          (n (vector-length headings))
          (first-body (if (> n 0) (org-heading-body-start (vector-ref headings 0)) (org-utf8-length new-text))))
     ;; If edit touches the preamble or first heading line (which could remove the first heading), reparse full document.
     (if (<= edit-from first-body)
-        (org-parse-outline new-text #:todo-keywords default-todo #:done-keywords default-done)
+        (org-parse-outline new-text #:todo-keywords default-todo #:done-keywords default-done
+                           #:todo-sequences default-sequences)
         (let* ((delta (- (org-utf8-length replacement) (- edit-to edit-from)))
                (todo (org-outline-todo-keywords outline))
                (done (org-outline-done-keywords outline))

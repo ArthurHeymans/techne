@@ -430,6 +430,9 @@ pub struct KeyHint {
     pub key: String,
     pub description: String,
     pub prefix: bool,
+    /// The style the description is drawn in, when it has one of its own.
+    #[serde(default)]
+    pub face: Option<StyleId>,
 }
 
 /// A logical row: columns of styled text. A frontend aligns the columns

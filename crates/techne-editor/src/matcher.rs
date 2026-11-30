@@ -111,6 +111,37 @@ fn required_raw_literal(pattern: &str, fold: bool) -> Option<&str> {
         .max_by_key(|s| s.len())
 }
 
+/// A pattern of one literal run between dots, as `a.` or `..foo.`: the
+/// dots before and after it, and the run. Matching it needs no regexp: an
+/// occurrence of the run with that many characters other than a line
+/// break before and after it.
+fn dotted_literal(pattern: &str) -> Option<(usize, &str, usize)> {
+    let lit = pattern.trim_matches('.');
+    if lit.is_empty() || lit.contains('.') {
+        return None;
+    }
+    let before = pattern.len() - pattern.trim_start_matches('.').len();
+    let after = pattern.len() - pattern.trim_end_matches('.').len();
+    Some((before, lit, after))
+}
+
+/// Whether HAY, ASCII, has NEEDLE found by FINDER with BEFORE bytes before
+/// it and AFTER after it, none of them a line break.
+fn dotted_match(hay: &[u8], finder: &Needle, n: usize, before: usize, after: usize) -> bool {
+    let mut from = 0;
+    while let Some(i) = finder.find(&hay[from..]).map(|i| from + i) {
+        if i >= before && i + n + after <= hay.len() && !hay[i - before..i].contains(&b'\n') && !hay[i + n..i + n + after].contains(&b'\n')
+        {
+            return true;
+        }
+        from = i + 1;
+        if from >= hay.len() {
+            break;
+        }
+    }
+    false
+}
+
 pub(crate) fn flex_match(haystack: &str, needle: &str) -> bool {
     let mut chars = needle.chars();
     let Some(mut want) = chars.next() else { return true };
@@ -390,6 +421,30 @@ impl Matcher {
                                             }
                                             let (rf, rt) = rspans[i as usize];
                                             regexp_is_match_with(&re, &mut cache, &rtext.as_bytes()[rf as usize..rt as usize])
+                                        })
+                                        .collect(),
+                                );
+                            } else if let Some((before, lit, after)) = dotted_literal(&part.text).filter(|(_, l, _)| l.is_ascii()) {
+                                // In the text folded or not, as the part is:
+                                // ASCII entries keep their bytes, and so
+                                // their characters, there; the others, after
+                                // the ASCII ones, go through the regexp.
+                                let lit = if part.fold { lit.to_ascii_lowercase() } else { lit.to_string() };
+                                let pf = Needle::new(lit.as_bytes());
+                                let (ltext, lspans) = if part.fold { e.folded() } else { (e.text.as_str(), e.spans.as_slice()) };
+                                found = Some(
+                                    entries
+                                        .iter()
+                                        .copied()
+                                        .filter(|&i| {
+                                            let (rf, rt) = rspans[i as usize];
+                                            let raw = &rtext.as_bytes()[rf as usize..rt as usize];
+                                            if raw.is_ascii() {
+                                                let (lf, lt) = lspans[i as usize];
+                                                dotted_match(&ltext.as_bytes()[lf as usize..lt as usize], &pf, lit.len(), before, after)
+                                            } else {
+                                                regexp_is_match_with(&re, &mut cache, raw)
+                                            }
                                         })
                                         .collect(),
                                 );
@@ -692,6 +747,20 @@ mod tests {
             for pattern in ["gamma é", "é", "gamma", "é gamma alpha"] {
                 assert_eq!(matching(&mut Matcher::new(entries.clone()), pattern), expected(pattern), "{pattern:?} first");
             }
+        }
+    }
+
+    #[test]
+    fn a_literal_between_dots_matches_as_its_regexp_would() {
+        let entries = ["a", "ab", "xab", "Ab", "b a", "ça", "çab", "a\nb", "abc"].map(String::from).to_vec();
+        for (pattern, fold) in [("a.", true), (".a", true), ("..b", true), ("a..", true), ("A.", false), (".b.", true), ("ab.", true)] {
+            let mut m = Matcher::new(entries.clone());
+            m.filter_parts(&[FilterPart { kind: PartKind::LiteralOrRegexp, text: pattern.into(), fold }]);
+            let re = compile_regexp(pattern, fold).unwrap();
+            let mut cache = re.create_cache();
+            let expected: Vec<u32> =
+                (0..entries.len() as u32).filter(|&i| regexp_is_match_with(&re, &mut cache, entries[i as usize].as_bytes())).collect();
+            assert_eq!(m.matches(), expected.as_slice(), "{pattern:?}");
         }
     }
 

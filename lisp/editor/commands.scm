@@ -18,7 +18,7 @@
          doc ranges point move! motion-extent check-editable! edit! insert-text! delete-extents!
          kill-save! kill-ring kill-ring-max yank-text clipboard-in! take-clipboard-out! current-prefix
          undo! redo! search!
-         region-text replace-region! search-all goto-next! fold-case-for)
+         region-text replace-region! search-all goto-next! fold-case-for use-region? delete-region!)
 
 (define (doc s)
   "Return the document the commands of session S act on."
@@ -354,8 +354,47 @@ Case is ignored as `fold-case-for` says."
     (lambda (m2 n2)
       (delete-extents! s (forward-extents s m2 n2) (and kill (if (eq? m2 m) kill (if (eq? kill 'forward) 'backward 'forward))) 'new))))
 
+(define-option delete-active-region #t
+  "What deleting a character does when the region is active.
+`#t` deletes the region, `kill` kills it and `#f` deletes a character
+as without a region. Only \\[delete-backward-char] and
+\\[delete-forward-char] without a numeric argument look at it, as in
+Emacs; `delete-char` always deletes characters."
+  #:type '(one-of #t #f kill))
+
+(define (use-region? s)
+  "Return #t if session S has an active region that is not empty.
+The region is active while the mark is (`extend`), as Emacs's
+`use-region-p` says."
+  (and (sget s 'extend) (any (lambda (r) (not (= (car r) (cadr r)))) (ranges s)) #t))
+
+;; Delete N characters by motion M, or the active region instead, as
+;; `delete-active-region` says.
+(define (delete-region! s)
+  "Delete the active region of session S, as one change, and deactivate it."
+  (let ((r (region s)))
+    (sset! s 'extend #f)
+    (delete-extents! s r #f 'new)))
+
+(define (delete-char-or-region! s m opposite n)
+  (let ((how (and (= n 1) (use-region? s) (option (document-buffer (doc s)) 'delete-active-region))))
+    (if how
+        (let ((r (region s)))
+          (sset! s 'extend #f)
+          (delete-extents! s r (and (eq? how 'kill) 'forward) 'new))
+        (delete-by! s m opposite n #f))))
+
 (define-command (delete-char s n) "Delete the next characters." (delete-by! s char-forward char-backward n #f))
-(define-command (delete-backward-char s n) "Delete the previous characters." (delete-by! s char-backward char-forward n #f))
+(define-command (delete-forward-char s n)
+  "Delete the next characters, or the active region.
+Without a numeric argument an active region is deleted instead, as the
+option `delete-active-region` says."
+  (delete-char-or-region! s char-forward char-backward n))
+(define-command (delete-backward-char s n)
+  "Delete the previous characters, or the active region.
+Without a numeric argument an active region is deleted instead, as the
+option `delete-active-region` says."
+  (delete-char-or-region! s char-backward char-forward n))
 (define-command (kill-word s n) "Kill to the end of the next word." (delete-by! s emacs-word-forward emacs-word-backward n 'forward))
 (define-command (backward-kill-word s n) "Kill to the start of the previous word." (delete-by! s emacs-word-backward emacs-word-forward n 'backward))
 
@@ -414,6 +453,8 @@ The region is active."
 (define-command (set-mark s n)
   "Start a region at point: motions now extend it."
   (sset! s 'extend #t)
+  ;; A region of its own, not a shifted motion's that the next motion ends.
+  (sset! s 'shift-region #f)
   (set-ranges! s (lambda (a h) (list h h))))
 
 (define-hook keyboard-quit-hook "When `keyboard-quit` runs: (session).")

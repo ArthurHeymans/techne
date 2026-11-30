@@ -1510,20 +1510,37 @@ impl Runtime {
         Ok(Some(Completion { view, at, rows: self.styled(rows).into(), selected }))
     }
 
-    /// The keys which-key shows: Lisp gives `(key description prefix?)`.
+    /// The keys which-key shows: Lisp gives `(key description prefix?)`,
+    /// or `(key description prefix? face)` to draw the description in a
+    /// face (a TODO keyword in its own, say).
     fn key_hints(&mut self) -> Result<Vec<KeyHint>, Error> {
         let list = self.call("editor-key-hints", &[Arg::Session])?;
-        decode(&mut self.vm, &list, |hints| {
+        let hints = decode(&mut self.vm, &list, |hints| {
             self::list(hints)?
                 .into_iter()
-                .map(|h| match self::list(h)?[..] {
-                    [key, description, prefix] => {
-                        Ok(KeyHint { key: String::from_arg(key)?, description: String::from_arg(description)?, prefix: prefix.is_truthy() })
+                .map(|h| {
+                    let parts = self::list(h)?;
+                    match parts[..] {
+                        [key, description, prefix, ..] if parts.len() <= 4 => Ok((
+                            String::from_arg(key)?,
+                            String::from_arg(description)?,
+                            prefix.is_truthy(),
+                            parts.get(3).and_then(|&f| name(f)),
+                        )),
+                        _ => Err(Error::new("a key hint is (key description prefix? [face])")),
                     }
-                    _ => Err(Error::new("a key hint is (key description prefix?)")),
                 })
-                .collect()
-        })
+                .collect::<Result<Vec<_>, _>>()
+        })?;
+        Ok(hints
+            .into_iter()
+            .map(|(key, description, prefix, face)| KeyHint {
+                key,
+                description,
+                prefix,
+                face: face.and_then(|f| self.faces.face_id_of(&f)),
+            })
+            .collect())
     }
 
     /// Where the panes are: Lisp gives `(x y w h)` for each.

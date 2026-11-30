@@ -32,7 +32,8 @@
 (add-hook! 'after-key 'which-key (lambda (s key) (which-key-after-key s)))
 
 (define (which-key-after-key s)
-  (unless (sget s 'action-prompt)
+  ;; Keys a prompt shows (an action's, a choice's) stay until it ends.
+  (unless (sget s 'action-prompt-hints)
     (call-with-values (lambda () (typed-prefix s))
       (lambda (keys maps)
         (let ((token (+ 1 (or (sget s 'which-key-token) 0))))
@@ -67,7 +68,8 @@
 (define (editor-key-hints s)
   "Return the keys which-key shows in session S, while it shows them.
 Each is (key description prefix?), for a key that can follow the
-prefix typed or an active target action prompt."
+prefix typed or an active target action prompt, or (key description
+prefix? face) to draw the description in a face."
   (let ((hints (sget s 'action-prompt-hints)))
     (if hints
         (hints)
@@ -78,7 +80,8 @@ prefix typed or an active target action prompt."
                 (lambda (keys maps)
                   (map (lambda (b)
                          (let ((binding (cdr b)))
-                           (if (keymap? binding)
-                               (list (car b) (string-append "+" (or (keymap-name binding) "prefix")) #t)
-                               (list (car b) (cut (symbol->string binding)) #f))))
+                           (cond ((keymap? binding)
+                                  (list (car b) (string-append "+" (or (keymap-name binding) "prefix")) #t))
+                                 ((candidate? binding) (list (car b) (cut (candidate-text binding)) #f))
+                                 (else (list (car b) (cut (symbol->string binding)) #f)))))
                        (sort (filter cdr (prefix-bindings maps keys)) (lambda (a b) (key<? (car a) (car b))))))))))))

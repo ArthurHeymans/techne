@@ -305,3 +305,26 @@
          (map org-inline-kind inlines)))
 
 
+
+;; ----- Byte offsets in non-ASCII text -----
+
+;; Offsets are found the same whichever order they are asked in, and with
+;; other strings asked about in between.
+(let* ((line (lambda (i) (string-append "* Café " (number->string i) " — naïve\n")))
+       (a (apply string-append (map line (iota 200))))
+       (b (apply string-append (map (lambda (i) (string-append "ü" (line i))) (iota 50))))
+       (bytes (lambda (s from to) (utf8->string (bytevector-copy (string->utf8 s) from to))))
+       (start-of (lambda (s i) (bytevector-length (string->utf8 (substring s 0 i))))))
+  (check "utf8 length" (bytevector-length (string->utf8 a)) (org-utf8-length a))
+  (for-each (lambda (i)
+              (let ((from (start-of a i)) (to (start-of a (+ i 30))))
+                (check "a slice, backwards and interleaved" (bytes a from to) (org-slice-bytes a from to))
+                (check "b slice in between" (substring b 3 40) (org-slice-bytes b (start-of b 3) (start-of b 40)))
+                (check "char index" i (org-char-index-at-byte a from))))
+            (list 3000 10 2600 70 64 128 1 1500)))
+
+;; The longest keyword wins, one with a space over a word of it.
+(let* ((ol (org-parse-outline "* WAIT FOR reply\n* WAIT now\n" #:todo-sequences '(("WAIT" "WAIT FOR" "|" "DONE"))))
+       (hs (org-outline-headings ol)))
+  (check "WAIT FOR, not WAIT" "WAIT FOR" (org-heading-keyword (vector-ref hs 0)))
+  (check "WAIT alone" "WAIT" (org-heading-keyword (vector-ref hs 1))))

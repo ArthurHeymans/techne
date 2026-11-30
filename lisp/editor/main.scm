@@ -183,7 +183,13 @@ instead, without saving it, and kill its buffer."
          (keys (command-keys (if (eq? (profile-name (sget s 'profile)) 'emacs)
                                 (active-keymaps s 'chord)
                                 (append (active-keymaps s 'normal) (active-keymaps s 'chord)))))
-         (names (sort (command-names) (lambda (a b) (string<? (symbol->string a) (symbol->string b))))))
+         ;; Shorter names first, then in order, as vertico sorts: typing
+         ;; forward-char selects it, not delete-forward-char.
+         (names (sort (command-names)
+                      (lambda (a b)
+                        (let ((a (symbol->string a)) (b (symbol->string b)))
+                          (or (< (string-length a) (string-length b))
+                              (and (= (string-length a) (string-length b)) (string<? a b))))))))
     (completing-read s "M-x "
                      (map (lambda (name)
                             (let* ((key (assq name keys)) (doc (command-doc name))
@@ -296,7 +302,7 @@ After a yank, it replaces the text yanked."
 ;; The modal profile's leader key, as in Doom.
 (for-each (lambda (b) (define-key! modal-map (car b) (cadr b)))
           '(("SPC :" execute-extended-command) ("SPC f f" find-file) ("SPC ." find-file)
-            ("SPC b b" switch-to-buffer) ("SPC ," switch-to-buffer) ("SPC b k" kill-buffer)
+            ("SPC b b" switch-to-buffer) ("SPC ," switch-to-buffer) ("SPC b k" kill-current-buffer)
             ("SPC a" act-at-point) ("SPC s s" search-lines) ("SPC s b" search-lines) ("SPC s B" search-all-buffers) ("SPC s p" search-project)
             ("SPC w s" split-window-below) ("SPC w v" split-window-right) ("SPC w w" other-window) ("SPC w d" delete-window)
             ;; evil's paging and z keys.

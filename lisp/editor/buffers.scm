@@ -21,7 +21,7 @@
 (provide add-buffer! show-document! show-buffer! visit! file-visit! cancel-file-visit! file-visit-pending?
          save-document-in-session! save-progress-message
          default-directory drop-buffer!
-         show-in-other-pane! display-buffer! document-module read-file-name read-directory-name file-name-map find-file switch-to-buffer kill-buffer line-candidate
+         show-in-other-pane! display-buffer! document-module read-file-name read-directory-name file-name-map find-file switch-to-buffer kill-buffer kill-current-buffer line-candidate
          search-lines search-all-buffers make-generated-buffer! buffer-named move-path! delete-path-and-buffers!)
 
 ;;; Making buffers
@@ -855,7 +855,18 @@ would bring back. A file's document stays open, with its unsaved edits."
     (run-hook! s 'buffer-killed b)))
 
 (define-command (kill-buffer s n)
-  "Take the focused buffer off the buffer list.
+  "Ask which buffer to take off the buffer list, the focused one first.
+As Emacs's \\[kill-buffer] asks; RET takes the focused one. A file's
+unsaved edits stay in its journal. \\[kill-current-buffer] kills the
+focused buffer without asking."
+  (let ((current (current-buffer s)))
+    (completing-read s (if current (string-append "Kill buffer (default " (buffer-name current) "): ") "Kill buffer: ")
+                     (map (lambda (b) (candidate (buffer-name b) #:annotation (buffer-annotation b) #:target (target 'buffer b)))
+                          (append (if current (list current) '()) (remove (lambda (b) (eq? b current)) (buffer-list))))
+                     #:accept (lambda (s c) (drop-buffer! s (target-value (candidate-target c)))))))
+
+(define-command (kill-current-buffer s n)
+  "Take the focused buffer off the buffer list, without asking.
 A file's unsaved edits stay in its journal."
   (drop-buffer! s (or (current-buffer s) (error "No buffer"))))
 

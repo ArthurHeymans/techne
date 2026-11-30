@@ -409,7 +409,7 @@ fn files_attach_as_they_open_where_their_project_is() {
     f.until("reopened", |_, f| f.log().contains("didClose third.rs") && f.log().contains("didOpen moved.rs"));
     let s = f.until("its diagnostic again", |s, _| !underlined(s).is_empty());
     assert!(s.pane().status.contains("lsp:1E"), "{}", s.pane().status);
-    f.command("kill-buffer");
+    f.command("kill-current-buffer");
     f.until("didClose", |_, f| f.log().contains("didClose moved.rs"));
 }
 

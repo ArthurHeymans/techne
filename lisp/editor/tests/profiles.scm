@@ -117,7 +117,8 @@
 (define e (run (emacs "one two three") "C-SPC M-f"))
 (check "the mark anchors the region" '((0 3)) (sel e))
 (run e "x")
-(check "typing does not replace the region" "onex two three" (text e))
+(check "typing replaces the region" "x two three" (text e))
+(check "typing over the region is one unit" '("one two three") (undo-trail e))
 
 (define e (run (emacs "ab ab ab") "C-s a b C-s RET"))
 (check "isearch again" '((5 5)) (sel e))

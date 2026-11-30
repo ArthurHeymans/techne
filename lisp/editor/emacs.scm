@@ -23,7 +23,7 @@
             ("C-n" next-line) ("C-p" previous-line)
             ("C-a" beginning-of-line) ("C-e" end-of-line)
             ("M-<" beginning-of-buffer) ("M->" end-of-buffer)
-            ("C-d" delete-char) ("DEL" delete-backward-char)
+            ("C-d" delete-char) ("DEL" delete-backward-char) ("<delete>" delete-forward-char)
             ("M-d" kill-word) ("M-DEL" backward-kill-word) ("C-k" kill-line)
             ("C-w" kill-region) ("M-w" copy-region-as-kill) ("C-y" yank)
             ("C-SPC" set-mark) ("RET" newline-and-indent) ("M-m" back-to-indentation) ("C-M-\\" indent-region)
@@ -34,14 +34,17 @@
             ;; Read before the keymap (`emacs-key`), bound for help to see.
             ("C-g" keyboard-quit)
             ("<left>" backward-char) ("<right>" forward-char) ("<up>" previous-line) ("<down>" next-line)
-            ("<home>" beginning-of-line) ("<end>" end-of-line) ("<delete>" delete-char)))
+            ("C-<left>" backward-word) ("C-<right>" forward-word)
+            ("<home>" beginning-of-line) ("<end>" end-of-line)))
 
 ;; Self-inserted characters join one undo unit, up to 20 of them, as Emacs
 ;; amalgamates them.
 (define-command (self-insert s n)
   "Insert the character of the key pressed."
   (let* ((run (if (eq? (sget s 'last-command) 'self-insert) (+ 1 (or (sget s 'insert-run) 0)) 1))
-         (group (if (and (> run 1) (<= run 20)) 'extend 'new)))
+         ;; Typing over a selection starts a unit of its own.
+         (replacing (any (lambda (r) (not (= (car r) (cadr r)))) (ranges s)))
+         (group (if (and (> run 1) (<= run 20) (not replacing)) 'extend 'new)))
     (sset! s 'insert-run (if (> run 20) 1 run))
     (insert-text! s (make-string n (key-char (sget s 'key))) group)))
 
@@ -267,8 +270,68 @@ At the end of a line, add the line break and the next line."
                 (isearch-done! s)
                 (for-each (lambda (k) (emacs-key s k)) keys)))))
 
-;; As in Emacs's transient mark mode, a change to the text deactivates the
-;; region (typing inserts at point rather than replacing it).
+;;; The region, as in Emacs's transient mark mode: a change to the text
+;;; deactivates it. With `delete-selection-mode`, as Doom Emacs has it,
+;;; typing, yanking or breaking the line replaces an active region;
+;;; without it they insert at point. With `shift-select-mode` a shifted
+;;; motion key that is not bound itself (S-<right>, C-S-<left>, M-F) runs
+;;; the motion, starting a region first unless one it started is active;
+;;; the motion without shift deactivates such a region. A drag with the
+;;; mouse makes one too.
+
+(define-option delete-selection-mode #t
+  "Whether typing, yanking or a line break replaces an active region.
+It is Emacs's Delete Selection mode, which Doom Emacs turns on. Without
+it they insert at point and deactivate the region. Deleting a region
+with \\[delete-backward-char] is `delete-active-region`'s."
+  #:type 'boolean)
+
+(define-option shift-select-mode #t
+  "Whether shifted motion keys select the text they move over.
+A shifted key with no binding of its own, as \\[forward-char] or
+\\[forward-word] with shift, runs that motion, starting a region first;
+the motion without shift deactivates it again."
+  #:type 'boolean)
+
+(define delete-selection-commands '(self-insert yank newline newline-and-indent)
+  "The commands that replace an active region in `delete-selection-mode`.")
+
+(define delete-selection-supersede '(delete-char)
+  "The commands that `delete-selection-mode` runs `delete-region` in place of.")
+
+(define-command (delete-region s n)
+  "Delete the active region, without saving it as a kill."
+  (if (use-region? s) (delete-region! s) (message! s "The mark is not active, so there is no region")))
+
+(define shift-select-commands
+  '(forward-char backward-char forward-word backward-word next-line previous-line
+    beginning-of-line end-of-line beginning-of-buffer end-of-buffer back-to-indentation
+    forward-sexp backward-sexp backward-up-list down-list beginning-of-defun end-of-defun
+    scroll-up-command scroll-down-command)
+  "The motions a shifted key selects with in `shift-select-mode`.")
+
+(define (emacs-option s name) (option (document-buffer (doc s)) name))
+
+;; KEY without its shift, if it has one Emacs would take off: S-<right>
+;; is <right>, C-S-<left> C-<left> and M-F M-f; a bare F is typed.
+(define (unshifted-key key)
+  (let* ((len (string-length key))
+         (s (let loop ((i 0)) (cond ((> (+ i 2) len) #f) ((string=? (substring key i (+ i 2)) "S-") i) (else (loop (+ i 1)))))))
+    (cond ((and s (< (+ s 2) len) (char=? (string-ref key (+ s 2)) #\<))
+           (string-append (substring key 0 s) (substring key (+ s 2) len)))
+          ((and (> len 2) (char=? (string-ref key (- len 2)) #\-) (char-upper-case? (string-ref key (- len 1))))
+           (string-append (substring key 0 (- len 1)) (string (char-downcase (string-ref key (- len 1))))))
+          (else #f))))
+
+;; Start a region at point for a shifted motion, unless one is active
+;; that a shifted motion started.
+(define (shift-select! s)
+  (unless (and (sget s 'extend) (sget s 'shift-region))
+    (sset! s 'extend #t)
+    (sset! s 'shift-region #t)
+    (let ((v (session-view s)))
+      (view-set-ranges! v (map (lambda (r) (list (cadr r) (cadr r))) (view-ranges v)) (view-primary v)))))
+
 ;;; Prefix arguments, as Emacs reads them: C-u is 4 (C-u C-u 16), digits
 ;;; after it make a number, - negates; C-0..C-9 and M-0..M-9 start a
 ;;; number, C-- and M-- a negative one. The command that follows gets the
@@ -298,19 +361,29 @@ At the end of a line, add the line break and the next line."
   "Return the count the prefix argument ARG gives a command."
   (cond ((not arg) 1) ((pair? arg) (car arg)) ((eq? arg '-) -1) (else arg)))
 
-(define (emacs-run s name)
+(define (emacs-run s name #:shifted [shifted #f])
   (let ((rev (document-revision (doc s))) (arg (sget s 'prefix-arg)))
     (sset! s 'prefix-arg #f)
     (sset! s 'prefix-keys '())
-    (when (and (sget s 'extend) (eq? name 'self-insert))
-      (sset! s 'extend #f)
-      (move! s (lambda (p) p)))
+    (cond ((not (sget s 'extend)))
+          ((and (memq name delete-selection-commands) (not (emacs-option s 'delete-selection-mode)))
+           (sset! s 'extend #f)
+           (move! s (lambda (p) p)))
+          ;; As delsel's `supersede`: C-d deletes a region in place of
+          ;; deleting a character.
+          ((and (memq name delete-selection-supersede) (use-region? s) (emacs-option s 'delete-selection-mode))
+           (set! name 'delete-region))
+          ((and (memq name shift-select-commands) (sget s 'shift-region) (not shifted))
+           (sset! s 'extend #f)
+           (move! s (lambda (p) p))))
+    (when shifted (shift-select! s))
     (sset! s 'current-prefix arg)
     (run-command s name (prefix-count arg))
     (sset! s 'current-prefix #f)
     (when (and (sget s 'extend) (not (= rev (document-revision (doc s)))))
       (sset! s 'extend #f)
-      (move! s (lambda (p) p)))))
+      (move! s (lambda (p) p)))
+    (unless (sget s 'extend) (sset! s 'shift-region #f))))
 
 (define (emacs-key s key)
   (cond ((sget s 'isearch) (isearch-key s key))
@@ -329,6 +402,13 @@ At the end of a line, add the line break and the next line."
                  ((and (null? pending) (printable-key? key))
                   (sset! s 'key key)
                   (emacs-run s 'self-insert))
+                 ;; An unbound shifted key runs what it does without shift,
+                 ;; a motion selecting, as Emacs translates it.
+                 ((and (null? pending) (unshifted-key key)
+                       (let ((b (key-binding (active-keymaps s 'chord) (list (unshifted-key key))))) (and (symbol? b) b)))
+                  => (lambda (b)
+                       (sset! s 'pending '())
+                       (emacs-run s b #:shifted (and (memq b shift-select-commands) (emacs-option s 'shift-select-mode)))))
                  (else
                   (sset! s 'pending '())
                   (sset! s 'prefix-arg #f)
@@ -341,9 +421,13 @@ At the end of a line, add the line break and the next line."
   (let ((v (session-view s)))
     (if extend
         (let ((anchor (car (list-ref (view-ranges v) (view-primary v)))))
+          ;; A region the mouse made goes, as a shifted motion's, with
+          ;; the next motion.
+          (unless (sget s 'extend) (sset! s 'shift-region #t))
           (sset! s 'extend #t)
           (view-set-ranges! v (list (list anchor pos)) 0))
         (begin (sset! s 'extend #f)
+               (sset! s 'shift-region #f)
                (view-set-ranges! v (list (list pos pos)) 0)))))
 
 (define emacs-profile

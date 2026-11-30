@@ -180,7 +180,7 @@ fn opening_without_waiting_and_killing_the_buffer() {
     let waiting = open_waiting(&socket, &b);
     e.snapshot(|s| s.pane().text == "b\n");
     assert!(still_waiting(&waiting));
-    e.keys("C-x k");
+    e.keys("C-x k RET");
     waiting.join().unwrap().unwrap();
     // A file that cannot be opened is refused.
     let refused = server::open(&socket, dir.path(), false);

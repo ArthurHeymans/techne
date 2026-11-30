@@ -117,3 +117,11 @@
            (run-command us 'act-at-point 1)
            (press-keys us "u")
            (check "region action u upcased selection" "VISIT https://example.com today\n" (document-string ud))))))))
+
+(define-test "acting on all matches is refused past act-all-limit"
+  (let* ((text (apply string-append (map (lambda (i) (string-append "line " (number->string i) "\n")) (iota (+ act-all-limit 5)))))
+         (s (start-session (make-view (make-document text) "user") "emacs")))
+    (press-keys s "C-c s s")
+    (type-text s "line")
+    (press-keys s "C-c A")
+    (check-true "refused, with the count" (and (string-contains (echo-line s) "too many to act on all") #t))))

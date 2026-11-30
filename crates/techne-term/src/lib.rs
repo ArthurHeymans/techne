@@ -494,7 +494,12 @@ impl Term {
                 let at = left + keys - layout::width(&h.key);
                 let at = grid.text(top + r, at, &h.key, key);
                 let after = grid.text(top + r, at, " : ", sep);
-                grid.text(top + r, after, &h.description, if h.prefix { prefix } else { blank });
+                let style = match h.face {
+                    Some(id) => blank.patched(&s.style(id)),
+                    None if h.prefix => prefix,
+                    None => blank,
+                };
+                grid.text(top + r, after, &h.description, style);
             }
             left += keys + 3 + descriptions + hints::GAP;
         }

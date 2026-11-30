@@ -8,6 +8,7 @@
 (require "../dispatch.scm")
 (require "../modes.scm")
 (require "../commands.scm")
+(require "../keymaps.scm")
 (require "../targets.scm")
 (require "../orderless.scm")
 (require "../files.scm")
@@ -186,6 +187,21 @@
              '("orderless.scm") (mb-shown s))
       (press-keys s "RET")
       (check "accepted full path" "/tmp/dir/orderless.scm" chosen))))
+
+(define-test "minibuffer candidate keys use normal acceptance and error handling"
+  (let-values (((_d s) (make-test-session)))
+    (let ((keys (make-keymap)) (first (candidate "First")) (second (candidate "Second"))
+          (picked #f))
+      (define-key! keys "z" second)
+      (completing-read s "Choose: " (list first second) #:keymap keys
+        #:accept (lambda (_s c) (set! picked (candidate-text c))))
+      (press-keys s "z")
+      (check "key accepts its own choice, not the highlighted row" "Second" picked)
+      (completing-read s "Choose: " (list first second) #:keymap keys
+        #:accept (lambda (_s _c) (error "Cannot apply chosen action")))
+      (press-keys s "z")
+      (check-true "a failed action reports to the editor instead of escaping key dispatch"
+                  (and (string-contains (or (sget s 'message) "") "Cannot apply chosen action") #t)))))
 
 (define-test "popup-orderless-and-zero-match-persistence"
   (define-mode test-orderless-popup-mode "Fixed completion source for Orderless popup tests."
