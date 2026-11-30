@@ -38,18 +38,23 @@
     (view-set-ranges! v (list (list body-pos body-pos)) 0)
     (press-keys s "TAB")
     (check "TAB on body line does not fold heading" '() (buffer-folds v)))
-  ;; Move to Parent: TAB -> FOLDED -> CHILDREN, then move to Child and TAB unfolds Child
-  (let ((p-pos (string-contains doc-str "* Parent"))
-        (c-pos (string-contains doc-str "** Child")))
+  ;; Move to Parent: TAB -> FOLDED -> CHILDREN (Parent body + Child headline visible, Child folded)
+  (let* ((cur-text (text s))
+         (p-pos (string-contains cur-text "* Parent"))
+         (body-pos (string-contains cur-text "Parent body"))
+         (c-pos (string-contains cur-text "** Child")))
     (view-set-ranges! v (list (list p-pos p-pos)) 0)
     (press-keys s "TAB")
     (check-true "Parent FOLDED hides subtree" (pair? (buffer-folds v)))
     (press-keys s "TAB")
-    (check-true "Parent CHILDREN exposes Child headline" (pair? (buffer-folds v)))
+    (check-true "Parent CHILDREN folds Child subtree" (pair? (buffer-folds v)))
+    (check "Parent CHILDREN keeps Parent body visible"
+           #f
+           (any (lambda (r) (and (<= (car r) body-pos) (< body-pos (cadr r)))) (buffer-folds v)))
     (view-set-ranges! v (list (list c-pos c-pos)) 0)
     (press-keys s "TAB")
-    ;; Child body is now unfolded; only Parent body remains folded (1 range ending at c-pos).
-    (check "Child TAB unfolds Child body independently" 1 (length (buffer-folds v)))))
+    ;; Child body is now unfolded; Parent body was already visible in CHILDREN.
+    (check "Child TAB unfolds Child body independently" '() (buffer-folds v))))
 
 ;; 2. Highlighting layer & org-indent-mode inlays/projections
 (let* ((sample (string-append
@@ -150,7 +155,7 @@
          "* TODO Plan :work:urgent:\n:PROPERTIES:\n:OWNER: arthur\n:EFFORT: 1:30\n:END:\n"
          (text s)))
 
-;; 8. Per-view folding (TAB, S-TAB, drawer folding, caret-never-hidden, independent views)
+;; 8. Per-view folding (TAB, S-TAB, default drawer folding, caret-never-hidden, independent views)
 (let* ((sample (string-append
                 "* One\n"
                 ":PROPERTIES:\n"
@@ -161,46 +166,203 @@
                 "Child body\n"
                 "* Two\n"
                 "Body two\n"))
+       (prop-fold (list (list (string-contains sample ":ID: 1") (string-contains sample "Body one"))))
        (s (editing "emacs" "fold.org" sample))
        (v1 (session-view s))
        (v2 (view-split v1)))
-  ;; Fold * One in v1; v2 remains completely unfolded!
+  ;; Drawers are folded by default on open (matching Emacs org-cycle-hide-drawer-startup)
+  (check "v1 folds :PROPERTIES: by default" prop-fold (buffer-folds v1))
+  ;; Fold * One in v1; v2 remains independently at default (only :PROPERTIES: folded)
   (press-keys s "TAB")
   (check "TAB folds * One in v1"
          (list (list (string-contains sample ":PROPERTIES:") (string-contains sample "* Two")))
          (buffer-folds v1))
-  (check "v2 has no folds (per-view isolation)" '() (buffer-folds v2))
+  (check "v2 keeps only default drawer fold (per-view isolation)" prop-fold (buffer-folds v2))
   ;; C-n from * One skips the entire folded subtree and lands on * Two!
   (press-keys s "C-n")
   (check "C-n skips folded subtree to * Two" (string-contains sample "* Two") (view-point v1))
   ;; C-p moves back to * One!
   (press-keys s "C-p")
   (check "C-p skips folded subtree back to * One" 0 (view-point v1))
-  ;; Second TAB on * One enters CHILDREN (body + child body folded, ** Child headline visible!)
+  ;; Second TAB on * One enters CHILDREN (Body one visible, :PROPERTIES: and ** Child body folded)
   (press-keys s "TAB")
-  (check "second TAB shows CHILDREN" 2 (length (buffer-folds v1)))
+  (check "second TAB shows CHILDREN (drawer + child body folded)" 2 (length (buffer-folds v1)))
   (press-keys s "C-c C-n")
   (check "C-c C-n visits visible ** Child" (string-contains sample "** Child") (view-point v1))
-  ;; Third TAB on * One unfolds subtree completely
+  ;; Third TAB on * One unfolds subtree, keeping :PROPERTIES: folded (Emacs Org parity)
   (view-set-ranges! v1 '((0 0)) 0)
   (press-keys s "TAB")
-  (check "third TAB unfolds subtree" '() (buffer-folds v1))
-  ;; TAB on :PROPERTIES: folds only the drawer
+  (check "third TAB unfolds subtree while keeping drawer folded" prop-fold (buffer-folds v1))
+  ;; TAB on :PROPERTIES: toggles the drawer; C-c C-r reveals it
   (let ((prop-pos (string-contains sample ":PROPERTIES:")))
     (view-set-ranges! v1 (list (list prop-pos prop-pos)) 0)
     (press-keys s "TAB")
-    (check "TAB folds :PROPERTIES: drawer"
-           (list (list (string-contains sample ":ID: 1") (string-contains sample "Body one")))
-           (buffer-folds v1))
+    (check "TAB unfolds default-folded :PROPERTIES: drawer" '() (buffer-folds v1))
+    (press-keys s "TAB")
+    (check "second TAB refolds :PROPERTIES: drawer" prop-fold (buffer-folds v1))
     (press-keys s "C-c C-r")
     (check "C-c C-r reveals folded drawer" '() (buffer-folds v1)))
-  ;; S-TAB cycles OVERVIEW -> CONTENTS -> SHOW ALL
+  ;; S-TAB cycles OVERVIEW -> CONTENTS -> SHOW ALL (preserves drawer fold state)
   (press-keys s "S-TAB")
   (check "S-TAB OVERVIEW folds top-level headings" 2 (length (buffer-folds v1)))
   (press-keys s "S-TAB")
   (check "S-TAB CONTENTS shows all headlines" 3 (length (buffer-folds v1)))
   (press-keys s "S-TAB")
-  (check "S-TAB SHOW ALL clears all folds" '() (buffer-folds v1)))
+  (check "S-TAB SHOW ALL preserves manually unfolded drawer" '() (buffer-folds v1)))
+
+;; 9. Default drawer folding (file-level PROPERTIES, heading PROPERTIES/LOGBOOK),
+;;    delimiter-only TAB toggling, S-TAB/C-u TAB, and #+STARTUP: directives
+(let* ((sample (string-append
+                ":PROPERTIES:\n"
+                ":ID: file-1\n"
+                ":END:\n"
+                "#+TITLE: Demo\n"
+                "* Task\n"
+                ":PROPERTIES:\n"
+                ":ID: task-1\n"
+                ":END:\n"
+                ":LOGBOOK:\n"
+                "- Note taken\n"
+                ":END:\n"
+                "#+begin_src scheme\n"
+                "(+ 1 2)\n"
+                "#+end_src\n"))
+       (s (editing "emacs" "drawers.org" sample))
+       (v (session-view s))
+       (file-id (string-contains sample ":ID: file-1"))
+       (task-id (string-contains sample ":ID: task-1"))
+       (log-note (string-contains sample "- Note taken"))
+       (src-body (string-contains sample "(+ 1 2)")))
+  (define (hidden? pos)
+    (and (any (lambda (r) (and (<= (car r) pos) (< pos (cadr r)))) (buffer-folds v)) #t))
+  ;; All three drawers folded by default; src block unfolded by default
+  (check "file-level :PROPERTIES: folded by default" #t (hidden? file-id))
+  (check "heading :PROPERTIES: folded by default" #t (hidden? task-id))
+  (check ":LOGBOOK: folded by default" #t (hidden? log-note))
+  (check "src block unfolded by default" #f (hidden? src-body))
+  ;; S-TAB OVERVIEW -> CONTENTS -> SHOW ALL keeps all drawers folded
+  (press-keys s "S-TAB")
+  (press-keys s "S-TAB")
+  (press-keys s "S-TAB")
+  (check "S-TAB SHOW ALL keeps file :PROPERTIES: folded" #t (hidden? file-id))
+  (check "S-TAB SHOW ALL keeps heading :PROPERTIES: folded" #t (hidden? task-id))
+  (check "S-TAB SHOW ALL keeps :LOGBOOK: folded" #t (hidden? log-note))
+  ;; TAB on file-level :PROPERTIES: unfolds it; TAB inside drawer or on :END: does NOT fold it
+  (view-set-ranges! v '((0 0)) 0)
+  (press-keys s "TAB")
+  (check "TAB unfolds file-level :PROPERTIES:" #f (hidden? file-id))
+  (view-set-ranges! v (list (list file-id file-id)) 0)
+  (press-keys s "TAB")
+  (check "TAB inside drawer body does not fold drawer" #f (hidden? file-id))
+  (let ((end-pos (string-contains sample ":END:")))
+    (view-set-ranges! v (list (list end-pos end-pos)) 0)
+    (press-keys s "TAB")
+    (check "TAB on :END: does not fold drawer" #f (hidden? file-id)))
+  ;; TAB inside src block body does not fold block; TAB on #+begin_src / #+end_src toggles it
+  (let ((cur-src (string-contains (text s) "(+ 1 2)")))
+    (view-set-ranges! v (list (list cur-src cur-src)) 0)
+    (press-keys s "TAB")
+    (check "TAB inside src block body does not fold block" #f (hidden? (string-contains (text s) "(+ 1 2)"))))
+  (let* ((cur (text s))
+         (beg-pos (string-contains cur "#+begin_src"))
+         (end-pos (string-contains cur "#+end_src"))
+         (cur-src (string-contains cur "(+ 1 2)")))
+    (view-set-ranges! v (list (list beg-pos beg-pos)) 0)
+    (press-keys s "TAB")
+    (check "TAB on #+begin_src folds block" #t (hidden? cur-src))
+    (press-keys s "TAB")
+    (check "second TAB on #+begin_src unfolds block" #f (hidden? cur-src))
+    (view-set-ranges! v (list (list end-pos end-pos)) 0)
+    (press-keys s "TAB")
+    (check "TAB on #+end_src folds block" #t (hidden? cur-src)))
+  ;; C-u C-u C-u TAB unfolds everything including all drawers & blocks
+  (press-keys s "C-u C-u C-u TAB")
+  (check "C-u C-u C-u TAB unfolds everything including drawers" '() (buffer-folds v))
+  ;; C-u C-u TAB resets to startup visibility (drawers folded again)
+  (press-keys s "C-u C-u TAB")
+  (let ((cur (text s)))
+    (check "C-u C-u TAB resets drawers to folded"
+           #t (and (hidden? (string-contains cur ":ID: file-1"))
+                   (hidden? (string-contains cur ":ID: task-1"))
+                   (hidden? (string-contains cur "- Note taken"))))))
+
+;; 10. #+STARTUP: directives (overview, showeverything, nohidedrawers, hideblocks)
+(let* ((s1 (editing "emacs" "s1.org" "#+STARTUP: overview\n* A\nBody A\n* B\nBody B\n"))
+       (s2 (editing "emacs" "s2.org" "#+STARTUP: showeverything\n* A\n:PROPERTIES:\n:ID: 1\n:END:\n"))
+       (s3 (editing "emacs" "s3.org" "#+STARTUP: hideblocks nohidedrawers\n* A\n:PROPERTIES:\n:ID: 1\n:END:\n#+begin_src scheme\n1\n#+end_src\n")))
+  (check "#+STARTUP: overview folds top-level headings" 2 (length (buffer-folds (session-view s1))))
+  (check "#+STARTUP: showeverything leaves drawers unfolded" '() (buffer-folds (session-view s2)))
+  (let* ((t3 (text s3))
+         (folds3 (buffer-folds (session-view s3)))
+         (id-pos (string-contains t3 ":ID: 1"))
+         (src-pos (string-contains t3 "scheme\n1")))
+    (check "#+STARTUP: nohidedrawers leaves drawer unfolded"
+           #f (any (lambda (r) (and (<= (car r) id-pos) (< id-pos (cadr r)))) folds3))
+    (check "#+STARTUP: hideblocks folds src block"
+           #t (and (any (lambda (r) (and (<= (car r) (+ src-pos 7)) (< (+ src-pos 7) (cadr r)))) folds3) #t))))
+
+;; 11. Drawer identity stability: inserting :PROPERTIES: keeps unfolded :LOGBOOK: unfolded
+(let* ((sample "* Item\n:LOGBOOK:\n- Note\n:END:\nBody\n")
+       (s (editing "emacs" "stable.org" sample))
+       (v (session-view s)))
+  (let ((log-pos (string-contains sample ":LOGBOOK:")))
+    (view-set-ranges! v (list (list log-pos log-pos)) 0)
+    (press-keys s "TAB")
+    (check "unfolded :LOGBOOK:" '() (buffer-folds v)))
+  (view-set-ranges! v '((0 0)) 0)
+  (press-keys s "C-c C-x p")
+  (type-text s "OWNER=arthur")
+  (press-keys s "RET")
+  (let* ((t (text s))
+         (folds (buffer-folds v))
+         (owner-pos (string-contains t ":OWNER: arthur"))
+         (note-pos (string-contains t "- Note")))
+    (check "newly inserted :PROPERTIES: is folded by default"
+           #t (and (any (lambda (r) (and (<= (car r) owner-pos) (< owner-pos (cadr r)))) folds) #t))
+    (check "previously unfolded :LOGBOOK: stays unfolded"
+           #f (any (lambda (r) (and (<= (car r) note-pos) (< note-pos (cadr r)))) folds))))
+
+;; 12. Edge cases: UTF-8 multibyte before block, EOF closing delimiter without newline,
+;;     skipped heading levels under show2levels, table immediately above drawer,
+;;     and TAB indenting inside file-level drawer/block without unbound error
+(let* ((utf8-src "* Café\n#+begin_src scheme\n1\n#+end_src")
+       (s (editing "emacs" "utf8.org" utf8-src))
+       (v (session-view s))
+       (eof-pos (bytevector-length (string->utf8 utf8-src)))
+       (body-pos (bytevector-length (string->utf8 "* Café\n#+begin_src scheme\n"))))
+  ;; TAB at EOF on closing #+end_src without trailing newline folds the block (UTF-8 safe)
+  (view-set-ranges! v (list (list eof-pos eof-pos)) 0)
+  (press-keys s "TAB")
+  (check "TAB at EOF on #+end_src folds block (UTF-8)"
+         #t (and (any (lambda (r) (and (<= (car r) body-pos) (< body-pos (cadr r)))) (buffer-folds v)) #t)))
+
+(let* ((skip-src "#+STARTUP: show2levels\n* Parent\n*** Too deep\nDeep body\n")
+       (s (editing "emacs" "skip.org" skip-src))
+       (v (session-view s))
+       (deep-pos (string-contains skip-src "*** Too deep")))
+  (check "show2levels hides skipped-level *** heading"
+         #t (and (any (lambda (r) (and (<= (car r) deep-pos) (< deep-pos (cadr r)))) (buffer-folds v)) #t)))
+
+(let* ((tbl-src "|a|b|\n:LOGBOOK:\n- note\n:END:\n")
+       (s (editing "emacs" "tbl.org" tbl-src))
+       (v (session-view s))
+       (log-pos (string-contains tbl-src ":LOGBOOK:"))
+       (note-pos (string-contains tbl-src "- note")))
+  (view-set-ranges! v (list (list log-pos log-pos)) 0)
+  (press-keys s "TAB")
+  (check "TAB on :LOGBOOK: right after table unfolds drawer instead of aligning table"
+         #f (any (lambda (r) (and (<= (car r) note-pos) (< note-pos (cadr r)))) (buffer-folds v))))
+
+(let* ((fl-src ":PROPERTIES:\n:ID: 1\n:END:\n* Head\n")
+       (s (editing "emacs" "fl.org" fl-src))
+       (v (session-view s))
+       (id-pos (string-contains fl-src ":ID: 1")))
+  (view-set-ranges! v '((0 0)) 0)
+  (press-keys s "TAB")
+  (view-set-ranges! v (list (list id-pos id-pos)) 0)
+  (press-keys s "TAB")
+  (check "TAB inside file-level drawer does not fold or error" '() (buffer-folds v))
+  (check "TAB inside file-level drawer does not show S-TAB hint" #f (sget s 'message)))
 
 ;; 7. S-TAB CONTENTS keeps grandchildren (*** C) visible while folding bodies
 (let* ((sample "* A\nBody A\n** B\nBody B\n*** C\nBody C\n")
