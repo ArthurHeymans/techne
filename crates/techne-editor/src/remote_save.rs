@@ -459,7 +459,7 @@ mod tests {
         let journal = dir.path().join("journal");
         let documents = crate::Documents::default();
         let saves = Saves::default();
-        let saved_journal = RefCell::new(Vec::new());
+        let saved_journal = RefCell::new(None);
         let read = || {
             // Another task opens, saves and drops the document while this
             // read waits. Its finished slot alone cannot detect the race.
@@ -469,12 +469,12 @@ mod tests {
             drop(wait);
             reply.send(Ok(Ok([0; 32]))).unwrap();
             saves.settle(&doc).unwrap();
-            *saved_journal.borrow_mut() = std::fs::read(&journal).unwrap();
+            *saved_journal.borrow_mut() = std::fs::read(&journal).ok();
             std::future::ready(Ok(Some(b"old".to_vec())))
         };
         let opened = techne_process::runtime().block_on(saves.open(&documents, "/ssh:test:/file", read, || Ok(journal.clone())));
         assert!(opened.expect_err("stale bytes must be refused").contains("saved while"));
-        assert_eq!(std::fs::read(&journal).unwrap(), *saved_journal.borrow());
+        assert_eq!(std::fs::read(&journal).ok(), *saved_journal.borrow());
     }
 
     #[test]

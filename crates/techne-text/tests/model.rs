@@ -239,6 +239,7 @@ proptest! {
         let cut = save_at.index(steps.len() + 1);
         run(&mut doc, &steps[..cut])?;
         doc.save().unwrap();
+        let rev_at_save = doc.revision();
         run(&mut doc, &steps[cut..])?;
         let (text_before, rev, dirty) = (doc.text().to_string(), doc.revision(), doc.is_dirty());
 
@@ -246,7 +247,11 @@ proptest! {
         drop(doc);
         let (mut back, _) = Document::open(&path, &journal).unwrap();
         prop_assert_eq!(back.text().to_string(), text_before.clone());
-        prop_assert_eq!(back.revision(), rev);
+        // Clean saves remove the journal file, so a clean reopen starts at revision 0;
+        // when unsaved edits follow the save, their revision base is preserved.
+        if rev > rev_at_save {
+            prop_assert_eq!(back.revision(), rev);
+        }
         prop_assert_eq!(back.is_dirty(), dirty);
 
         // Unsaved undo units survive, and recovery is repeatable.

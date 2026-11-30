@@ -29,7 +29,9 @@
 (require "remote.scm")
 
 (provide decisions recover recovery-note pending-decisions choice-applicable choose-recovery! dismiss-decision!
-         overwrite-file revert-buffer diff-buffer-with-file)
+         overwrite-file revert-buffer diff-buffer-with-file
+         open-file-discarding-journal open-file-recovering-journal diff-journal-with-file
+         journals prune-empty-journals)
 
 (define (serial r) (operation-serial (record-operation r)))
 
@@ -258,3 +260,146 @@ the buffer's."
                (when (valid?)
                  (show-diff-against-file! s document contents)
                  (message! s (string-append "Compared " (abbreviate-path (document-path document))))))))))))
+
+;;; What a journal mismatch offers
+
+(define-command (open-file-discarding-journal s file journal alias digest)
+  "Drop FILE's stale edit journal and open FILE as it is on disk."
+  #:arguments '((file file #:doc "The file whose stale journal to discard.")
+                (journal (or (one-of #f) (string #:min 1)) #:default #f #:doc "Optional explicit journal path.")
+                (alias (or (one-of #f) (string #:min 1)) #:default #f #:doc "Optional legacy alias path.")
+                (digest (or (one-of #f) (string #:min 1)) #:default #f #:doc "Optional expected journal digest."))
+  #:effects '(external)
+  (let ((d (open-file-discarding-journal! file #:journal-path journal #:alias alias #:digest digest)))
+    (show-document! s d)
+    (message! s (string-append "Discarded stale journal and opened " (abbreviate-path (document-path d))))))
+
+(define-command (open-file-recovering-journal s file journal alias digest)
+  "Open FILE with its stale journal's edits as unsaved changes.
+The buffer is marked modified against the file on disk: save to write
+the recovered text, or undo to return to the file on disk."
+  #:arguments '((file file #:doc "The file whose journaled edits to recover.")
+                (journal (or (one-of #f) (string #:min 1)) #:default #f #:doc "Optional explicit journal path.")
+                (alias (or (one-of #f) (string #:min 1)) #:default #f #:doc "Optional legacy alias path.")
+                (digest (or (one-of #f) (string #:min 1)) #:default #f #:doc "Optional expected journal digest."))
+  #:effects '(edit)
+  (let ((d (open-file-recovering-journal! file #:journal-path journal #:alias alias #:digest digest)))
+    (show-document! s d)
+    (message! s (string-append "Recovered unsaved edits for " (abbreviate-path (document-path d))
+                               " (save to write, undo to revert to disk)"))))
+
+(define-command (diff-journal-with-file s file journal alias)
+  "Show what differs between FILE on disk and its stale edit journal.
+In *diff* beside the focused pane: lines with - are the file on disk,
+with + the recovered journal edits."
+  #:arguments '((file file #:doc "The file to compare with its journal.")
+                (journal (or (one-of #f) (string #:min 1)) #:default #f #:doc "Optional explicit journal path.")
+                (alias (or (one-of #f) (string #:min 1)) #:default #f #:doc "Optional legacy alias path."))
+  #:effects '(read)
+  (let* ((pair (classify-plain-local-for-recovery file #:alias alias))
+         (canon (car pair))
+         (effective-alias (cdr pair))
+         (recovered (or (journal-recovered-text canon #:journal-path journal #:alias effective-alias)
+                        (error (string-append (abbreviate-path canon) ": journal has no base snapshot to compare"))))
+         (raw (%read-file-bytes canon #f))
+         (disk-text (if raw (utf8->string raw) ""))
+         (text (unified-diff disk-text recovered
+                             #:from (string-append canon " (file)")
+                             #:to (string-append canon " (journal)")))
+         (existing (buffer-named "*diff*"))
+         (b (if (and existing (not (document-private? (buffer-document existing))))
+                existing
+                (make-generated-buffer! "*diff*" (make-document "") 'diff-mode)))
+         (d (buffer-document b)))
+    (without-operation
+     (lambda ()
+       (view-edit! (make-view d "diff")
+                   (list (list 0 (document-length d) (if (string=? text "") "No differences.\n" text)))
+                   "new")))
+    (display-buffer! s d)))
+
+;;; Listing and pruning edit journals
+
+(define (journal-status entry)
+  (let ((ds (dict-ref entry "disk-status" "unknown")))
+    (cond ((dict-ref entry "unreadable" #f) (list "unreadable" 'error))
+          ((dict-ref entry "locked" #f) (list "active" 'keyword))
+          ((= (dict-ref entry "tx-count" 0) 0) (list "empty" 'comment))
+          ((equal? ds "conflict") (list "conflict" 'error))
+          ((equal? ds "matches") (list "unsaved" 'warning))
+          ((not (dict-ref entry "path" #f)) (list "legacy" 'comment))
+          (else (list "unknown" 'comment)))))
+
+(define (journal-rank entry)
+  (let ((ds (dict-ref entry "disk-status" "unknown")))
+    (cond ((and (not (dict-ref entry "locked" #f))
+                (> (dict-ref entry "tx-count" 0) 0)
+                (equal? ds "conflict")) 0)
+          ((dict-ref entry "unreadable" #f) 1)
+          ((> (dict-ref entry "tx-count" 0) 0) 2)
+          ((dict-ref entry "locked" #f) 3)
+          (else 4))))
+
+(define (journal-row entry)
+  (let* ((jpath (dict-ref entry "journal" ""))
+         (fpath (dict-ref entry "path" #f))
+         (tx (dict-ref entry "tx-count" 0))
+         (status (journal-status entry))
+         (label (if fpath (abbreviate-path fpath) (string-append "<legacy: " (file-name jpath) ">"))))
+    (row (list status "  ")
+         (list (list label (if fpath 'string 'comment)))
+         (string-append "  " (number->string tx) " tx"
+                        (if (dict-ref entry "has-base-text" #f) "" " (no snapshot)"))
+         #:key jpath
+         #:target (target 'journal entry))))
+
+(define-command (journals s n)
+  "List edit journals in the state directory, conflicts first.
+RET opens the file; \\[act-at-point] offers comparing or deleting an
+unlocked journal. \\[prune-empty-journals] removes empty unlocked ones."
+  (show-view! s "*journals*"
+              (lambda (s)
+                (let ((entries (sort (list-journals)
+                                     (lambda (a b)
+                                       (let ((ra (journal-rank a)) (rb (journal-rank b)))
+                                         (if (= ra rb)
+                                             (> (or (dict-ref a "timestamp" #f) 0)
+                                                (or (dict-ref b "timestamp" #f) 0))
+                                             (< ra rb)))))))
+                  (if (null? entries)
+                      (list (row "No edit journals on disk." #:key "empty"))
+                      (map journal-row entries))))))
+
+(define-action journal (open-journal-file s entry)
+  "Open the file this journal belongs to."
+  (let ((path (dict-ref entry "path" #f)))
+    (if path
+        (file-visit! s path)
+        (message! s (string-append "Legacy journal has no recorded file path: " (dict-ref entry "journal" ""))))))
+
+(define-action journal (compare-journal-entry s entry)
+  #:key "c"
+  "Compare this journal's recovered edits with the file on disk."
+  (let ((path (dict-ref entry "path" #f))
+        (jpath (dict-ref entry "journal" #f)))
+    (if (and path (dict-ref entry "has-base-text" #f))
+        (invoke s 'diff-journal-with-file
+                (if (string? jpath) (dict "file" path "journal" jpath) (dict "file" path)))
+        (message! s "This journal has no base snapshot to compare"))))
+
+(define-action journal (delete-journal-entry s entry)
+  #:key "d"
+  "Delete this journal if it is not locked by a running editor."
+  (let ((jpath (dict-ref entry "journal" "")))
+    (if (dict-ref entry "locked" #f)
+        (message! s "Cannot delete an active locked journal")
+        (begin
+          (delete-journal! jpath)
+          (refresh-views! s)
+          (message! s (string-append "Deleted journal " (file-name jpath)))))))
+
+(define-command (prune-empty-journals s n)
+  "Delete all unlocked edit journals with no unsaved transactions."
+  (let ((removed (prune-empty-journals!)))
+    (refresh-views! s)
+    (message! s (string-append "Pruned " (number->string removed) " empty journal(s)"))))

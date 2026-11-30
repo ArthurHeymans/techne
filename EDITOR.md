@@ -342,11 +342,16 @@ sending mail, running a command) have their own recovery or none; text undo
 never pretends to reverse them. Selection and scroll restoration is separate
 navigation history.
 
-The edit journal records each transaction before it is acknowledged. After a
-crash of the process, acknowledged edits are recovered when the base file
-still matches; a torn last record is discarded. A changed base is refused
-without replacing the journal. The journal currently stores the base hash,
-not its text, so recovery against external base changes remains unfinished.
+The edit journal records each transaction before it is acknowledged. Journals
+are created lazily on the first edit and removed on a clean save, reload, or
+revert, so unmodified files leave no journal behind. After a crash of the
+process, acknowledged edits are recovered when the base file still matches; a
+torn last record is discarded. Version 3 journals record the file's path,
+timestamp, and (up to 4 MiB) a snapshot of the base text, so a changed base
+offers recovery choices (recover into buffer, compare, or discard journal)
+rather than blocking `find-file`, and net no-op journals (edits undone back to
+the original base with no intervening save) are cleaned up automatically on
+open.
 A journal has one writer, locked through a separate
 lock file so replacement does not release ownership. Reopening replaces its
 base and recovered records together, never with an intermediate empty journal.

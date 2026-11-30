@@ -914,6 +914,9 @@ fn private_clipboard_diff_trace_redaction_and_explicit_codec_and_journal_preserv
     // SF5b: Runtime::attach honors explicit File.journal for non-private codec files.
     let mut rt2 = Runtime::new().unwrap();
     rt2.attach(Client::FIRST, Some(&File { path: explicit_gz.clone(), journal: custom_journal.clone() }), "emacs").unwrap();
+    // Journals are materialized lazily on the first edit.
+    rt2.eval(&format!("(view-edit! (make-view (file-document {:?}) \"user\") '((0 0 \"!\")) \"new\")", explicit_gz.display().to_string()))
+        .unwrap();
     assert!(custom_journal.exists(), "explicit journal path should be used for non-private codec attach");
 }
 
