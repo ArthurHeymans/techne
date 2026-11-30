@@ -11,7 +11,7 @@
 (provide org-apply-edits org-format-state-log
          org-edit-set-todo org-edit-cycle-todo
          org-edit-set-priority org-edit-set-tags
-         org-edit-set-planning org-edit-set-property
+         org-edit-set-planning org-edit-set-property org-edit-add-logbook-line
          org-edit-promote-heading org-edit-demote-heading
          org-edit-promote-subtree org-edit-demote-subtree
          org-edit-move-subtree-up org-edit-move-subtree-down
@@ -320,6 +320,12 @@ Pass #f for VAL to remove the property."
             (let* ((pos+pre (drawer-insert-pos text h elems #t)))
               (list (car pos+pre) (car pos+pre)
                     (string-append (cdr pos+pre) ":" drawer-name ":\n" line-str "\n:END:\n")))))))
+
+(define (org-edit-add-logbook-line text outline h line)
+  "Insert LINE in the LOGBOOK of heading H in TEXT and OUTLINE.
+Return a byte splice that creates the drawer when necessary."
+  (let ((elems (org-parse-section text (org-heading-body-start h) (org-heading-section-end outline h))))
+    (list (logbook-splice text h elems line "LOGBOOK"))))
 
 ;; ----- TODO state changes (with repeaters, CLOSED, LOGBOOK) -----
 

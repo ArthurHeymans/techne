@@ -131,7 +131,7 @@ group routing. SPAN is the number of days to expand."
           (case u ((#\d) n) ((#\w) (* n 7)) ((#\m) (* n 30)) ((#\y) (* n 365)) (else default-warning))))))
 
 (define (heading-stable-key src h id reason day ord)
-  (string-append (or id (string-append (or (org-source-path src) "<buf>") ":" (number->string (org-heading-index h))))
+  (string-append (or (org-source-path src) "<buf>") ":" (or id (number->string (org-heading-index h)))
                  "|" (symbol->string reason) "|" (number->string day) "|" (number->string ord)))
 
 (define (advance-day-by-unit day n unit)
@@ -214,7 +214,7 @@ group routing. SPAN is the number of days to expand."
            (else
             (if (<= from-day base to-day) (list (cons base t)) '()))))))))
 
-(define (expand-heading-occurrences src h today span warning-days day-start-hour now-min week-start
+(define (expand-heading-occurrences src h today span reference-day warning-days day-start-hour now-min week-start
                                     #:skip-scheduled-if-deadline-shown [skip-sched? #t])
   (let* ((text (org-source-text src))
          (ol (org-source-outline src))
@@ -247,12 +247,12 @@ group routing. SPAN is the number of days to expand."
                      (since-str (org-section-property elems "HABIT_SINCE"))
                      (since (and since-str (parse-iso-date since-str)))
                      (logical-today (if (and (> day-start-hour 0) (< now-min (* day-start-hour 60)))
-                                        (- today 1)
-                                        today))
+                                        (- reference-day 1)
+                                        reference-day))
                      (hev (org-habit-evaluate hspec events logical-today
                                               #:now-minutes now-min #:week-start week-start #:since since
                                               #:day-start-hour day-start-hour)))
-                (list (make-e 'habit logical-today (and sched (org-timestamp-time sched))
+                (list (make-e 'habit reference-day (and sched (org-timestamp-time sched))
                               (and sched (org-timestamp-end-time sched))
                               hev (org-habit-eval-summary hev))))
               (let ((acc '())
@@ -269,18 +269,18 @@ group routing. SPAN is the number of days to expand."
                     (cond
                       ((< dday today)
                        (set! dead-shown? #t)
-                       (set! acc (cons (make-e 'deadline-past today t et #f
-                                               (string-append (number->string (- today dday)) " d. ago"))
+                       (set! acc (cons (make-e 'deadline-past reference-day t et #f
+                                               (string-append (number->string (- reference-day dday)) " d. ago"))
                                        acc)))
                       ((<= today dday end-day)
                        (set! dead-shown? #t)
                        (set! acc (cons (make-e 'deadline dday t et #f
-                                               (if (= dday today) "Due today" (string-append "In " (number->string (- dday today)) " d.")))
+                                               (deadline-date-label dday reference-day))
                                        acc)))
-                      ((<= (- dday today) wday)
+                      ((<= (- dday reference-day) wday)
                        (set! dead-shown? #t)
-                       (set! acc (cons (make-e 'deadline-soon today t et #f
-                                               (string-append "In " (number->string (- dday today)) " d."))
+                       (set! acc (cons (make-e 'deadline-soon reference-day t et #f
+                                               (string-append "In " (number->string (- dday reference-day)) " d."))
                                        acc))))
                     (for-each (lambda (occ)
                                 (let* ((pd (car occ))
@@ -289,7 +289,7 @@ group routing. SPAN is the number of days to expand."
                                   (unless (and (= pd dday) (equal? pt t))
                                     (set! dead-shown? #t)
                                     (set! acc (cons (make-e 'deadline pd pt pet #f
-                                                            (if (= pd today) "Due today" (string-append "In " (number->string (- pd today)) " d.")))
+                                                            (deadline-date-label pd reference-day))
                                                     acc)))))
                               proj)))
                 ;; Scheduled occurrences (skipping untimed scheduled when deadline is already shown)
@@ -304,8 +304,8 @@ group routing. SPAN is the number of days to expand."
                     (unless suppress?
                       (cond
                         ((< sday today)
-                         (set! acc (cons (make-e 'scheduled-past today t et #f
-                                                 (string-append "Sched." (number->string (- today sday)) "x"))
+                         (set! acc (cons (make-e 'scheduled-past reference-day t et #f
+                                                 (string-append "Sched." (number->string (- reference-day sday)) "x"))
                                          acc)))
                         ((<= today sday end-day)
                          (set! acc (cons (make-e 'scheduled sday t et #f
@@ -347,14 +347,20 @@ group routing. SPAN is the number of days to expand."
                        inlines))))
                 (reverse acc)))))))
 
-(define (org-expand-entries sources #:today today #:span [span 1]
+(define (deadline-date-label day reference-day)
+  (cond ((= day reference-day) "Due today")
+        ((> day reference-day) (string-append "In " (number->string (- day reference-day)) " d."))
+        (else (string-append (number->string (- reference-day day)) " d. ago"))))
+
+(define (org-expand-entries sources #:today today #:span [span 1] #:reference-day [reference-day today]
                             #:warning-days [warning-days 14]
                             #:day-start-hour [day-start-hour 0]
                             #:now-minutes [now-min 720]
                             #:week-start [week-start 1])
   "Expand `org-source` list SOURCES into `org-entry` occurrences.
-Uses civil day TODAY, SPAN days, WARNING-DAYS, DAY-START-HOUR,
-NOW-MIN, and WEEK-START."
+The interval starts on civil day TODAY for SPAN days. REFERENCE-DAY
+anchors habit evaluation and relative date labels; it defaults to TODAY.
+Uses WARNING-DAYS, DAY-START-HOUR, NOW-MIN, and WEEK-START."
   (append-map
    (lambda (src)
      (let* ((ol (org-source-outline src))
@@ -363,7 +369,7 @@ NOW-MIN, and WEEK-START."
        (let loop ((i 0) (acc '()))
          (if (>= i n)
              (reverse acc)
-             (let ((es (expand-heading-occurrences src (vector-ref hs i) today span
+             (let ((es (expand-heading-occurrences src (vector-ref hs i) today span reference-day
                                                    warning-days day-start-hour now-min week-start)))
                (loop (+ i 1) (append (reverse es) acc)))))))
    sources))
@@ -462,6 +468,9 @@ NOW-MIN, and WEEK-START."
                  (needle (string-downcase (car args)))
                  (ok (and (string-contains (string-downcase title) needle) #t)))
             (list pred ok (if ok "title matched" "title did not match") '())))
+         ((text)
+          (let ((ok (entry-text-matches? entry args)))
+            (list pred ok (if ok "entry text matched" "entry text did not match") '())))
          ((property)
           (let* ((val (org-heading-property (org-source-text src) (org-source-outline src) h (car args)))
                  (ok (if (null? (cdr args))
@@ -470,6 +479,14 @@ NOW-MIN, and WEEK-START."
             (list pred ok (string-append (car args) "=" (or val "<none>")) '())))
          (else
           (list pred #f (string-append "unknown predicate: " (symbol->string op)) '())))))))
+
+(define (entry-text-matches? entry words)
+  (let* ((src (org-entry-source entry))
+         (h (org-entry-heading entry))
+         (text (string-downcase (org-slice-bytes (org-source-text src)
+                                               (org-heading-start h)
+                                               (org-heading-section-end (org-source-outline src) h)))))
+    (every (lambda (word) (string-contains text (string-downcase word))) words)))
 
 ;; Fast short-circuiting boolean evaluator (allocates no proof trees).
 (define (eval-pred-fast pred entry today)
@@ -519,6 +536,7 @@ NOW-MIN, and WEEK-START."
           (and (string-contains (string-downcase (org-heading-title (org-source-text src) h))
                                 (string-downcase (car args)))
                #t))
+         ((text) (entry-text-matches? entry args))
          ((property)
           (let ((val (org-heading-property (org-source-text src) (org-source-outline src) h (car args))))
             (if (null? (cdr args)) (and val #t) (and val (string-ci=? val (cadr args))))))
@@ -587,16 +605,17 @@ Each node is (pred matched? detail children)."
 
 ;; ----- View execution & explanation -----
 
-(define (org-run-view spec sources #:today today #:now-minutes [now-min 720]
+(define (org-run-view spec sources #:today today #:reference-day [reference-day today] #:now-minutes [now-min 720]
                       #:workday-minutes [workday-minutes 480]
                       #:warning-days [warning-days 14]
                       #:day-start-hour [day-start-hour 0]
                       #:week-start [week-start 1])
-  "Evaluate `org-view-spec` SPEC over SOURCES for TODAY.
+  "Evaluate `org-view-spec` SPEC over SOURCES starting on TODAY.
+REFERENCE-DAY anchors relative dates and habits, defaulting to TODAY.
 Uses NOW-MIN, WORKDAY-MINUTES, WARNING-DAYS, DAY-START-HOUR, and
 WEEK-START. Returns an `org-view-result` with grouped entries and
 effort/capacity budgets."
-  (let* ((all (org-expand-entries sources #:today today #:span (org-view-spec-span spec)
+  (let* ((all (org-expand-entries sources #:today today #:reference-day reference-day #:span (org-view-spec-span spec)
                                   #:warning-days warning-days
                                   #:day-start-hour day-start-hour
                                   #:now-minutes now-min
@@ -606,7 +625,7 @@ effort/capacity budgets."
          (kept '()))
     ;; Global discard runs BEFORE group routing so HOLD never leaks into Schedule.
     (for-each (lambda (e)
-                (if (and discard-pred (org-query-eval discard-pred e #:today today))
+                (if (and discard-pred (org-query-eval discard-pred e #:today reference-day))
                     (set! discarded (cons e discarded))
                     (set! kept (cons e kept))))
               all)
@@ -620,7 +639,7 @@ effort/capacity budgets."
            (when (and (pair? bs) (not claimed?))
              (let* ((pair (car bs))
                     (gs (car pair)))
-               (if (org-query-eval (org-group-spec-pred gs) e #:today today)
+               (if (org-query-eval (org-group-spec-pred gs) e #:today reference-day)
                    (begin
                      (set-cdr! pair (cons e (cdr pair)))
                      (loop (cdr bs) (not (org-group-spec-multi? gs))))
@@ -664,14 +683,15 @@ effort/capacity budgets."
                        (unknown . ,(cdr ef+u)))))
         (make-org-view-result group-results (reverse discarded) budget)))))
 
-(define (org-explain-heading spec src h #:today today #:now-minutes [now-min 720]
+(define (org-explain-heading spec src h #:today today #:reference-day [reference-day today] #:now-minutes [now-min 720]
                              #:warning-days [warning-days 14]
                              #:day-start-hour [day-start-hour 0]
                              #:week-start [week-start 1])
-  "Explain whether heading H in SRC matches SPEC on TODAY.
+  "Explain whether heading H in SRC matches SPEC starting on TODAY.
+REFERENCE-DAY anchors relative dates and habits, defaulting to TODAY.
 Uses NOW-MIN, WARNING-DAYS, DAY-START-HOUR, and WEEK-START.
 Returns an alist describing occurrences, discard proof, and routing."
-  (let* ((entries (expand-heading-occurrences src h today (org-view-spec-span spec)
+  (let* ((entries (expand-heading-occurrences src h today (org-view-spec-span spec) reference-day
                                               warning-days day-start-hour now-min week-start))
          (discard-pred (org-view-spec-discard spec))
          (g-specs (org-view-spec-groups spec)))
@@ -683,14 +703,14 @@ Returns an alist describing occurrences, discard proof, and routing."
           (occurrences . ()))
         (let ((traces
                (map (lambda (e)
-                      (let ((dproof (and discard-pred (org-query-explain discard-pred e #:today today))))
+                      (let ((dproof (and discard-pred (org-query-explain discard-pred e #:today reference-day))))
                         (if (and dproof (cadr dproof))
                             `((entry . ,e) (outcome . discarded) (discard-proof . ,dproof))
                             (let loop ((gs g-specs) (tried '()))
                               (if (null? gs)
                                   `((entry . ,e) (outcome . unmatched) (tried . ,(reverse tried)))
                                   (let* ((g (car gs))
-                                         (p (org-query-explain (org-group-spec-pred g) e #:today today)))
+                                         (p (org-query-explain (org-group-spec-pred g) e #:today reference-day)))
                                     (if (cadr p)
                                         `((entry . ,e)
                                           (outcome . matched)

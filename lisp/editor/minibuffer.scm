@@ -232,7 +232,8 @@ reading; \\[minibuffer-abort] undoes what it did to the panes, and
 calls ABORT, if given, for what else they did. PATTERN gives the part
 of the input candidates are matched against (the file name after its
 directory). KEYMAP, if given, holds the keys of what is being read
-(a file name's, say): it is looked up before `minibuffer-map`.
+(a file name's, say): it is looked up before `minibuffer-map`. A key
+bound to a candidate accepts it directly, like pressing RET on it.
 SELECT-INPUT, if given, is a procedure (input) saying when the input
 itself is selected first rather than the first candidate, as vertico
 selects an existing directory's name. INPUT-TARGET, if given, is a
@@ -560,7 +561,8 @@ It goes after the part the pattern leaves out."
 Without one, or with the input selected, take the input if a match is
 not required."
   (open-minibuffer s)
-  (let ((c (minibuffer-selected s)) (mb (minibuffer s)))
+  (let ((c (or (sget s 'mb-keyed-choice) (minibuffer-selected s))) (mb (minibuffer s)))
+    (sset! s 'mb-keyed-choice #f)
     (cond (c (accept! s c (completed mb c)))
           ((mb-require-match mb) (message! s "No match"))
           (else (let ((input (minibuffer-input s))) (accept! s (candidate input) input))))))
@@ -851,6 +853,11 @@ Falls back to the input target; closes the minibuffer first."
   (let* ((keys (append (or (sget s 'mb-pending) '()) (list key)))
          (binding (minibuffer-binding (minibuffer-keymaps s) keys)))
     (cond ((keymap? binding) (sset! s 'mb-pending keys))
+          ((candidate? binding)
+           (sset! s 'mb-pending '())
+           ;; Run through the same command/error handling as RET.
+           (sset! s 'mb-keyed-choice binding)
+           (run-command s 'minibuffer-accept 1 #:operation #f))
           ((symbol? binding) (sset! s 'mb-pending '()) (run-command s binding 1 #:operation #f))
           ((and (null? (cdr keys)) (printable-key? key))
            (insert-text! s (string (key-char key)) "new"))

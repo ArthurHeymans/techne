@@ -540,6 +540,10 @@ Sets LIVE? to indicate an unsaved buffer overlay, then rebuilds tables."
               (string-ci-member? "todo" (org-mem-file-filetags (hash-table-ref tbl path))))
             (hash-table-keys tbl))))
 
+(define (org-mem-file-paths idx)
+  "Return paths of all Org files indexed by IDX."
+  (hash-table-keys (org-mem-index-files idx)))
+
 (define (org-mem-file-source idx path)
   "Return a cached `org-source` for PATH from IDX, or #f if not indexed."
   (let ((f (hash-table-ref/default (org-mem-index-files idx) path #f)))

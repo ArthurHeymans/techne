@@ -40,20 +40,21 @@
   ;; Open *Org Agenda* via C-c a
   (press-keys s "C-c a")
   (check "opened *Org Agenda*" "*Org Agenda*" (buffer-name (current-buffer s)))
+
   (let ((ag-text (text s)))
     (check-true "agenda shows Habit: ora group" (and (string-contains ag-text "Habit: ora") #t))
     (check-true "agenda shows Pray habit" (and (string-contains ag-text "Pray") #t))
     (check-true "agenda shows Today: labora group" (and (string-contains ag-text "Today: labora") #t))
     (check-true "agenda shows effort budget" (and (string-contains ag-text "Planned 1:30") #t))
     (check "HOLD task discarded from agenda" #f (string-contains ag-text "Ignored task")))
-  ;; Move caret onto the Pray row and press 'l' to log a habit completion!
+  ;; Move onto Pray and record a habit completion without leaving the agenda.
   (let* ((txt (text s))
          (ci (string-contains txt "Pray"))
          (pray-pos (bytevector-length (string->utf8 (substring txt 0 ci)))))
     (view-set-ranges! (session-view s) (list (list pray-pos pray-pos)) 0)
-    (press-keys s "l")
-    (check "agenda 'l' echo" "Logged habit completion" (echo-line s))
-    (check-true "agenda 'l' appended :LOGBOOK: Habit line to source buffer"
+    (press-keys s "C-c h")
+    (check "habit logging confirmation" "Logged habit completion" (echo-line s))
+    (check-true "C-c h appended a habit line to the source logbook"
                 (and (string-contains (document-string src-doc) "- Habit: 1 [") #t))
     ;; Press '?' to explain why Pray is in the agenda
     (press-keys s "?")
@@ -66,15 +67,16 @@
     (press-keys s "C-c ?")
     (check-true "explain reports HOLD as discarded" (and (string-contains (text s) "discarded") #t)))
   ;; Stale agenda row refusal: insert a heading above in src-doc without refreshing agenda,
-  ;; then pressing 'l' on the stale row must refuse instead of mutating the wrong heading.
+  ;; then pressing C-c h on the stale row must refuse rather than mutating the wrong heading.
   (let ((v-src (make-view src-doc "user")))
     (view-edit-at! v-src (document-revision src-doc) '((0 0 "* Inserted top\n")) "new")
     (let ((after-insert (document-string src-doc)))
       (show-buffer! s (buffer-named "*Org Agenda*"))
+
       (let* ((txt (text s))
              (ci (string-contains txt "Pray"))
              (pray-pos (bytevector-length (string->utf8 (substring txt 0 ci)))))
         (view-set-ranges! (session-view s) (list (list pray-pos pray-pos)) 0)
-        (press-keys s "l")
+        (press-keys s "C-c h")
         (check "stale agenda row refuses edit" "Agenda item is stale; press g to refresh" (echo-line s))
         (check "stale refusal leaves source untouched" after-insert (document-string src-doc)))))))

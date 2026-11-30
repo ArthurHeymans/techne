@@ -8,6 +8,7 @@
 (require "../../../org/edit.scm")
 (require "../../../org/habit.scm")
 (require "../../../org/query.scm")
+(require "../../../org/clock.scm")
 (require "../../../org/mem.scm")
 (require "../../../org/capture.scm")
 (require "../../../org/babel.scm")
@@ -82,6 +83,19 @@ Set to e.g. 4 so late-night completions count toward the evening."
 (define-option org-auto-todo-filetag #t
   "Auto-maintain `todo` in `#+filetags:` on save under `org-directory`."
   #:type 'boolean)
+
+(define-option org-agenda-span 10
+  "Number of days in the dispatcher's default calendar view."
+  #:type 'natural)
+
+(define-option org-agenda-start-offset -3
+  "Days relative to today at which the dispatcher's calendar starts."
+  #:type 'integer)
+
+(define-option org-agenda-custom-commands '()
+  "Extra agenda choices, each (KEY LABEL VIEW). VIEW is an `org-view-spec`
+for a calendar, or an Org query predicate for a list of headings."
+  #:type 'any)
 
 (define-option org-agenda-hide-tags '("todo")
   "Tag names hidden when rendering rows in `*Org Agenda*`."
@@ -1817,18 +1831,14 @@ updates headline statistics cookies."
              (message! s (string-append "Unsupported link: " raw))))))))
 
 (define-command (org-open-meeting-link s n)
-  "Open a Google Meet or Microsoft Teams link in the current Org entry."
+  "Open a meeting link in the current Org entry. With a prefix, choose the link."
   (if (not (eq? (buffer-mode (session-buffer s)) 'org-mode))
       (message! s "Not in an Org buffer")
       (let* ((pair (org-doc-outline (doc s)))
              (text (car pair))
-             (ol (cdr pair))
-             (h (org-heading-at ol (point s)))
-             (slice (if h (org-slice-bytes text (org-heading-start h) (org-heading-subtree-end h)) text))
-             (links (org-meeting-links-in slice)))
-        (if (null? links)
-            (message! s "No Google Meet or Microsoft Teams link found here")
-            (open-external-url! s (car links))))))
+             (h (org-heading-at (cdr pair) (point s)))
+             (slice (if h (org-slice-bytes text (org-heading-start h) (org-heading-subtree-end h)) text)))
+        (org-join-meeting! s (org-meeting-links-in slice) (sget s 'current-prefix)))))
 
 ;; ----- Habit logging & interactive Agenda lens -----
 
@@ -1911,7 +1921,7 @@ updates headline statistics cookies."
       (set-org-mem-index-roots! %org-mem roots))
     (org-mem-sync! %org-mem #:live-buffers (live-org-buffer-entries))))
 
-(define (agenda-collect-sources)
+(define (agenda-collect-sources #:index [idx (org-mem-current-index)])
   ;; Collect open org-mode buffers plus dynamic #+filetags: todo files from org-mem,
   ;; default agenda files under org-directory, and explicit org-agenda-files.
   ;; Each item is (source buffer snapshot-revision-or-#f).
@@ -1920,12 +1930,12 @@ updates headline statistics cookies."
          (from-buffers
           (map (lambda (b)
                  (let* ((d (buffer-document b))
-                        (p (or (document-path d) (buffer-name b)))
+                        (p (or (document-path d)
+                                (string-append (buffer-name b) " #" (number->string (document-id d)))))
                         (pair (org-doc-outline d)))
                    (when (document-path d) (hash-table-set! seen-paths (absolute-path (document-path d)) #t))
                    (list (make-org-source p (car pair) (cdr pair)) b (document-revision d))))
                open-org))
-         (idx (org-mem-current-index))
          (org-dir (org-resolved-directory))
          (todo-files (org-mem-todo-files idx))
          (def-files (map (lambda (f)
@@ -2016,7 +2026,7 @@ updates headline statistics cookies."
          (lbl (string-append " " (number->string prog) "/" (number->string targ) " " bar glyph)))
     (list (list lbl (habit-bar-face hev)))))
 
-(define (format-agenda-entry-row group-name entry meta-map)
+(define (format-agenda-entry-row key group-name entry meta-map marked?)
   (let* ((src (org-entry-source entry))
          (h (org-entry-heading entry))
          (ol (org-source-outline src))
@@ -2037,7 +2047,7 @@ updates headline statistics cookies."
          (meta (hash-table-ref/default meta-map src '(#f #f)))
          (buf (car meta))
          (snap-rev (cadr meta))
-         (cat-str (string-append "  " (trunc-pad-col (org-entry-category entry) 16) "  "))
+         (cat-str (string-append (trunc-pad-col (org-entry-category entry) 16) "  "))
          (cat-face (if past? 'org.agenda.cat.past 'org.agenda.cat))
          (time-str (cond
                      (hev (make-string 13 #\space))
@@ -2066,27 +2076,16 @@ updates headline statistics cookies."
                                tags)))
             (else '())))
          (runs
-          (if (string=? group-name "Schedule")
-              ;; Time-grid schedule rows: Category | Time | Title | Tags
-              (append
-               (list (list cat-str 'org.agenda.cat)
-                     (list (string-append time-str "  ") 'org.timestamp.active)
-                     (list title-disp 'default))
-               right-runs)
-              ;; Aligned task & habit rows: Category | Time/Sched | Effort | TODO | #P | Title | Right bar/tags
-              (append
-               (list (list cat-str cat-face)
-                     (list (string-append time-str " ") time-face)
-                     (list (string-append eff-str " ") 'org.agenda.effort))
-               kw-runs
-               prio-runs
-               (list (list title-disp title-face))
-               right-runs))))
-    (row #:key (string-append group-name "|" (org-entry-key entry))
+          (append (if marked? (list '("* " match)) (list "  "))
+                  (list (list cat-str cat-face)
+                        (list (string-append time-str " ") time-face)
+                        (list (string-append eff-str " ") 'org.agenda.effort))
+                  kw-runs prio-runs (list (list title-disp title-face)) right-runs)))
+    (row #:key (string-append key "|" (org-entry-key entry))
          #:target (target 'org-entry (list entry buf snap-rev))
          runs)))
 
-(define (build-time-grid-rows group-name entries meta-map is-today? now-min)
+(define (build-time-grid-rows group-name entries is-today? now-min item-row)
   ;; Interleave 08:00..20:00 time-grid rows and a `now` line with timed schedule events.
   (let* ((ev-times (map (lambda (e) (or (org-entry-time e) -1)) entries))
          (grid-hours (filter (lambda (m) (not (member m ev-times))) '(480 600 720 840 960 1080 1200)))
@@ -2104,7 +2103,7 @@ updates headline statistics cookies."
                  (kind (cadr item))
                  (e (caddr item)))
              (case kind
-               ((event) (format-agenda-entry-row group-name e meta-map))
+               ((event) (item-row e))
                ((now)
                 (row #:key (string-append group-name "|grid:now")
                      (list (list (string-append (make-string 20 #\space)
@@ -2117,11 +2116,61 @@ updates headline statistics cookies."
                                  'org.agenda.grid)))))))
          merged)))
 
-(define (build-agenda-rows view-spec src+meta day now-min workday day-start-hour actual-today)
+(define (agenda-mark-key e)
+  (let* ((src (org-entry-source e)) (h (org-entry-heading e)))
+    (list (org-source-path src) (org-heading-index h) (org-heading-title (org-source-text src) h))))
+
+(define (agenda-entry-visible? st e)
+  (every (lambda (spec) ((caddr spec) e)) (hash-table-ref/default st 'filters '())))
+
+(define (agenda-item-row st key name entry meta-map)
+  (format-agenda-entry-row key name entry meta-map
+    (assoc (agenda-mark-key entry) (hash-table-ref/default st 'marks '()))))
+
+(define (agenda-group-rows st group entries meta-map prefix today? multi? now-min)
+  (let* ((name (org-group-result-name group))
+         (key (string-append prefix "|" name))
+         (grid? (eq? (org-group-result-render group) 'time-grid))
+         (es (filter (lambda (e) (agenda-entry-visible? st e)) entries))
+         (item-row (lambda (e) (agenda-item-row st key name e meta-map))))
+    (if (and (null? es) (not (and grid? today? (null? (hash-table-ref/default st 'filters '())))))
+        '()
+        (let* ((effort (apply + (map (lambda (e) (or (org-entry-effort e) 0)) es)))
+               (unknown (length (filter (lambda (e) (not (org-entry-effort e))) es)))
+               (hdr (string-append "  " name
+                                   (if (> effort 0) (string-append "  [" (org-format-duration effort) "]") "")
+                                   (if (and (> effort 0) (> unknown 0)) (string-append " (+" (number->string unknown) "?)") ""))))
+          (append (list (row #:key (string-append "rule:" key)
+                             '(("  ────────────────────────────────────────────────────────────────────────────────────────" org.agenda.rule)))
+                        (row #:key (string-append "group:" key) (list (list hdr 'org.agenda.group))))
+                  (if (and grid? (or today? (not multi?)))
+                      (build-time-grid-rows key es today? now-min item-row)
+                      (map item-row es))
+                  (list (row #:key (string-append "sep:" key) "")))))))
+
+(define (agenda-section-rows st groups meta-map day actual-today now-min multi?)
+  (let ((prefix (if multi? (date->string day) "")))
+    (append-map
+     (lambda (group)
+       (let* ((entries (org-group-result-entries group))
+              (es (if multi? (filter (lambda (e) (= day (org-entry-day e))) entries) entries)))
+         (agenda-group-rows st group es meta-map prefix (= day actual-today) multi? now-min)))
+     groups)))
+
+(define (agenda-filter-header st)
+  (let ((filters (hash-table-ref/default st 'filters '())))
+    (if (null? filters) '()
+        (list (row #:key "header:filters"
+                   (list (list (string-append "  Filters: " (string-join (map cadr filters) " · ")) 'org.agenda.cat)))))))
+
+(define (agenda-reference-day spec start today)
+  (if (<= start today (+ start (- (org-view-spec-span spec) 1))) today start))
+
+(define (build-agenda-rows st view-spec src+meta day now-min workday day-start-hour actual-today)
   (let* ((meta-map (make-hash-table))
          (sources (map (lambda (m) (hash-table-set! meta-map (car m) (cdr m)) (car m)) src+meta))
-         (res (org-run-view view-spec sources
-                            #:today day #:now-minutes now-min
+         (res (org-run-view view-spec sources #:today day #:now-minutes now-min
+                            #:reference-day (agenda-reference-day view-spec day actual-today)
                             #:workday-minutes workday #:day-start-hour day-start-hour))
          (budget (org-view-result-budget res))
          (booked (cdr (assq 'booked budget)))
@@ -2130,86 +2179,72 @@ updates headline statistics cookies."
          (unk (cdr (assq 'unknown budget)))
          (over? (> planned free))
          (span (org-view-spec-span view-spec))
-         (is-today? (= day actual-today))
-         (budget-text
-          (string-append "  Booked " (org-format-duration booked)
-                         " · Free " (org-format-duration free)
-                         " · Planned " (org-format-duration planned)
-                         (if (> unk 0) (string-append " (+" (number->string unk) " unestimated)") "")
-                         (if over? (string-append " · OVER by " (org-format-duration (- planned free))) "")))
-         (day-str (if (> span 1)
-                      (string-append (date->string day) " .. " (date->string (+ day (- span 1)))
-                                     " (" (number->string span) " days)")
-                      (string-append (weekday-name day) " " (date->string day))))
-         (rows (list (row #:key "pad:top" "")
-                     (row #:key "header:day" (list (list (string-append "  " (org-view-spec-name view-spec) " — " day-str) 'org.agenda.header)))
-                     (row #:key "header:budget" (list (list budget-text (if over? 'org.agenda.budget.over 'org.agenda.budget))))
-                     (row #:key "sep:top" ""))))
-    (for-each
-     (lambda (g)
-       (let ((es (org-group-result-entries g))
-             (g-name (org-group-result-name g))
-             (render (org-group-result-render g)))
-         (when (or (pair? es) (and (eq? render 'time-grid) is-today?))
-           (let* ((ef (org-group-result-effort g))
-                  (u (org-group-result-unknown-effort g))
-                  (g-hdr (string-append "  " g-name
-                                        (if (> ef 0) (string-append "  [" (org-format-duration ef) "]") "")
-                                        (if (and (> ef 0) (> u 0)) (string-append " (+" (number->string u) "?)") "")))
-                  (item-rows (if (eq? render 'time-grid)
-                                 (build-time-grid-rows g-name es meta-map is-today? now-min)
-                                 (map (lambda (e) (format-agenda-entry-row g-name e meta-map)) es))))
-             (set! rows (append rows
-                                (list (row #:key (string-append "rule:" g-name)
-                                           (list (list "  ────────────────────────────────────────────────────────────────────────────────────────" 'org.agenda.rule)))
-                                      (row #:key (string-append "group:" g-name)
-                                           (list (list g-hdr 'org.agenda.group))))
-                                item-rows
-                                (list (row #:key (string-append "sep:" g-name) ""))))))))
-     (org-view-result-groups res))
-    (values rows res)))
+         (multi? (> span 1))
+         (day-key (string-append "date:" (date->string day)))
+         (day-label (lambda (d) (string-append (weekday-name d) " " (date->string d))))
+         (label (if multi? (string-append (date->string day) " .. " (date->string (+ day (- span 1)))
+                                          " (" (number->string span) " days)")
+                    (day-label day)))
+         (budget-text (string-append "  Booked " (org-format-duration booked)
+                                     " · Free " (org-format-duration free)
+                                     " · Planned " (org-format-duration planned)
+                                     (if (> unk 0) (string-append " (+" (number->string unk) " unestimated)") "")
+                                     (if over? (string-append " · OVER by " (org-format-duration (- planned free))) "")))
+         (groups (org-view-result-groups res)))
+    (values
+     (append (list (row #:key "pad:top" "")
+                   (row #:key (if multi? "header:day" day-key)
+                        (list (list (string-append "  " (org-view-spec-name view-spec) " — " label) 'org.agenda.header))))
+             (if multi? '()
+                 (list (row #:key "header:budget"
+                            (list (list budget-text (if over? 'org.agenda.budget.over 'org.agenda.budget))))))
+             (agenda-filter-header st)
+             (list (row #:key "sep:top" ""))
+             (if multi?
+                 (append-map (lambda (d)
+                               (cons (row #:key (string-append "date:" (date->string d))
+                                          (list (list (string-append "  " (day-label d) (if (= d actual-today) " · Today" ""))
+                                                      'org.agenda.header)))
+                                     (agenda-section-rows st groups meta-map d actual-today now-min #t)))
+                             (map (lambda (offset) (+ day offset)) (iota span)))
+                 (agenda-section-rows st groups meta-map day actual-today now-min #f))
+             (agenda-extra-rows st src+meta day span))
+     res)))
 
-(define (build-search-rows pred raw src+meta)
+(define (build-search-rows st pred raw src+meta)
   (let* ((meta-map (make-hash-table))
          (sources (map (lambda (m) (hash-table-set! meta-map (car m) (cdr m)) (car m)) src+meta))
-         (hits (org-search-headings pred sources #:include-done #t))
+         (hits (filter (lambda (e) (agenda-entry-visible? st e)) (org-search-headings pred sources)))
          (rows (append
                 (list (row #:key "pad:s" "")
                       (row #:key "header:s"
                            (list (list (string-append "  Org Search: " raw " (" (number->string (length hits)) " headings)")
-                                       'org.agenda.header)))
-                      (row #:key "sep:s" ""))
+                                       'org.agenda.header))))
+                (agenda-filter-header st)
+                (list (row #:key "sep:s" ""))
                 (if (null? hits)
-                    (list (row #:key "empty:s" (list (list "  (no matching headings)" 'org.keyword))))
-                    (map (lambda (e) (format-agenda-entry-row "Search" e meta-map)) hits)))))
+                    (list (row #:key "empty:s" '(("  (no matching headings)" org.keyword))))
+                    (map (lambda (e) (agenda-item-row st "Search" "Search" e meta-map)) hits)))))
     (values rows hits)))
 
 (define (agenda-refresh-buffer! b #:today [today #f] #:now-minutes [now-min #f])
   (let* ((st (buffer-state b))
-         (search-pred (hash-table-ref/default st 'search-pred #f))
+         (spec (hash-table-ref/default st 'view-spec #f))
          (now-pair (local-now))
          (actual-today (car now-pair))
          (day (or today (hash-table-ref/default st 'today #f) actual-today))
          (nmin (or now-min (hash-table-ref/default st 'now-min #f) (cdr now-pair)))
-         (src+bufs (agenda-collect-sources)))
-    (if search-pred
-        (let ((raw (hash-table-ref/default st 'search-raw "")))
-          (let-values (((rows hits) (build-search-rows search-pred raw src+bufs)))
-            (let ((table (present! (buffer-document b) rows)))
-              (hash-table-set! st 'table table)
-              (hash-table-set! st 'last-day day)
-              (hash-table-set! st 'last-now-min nmin)
-              hits)))
-        (let* ((view-spec (hash-table-ref st 'view-spec))
-               (workday (option b 'org-workday-minutes))
-               (dsh (option b 'org-day-start-hour)))
-          (let-values (((rows res) (build-agenda-rows view-spec src+bufs day nmin workday dsh actual-today)))
-            (let ((table (present! (buffer-document b) rows)))
-              (hash-table-set! st 'table table)
-              (hash-table-set! st 'result res)
-              (hash-table-set! st 'last-day day)
-              (hash-table-set! st 'last-now-min nmin)
-              res))))))
+         (src+meta (agenda-collect-sources)))
+    (let-values (((rows result)
+                  (if spec
+                      (build-agenda-rows st spec src+meta day nmin
+                                         (option b 'org-workday-minutes) (option b 'org-day-start-hour) actual-today)
+                      (build-search-rows st (hash-table-ref st 'search-pred) (hash-table-ref st 'search-raw) src+meta))))
+      (hash-table-set! st 'table (present! (buffer-document b) rows))
+      (hash-table-set! st 'result result)
+      (hash-table-set! st 'last-day day)
+      (hash-table-set! st 'last-now-min nmin)
+      result)))
 
 (define (agenda-entry-at s)
   (let* ((b (current-buffer s))
@@ -2240,70 +2275,55 @@ updates headline statistics cookies."
                 (if found #f (loop (+ i 1) cand))
                 (loop (+ i 1) found)))))))
 
-(define (resolve-heading-in-outline entry text ol same-snapshot?)
-  ;; Resolve ENTRY's heading in OL safely:
-  ;; 1) When snapshot is unchanged, exact index is guaranteed (even if IDs are duplicated).
-  ;; 2) Otherwise require :ID: to be UNIQUE in BOTH the original snapshot and the live outline.
-  ;; 3) Otherwise return #f so callers refuse stale/ambiguous edits.
-  (let* ((h (org-entry-heading entry))
-         (src (org-entry-source entry))
-         (hs (org-outline-headings ol))
-         (n (vector-length hs)))
+(define (resolve-heading-in-outline src h text ol same-snapshot?)
+  ;; Exact index in the same snapshot; otherwise require the same unique
+  ;; :ID: in the old and live outlines. Never guess which entry to edit.
+  (let ((hs (org-outline-headings ol)))
     (if same-snapshot?
         (let ((idx (org-heading-index h)))
-          (and (< idx n) (vector-ref hs idx)))
+          (and (< idx (vector-length hs)) (vector-ref hs idx)))
         (let* ((src-txt (org-source-text src))
                (src-ol (org-source-outline src))
                (eid (org-heading-property src-txt src-ol h "ID")))
-          (and eid (string? eid) (> (string-length eid) 0)
+          (and eid (> (string-length eid) 0)
                (find-unique-heading-by-id src-txt src-ol eid)
                (find-unique-heading-by-id text ol eid))))))
 
 (define (resolve-agenda-target entry-info)
-  ;; Returns (values doc opened-now? text ol heading-or-#f).
+  ;; Returns (values doc opened-now? text outline heading-or-#f).
   (let* ((entry (car entry-info))
          (orig-buf (cadr entry-info))
          (snap-rev (caddr entry-info))
          (src (org-entry-source entry))
-         (live-buf (or orig-buf (find-open-buffer-by-path (org-source-path src)))))
-    (if live-buf
-        (let* ((d (buffer-document live-buf))
-               (pair (org-doc-outline d))
-               (same? (if orig-buf
-                          (equal? snap-rev (document-revision d))
-                          (string=? (car pair) (org-source-text src))))
-               (h2 (resolve-heading-in-outline entry (car pair) (cdr pair) same?)))
-          (values d #f (car pair) (cdr pair) h2))
-        (let* ((d (file-document (absolute-path (org-source-path src))))
-               (pair (org-doc-outline d))
-               (same? (string=? (car pair) (org-source-text src)))
-               (h2 (resolve-heading-in-outline entry (car pair) (cdr pair) same?)))
-          (values d #t (car pair) (cdr pair) h2)))))
+         (live-buf (or orig-buf (find-open-buffer-by-path (org-source-path src))))
+         (d (if live-buf (buffer-document live-buf) (file-document (absolute-path (org-source-path src)))))
+         (pair (org-doc-outline d))
+         (same? (if orig-buf (equal? snap-rev (document-revision d))
+                    (equal? (car pair) (org-source-text src))))
+         (h (resolve-heading-in-outline src (org-entry-heading entry) (car pair) (cdr pair) same?)))
+    (values d (not live-buf) (car pair) (cdr pair) h)))
+
+(define (apply-agenda-source-edits! d v rev opened-now? edits)
+  (when (pair? edits)
+    (check-editable! v)
+    (view-edit-at! v rev (sort edits (lambda (a b) (< (car a) (car b)))) "new")
+    (when opened-now?
+      (when (and (option #f 'org-auto-todo-filetag)
+                 (document-path d)
+                 (path-in-dir? (document-path d) (org-resolved-directory)))
+        (let* ((pair (org-doc-outline d))
+               (ft-edits (org-edit-update-todo-filetag (car pair) (cdr pair))))
+          (when (pair? ft-edits) (view-edit-at! v (document-revision d) ft-edits "extend"))))
+      ;; Checked save refuses disk changes rather than clobbering them.
+      (save-document! d))))
 
 (define (mutate-entry-source! s entry-info make-edits)
-  ;; Safely mutate ENTRY-INFO's source heading; returns #t on success, #f if stale or refused.
-  (let-values (((d opened-now? text ol h2) (resolve-agenda-target entry-info)))
-    (if (not h2)
-        (begin
-          (message! s "Agenda item is stale; press g to refresh")
-          #f)
-        (let* ((v (make-view d "user"))
-               (base-rev (document-revision d))
-               (edits (make-edits text ol h2)))
-          (when (pair? edits)
-            (check-editable! v)
-            (view-edit-at! v base-rev edits "new")
-            (when opened-now?
-              ;; Keep #+filetags: todo synced on detached agenda saves too.
-              (when (and (option #f 'org-auto-todo-filetag)
-                         (document-path d)
-                         (path-in-dir? (document-path d) (org-resolved-directory)))
-                (let* ((p2 (org-doc-outline d))
-                       (ft-edits (org-edit-update-todo-filetag (car p2) (cdr p2))))
-                  (when (pair? ft-edits)
-                    (view-edit-at! v (document-revision d) ft-edits "new"))))
-              ;; Checked save refuses external (e.g. Syncthing) disk changes instead of clobbering.
-              (save-document! d)))
+  ;; Resolve against the snapshot, refusing to edit ambiguous/stale headings.
+  (let-values (((d opened-now? text ol h) (resolve-agenda-target entry-info)))
+    (if (not h)
+        (begin (message! s "Agenda item is stale; press g to refresh") #f)
+        (let ((rev (document-revision d)))
+          (apply-agenda-source-edits! d (make-view d "user") rev opened-now? (make-edits text ol h))
           #t))))
 
 (define (format-proof-lines proof indent)
@@ -2373,18 +2393,127 @@ updates headline statistics cookies."
     (agenda-refresh-buffer! b)
     (message! s "Agenda refreshed")))
 
+(define (agenda-edit! s b ep make-edits)
+  (and (mutate-entry-source! s ep make-edits)
+       (begin (agenda-refresh-buffer! b) #t)))
+
+;; Choices can be taken by their Org key or by completing the description.
+(define (org-read-choice s prompt choices accept)
+  (let ((map* (make-keymap)))
+    (completing-read
+     s prompt
+     (map (lambda (choice)
+            (let* ((key (car choice))
+                   (c (candidate (cadr choice) #:suffix key #:target (target 'org-choice (caddr choice)))))
+              (when key (define-key! map* key c))
+              c))
+          choices)
+     #:keymap map*
+     #:accept (lambda (s c) (accept s (target-value (candidate-target c)))))))
+
+(define (agenda-source-location ep)
+  (let-values (((d _opened _text _ol h) (resolve-agenda-target ep)))
+    (and h (cons d (org-heading-start h)))))
+
+(define (agenda-visit! s ep other? focus? page)
+  (let ((loc (and ep (agenda-source-location ep))))
+    (cond ((not ep) (message! s "No agenda item on this line"))
+          ((not loc) (message! s "Agenda item is stale; press r to refresh"))
+          (else
+           (let* ((d (car loc)) (pos (cdr loc))
+                  (v (if other?
+                         (begin
+                           (display-buffer! s d)
+                           (find (lambda (v) (document=? (view-document v) d)) (session-panes s)))
+                         (show-document! s d))))
+             (if (and page (equal? loc (sget s 'org-agenda-preview)))
+                 (request-view! s (list 'page page 2) #:view v)
+                 (begin
+                   (view-set-ranges! v (list (list pos pos)) 0)
+                   (request-view! s '(recenter middle) #:view v)))
+             (sset! s 'org-agenda-preview (and page loc))
+             (when (and other? focus?)
+               (sset! s 'focus (list-index (lambda (p) (view=? p v)) (session-panes s)))))))))
+
+(define-command (org-agenda-switch-to s n)
+  "Switch to the source heading of the agenda row at point."
+  (agenda-visit! s (agenda-entry-at s) #f #t #f))
+
 (define-command (org-agenda-goto s n)
-  "Jump to the source Org heading of the agenda row at point."
-  (let ((ep (agenda-entry-at s)))
-    (if (not ep)
-        (message! s "No agenda item on this line")
-        (let-values (((d _opened text ol h2) (resolve-agenda-target ep)))
-          (let* ((entry (car ep))
-                 (pos (if h2 (org-heading-start h2) (org-heading-start (org-entry-heading entry)))))
-            (show-document! s d)
-            (move! s (lambda (_) (min pos (document-length (doc s)))))
-            (unless h2
-              (message! s "Heading moved since agenda refresh; jumped to last offset")))))))
+  "Visit the agenda row's source heading in another pane."
+  (agenda-visit! s (agenda-entry-at s) #t #t #f))
+
+(define-command (org-agenda-show-and-scroll-up s n)
+  "Show the source in another pane without leaving the agenda; repeat to scroll down."
+  (agenda-visit! s (agenda-entry-at s) #t #f 1.0))
+
+(define-command (org-agenda-show-and-scroll-down s n)
+  "Show the source in another pane without leaving the agenda; repeat to scroll up."
+  (agenda-visit! s (agenda-entry-at s) #t #f -1.0))
+
+(define (agenda-spans b)
+  (let ((p (buffer-document b)))
+    (presentation-rows-between p 0 (document-length p))))
+
+(define (agenda-row-info b key)
+  (let* ((table (hash-table-ref/default (buffer-state b) 'table #f))
+         (r (and table (hash-table-ref/default table key #f)))
+         (t (and r (row-target r))))
+    (and t (eq? (target-kind t) 'org-entry) (target-value t))))
+
+(define (agenda-move! s direction n date?)
+  (let* ((b (current-buffer s))
+         (here (point s))
+         (current (presentation-key-at (buffer-document b) here))
+         (spans (agenda-spans b))
+         (ordered (if (> direction 0) spans (reverse spans)))
+         (matches (filter (lambda (span)
+                            (let ((key (car span)))
+                              (and (if (> direction 0) (> (cadr span) here) (< (cadr span) here))
+                                   (not (equal? key current))
+                                   (if date? (string-prefix? "date:" key) (agenda-row-info b key)))))
+                          ordered)))
+    (if (null? matches)
+        (message! s (if date? "No further agenda date" "No further agenda item"))
+        (move! s (lambda (_) (cadr (list-ref matches (min (- (length matches) 1) (- (max 1 n) 1)))))))))
+
+(define-command (org-agenda-next-item s n)
+  "Move to the next agenda item, skipping headers and grid lines."
+  (agenda-move! s 1 n #f))
+
+(define-command (org-agenda-previous-item s n)
+  "Move to the previous agenda item, skipping headers and grid lines."
+  (agenda-move! s -1 n #f))
+
+(define-command (org-agenda-next-date-line s n)
+  "Move to the next date heading in the calendar."
+  (agenda-move! s 1 n #t))
+
+(define-command (org-agenda-previous-date-line s n)
+  "Move to the previous date heading in the calendar."
+  (agenda-move! s -1 n #t))
+
+(define-command (org-agenda-refresh-all s n)
+  "Refresh all live Org agenda and search buffers."
+  (for-each (lambda (b)
+              (when (eq? (buffer-mode b) 'org-agenda-mode) (agenda-refresh-buffer! b)))
+            (buffer-list))
+  (message! s "Org agendas refreshed"))
+
+(define-command (org-save-all-agenda-buffers s n)
+  "Save all modified, file-backed Org buffers and refresh agendas."
+  (let* ((docs (filter-map (lambda (b)
+                            (let ((d (buffer-document b)))
+                              (and (eq? (buffer-mode b) 'org-mode) (document-path d) (document-dirty? d) d)))
+                          (buffer-list))))
+    (let loop ((pending docs))
+      (if (null? pending)
+          (begin
+            ;; Org's before-save hook can insert or remove the todo filetag.
+            (unless (null? docs) (org-agenda-refresh-all s 1))
+            (message! s (string-append "Saved " (number->string (length docs)) " Org buffer(s)")))
+          (save-document-in-session! s (car pending) 'org-save-all-agenda-buffers
+            #:after (lambda () (loop (cdr pending))))))))
 
 (define-command (org-agenda-log-habit s n)
   "Log one habit completion for the agenda row at point and refresh."
@@ -2392,239 +2521,386 @@ updates headline statistics cookies."
         (b (current-buffer s)))
     (cond
       ((not ep) (message! s "No agenda item on this line"))
-      ((not (org-entry-habit (car ep)))
+      ((not (agenda-habit-spec (car ep)))
        (message! s "Not a habit; use t to cycle TODO state"))
       (else
        (when (mutate-entry-source! s ep (lambda (txt ol h) (org-edit-log-habit txt ol h #:now (local-now))))
          (agenda-refresh-buffer! b)
          (message! s "Logged habit completion"))))))
 
+(define (agenda-calendar-state s)
+  (let ((st (buffer-state (current-buffer s))))
+    (if (hash-table-ref/default st 'view-spec #f)
+        st
+        (begin (message! s "This is a heading list, not an agenda calendar") #f))))
+
+(define (agenda-span-spec name span)
+  (let ((base (org-default-day-view)))
+    (if (= span 1) base
+        (make-org-view-spec name
+          (append (org-view-spec-groups base)
+                  (list (make-org-group-spec "Upcoming scheduled"
+                          '(or (scheduled future) (and (reason inline-ts) (not (scheduled today)))))
+                        (make-org-group-spec "Upcoming deadlines" '(deadline future))
+                        (make-org-group-spec "Earlier in span" '(reason scheduled deadline inline-ts))))
+          #:discard (org-view-spec-discard base) #:span span))))
+
+(define (agenda-show-date! s b day)
+  (let* ((key (string-append "date:" (date->string day)))
+         (span (presentation-row-span (buffer-document b) key)))
+    (when span (move! s (lambda (_) (car span))))))
+
+(define (agenda-display-start! s st day)
+  (let ((b (current-buffer s)))
+    (hash-table-set! st 'today day)
+    (agenda-refresh-buffer! b)
+    (agenda-show-date! s b day)))
+
+(define (agenda-span-bounds day kind)
+  (let* ((civil (civil-from-days day))
+         (y (car civil)) (m (cadr civil)))
+    (case kind
+      ((month)
+       (let ((lo (days-from-civil y m 1))) (list "Month" lo (- (add-months lo 1) lo))))
+      ((year)
+       (let ((lo (days-from-civil y 1 1))) (list "Year" lo (- (days-from-civil (+ y 1) 1 1) lo))))
+      ((week) (list "Week" day 7))
+      ((fortnight) (list "Fortnight" day 14))
+      (else (list "Day" day 1)))))
+
+(define (agenda-set-span! s st day kind)
+  (let* ((bounds (agenda-span-bounds day kind)) (start (cadr bounds)) (span (caddr bounds)))
+    (hash-table-set! st 'span-kind kind)
+    (hash-table-set! st 'view-spec (agenda-span-spec (car bounds) span))
+    (agenda-display-start! s st start)
+    (agenda-show-date! s (current-buffer s) day)))
+
+(define (agenda-step! s amount)
+  (let ((st (agenda-calendar-state s)))
+    (when st
+      (let* ((day (hash-table-ref st 'last-day))
+             (kind (hash-table-ref/default st 'span-kind #f))
+             (span (org-view-spec-span (hash-table-ref st 'view-spec))))
+        (case kind
+          ((month year) (agenda-set-span! s st (add-months day (* amount (if (eq? kind 'year) 12 1))) kind))
+          (else (agenda-display-start! s st (+ day (* amount span)))))))))
+
 (define-command (org-agenda-later s n)
-  "Move `*Org Agenda*` forward by one view span (day or week)."
-  (let* ((b (current-buffer s))
-         (st (buffer-state b))
-         (vs (hash-table-ref st 'view-spec))
-         (cur (hash-table-ref/default st 'last-day (car (local-now))))
-         (next (+ cur (* (max 1 n) (org-view-spec-span vs)))))
-    (hash-table-set! st 'today next)
-    (agenda-refresh-buffer! b #:today next)
-    (message! s (string-append "Agenda: " (date->string next)))))
+  "Move the calendar forward by one view span."
+  (agenda-step! s n))
 
 (define-command (org-agenda-earlier s n)
-  "Move `*Org Agenda*` backward by one view span (day or week)."
+  "Move the calendar backward by one view span."
+  (agenda-step! s (- n)))
+
+(define (agenda-focus-date! s st day)
   (let* ((b (current-buffer s))
-         (st (buffer-state b))
-         (vs (hash-table-ref st 'view-spec))
-         (cur (hash-table-ref/default st 'last-day (car (local-now))))
-         (prev (- cur (* (max 1 n) (org-view-spec-span vs)))))
-    (hash-table-set! st 'today prev)
-    (agenda-refresh-buffer! b #:today prev)
-    (message! s (string-append "Agenda: " (date->string prev)))))
+         (start (hash-table-ref st 'last-day))
+         (span (org-view-spec-span (hash-table-ref st 'view-spec)))
+         (kind (hash-table-ref/default st 'span-kind #f)))
+    (cond ((<= start day (+ start (- span 1))) (agenda-show-date! s b day))
+          ((memq kind '(month year)) (agenda-set-span! s st day kind))
+          (else (agenda-display-start! s st day)))))
 
 (define-command (org-agenda-goto-today s n)
-  "Reset `*Org Agenda*` to today."
-  (let* ((b (current-buffer s))
-         (st (buffer-state b))
-         (now-day (car (local-now))))
-    (hash-table-set! st 'today now-day)
-    (agenda-refresh-buffer! b #:today now-day)
-    (message! s "Agenda: today")))
+  "Go to today's date in the calendar."
+  (let ((st (agenda-calendar-state s)))
+    (when st (agenda-focus-date! s st (car (local-now))))))
+
+(define-command (org-agenda-goto-date s n)
+  "Prompt for a date and go to it in the calendar."
+  (let ((st (agenda-calendar-state s)) (b (current-buffer s)))
+    (when st
+      (completing-read s "Go to date (YYYY-MM-DD, tomorrow, +1w): " '()
+        #:history 'org-agenda-date #:require-match #f
+        #:accept (lambda (s c)
+                   (when (eq? b (current-buffer s))
+                     (let ((ts (org-parse-relative-date (cand->string c))))
+                       (if ts (agenda-focus-date! s st (org-timestamp-day ts))
+                           (message! s "Invalid date")))))))))
+
+(define (agenda-selected-day s st)
+  (let* ((ep (agenda-entry-at s))
+         (key (presentation-key-at (doc s) (point s))))
+    (or (and ep (org-entry-day (car ep)))
+        (and key (string-prefix? "date:" key) (parse-iso-date (substring key 5)))
+        (hash-table-ref st 'last-day))))
+
+(define (agenda-select-span! s kind)
+  (let ((st (agenda-calendar-state s)))
+    (when st (agenda-set-span! s st (agenda-selected-day s st) kind))))
 
 (define-command (org-agenda-day-view s n)
-  "Switch `*Org Agenda*` to a 1-day span."
-  (let* ((b (current-buffer s))
-         (st (buffer-state b)))
-    (hash-table-set! st 'view-spec (org-default-day-view))
-    (agenda-refresh-buffer! b)
-    (message! s "Agenda: day view")))
+  "Switch to a one-day calendar."
+  (agenda-select-span! s 'day))
 
 (define-command (org-agenda-week-view s n)
-  "Switch `*Org Agenda*` to a 7-day week span."
-  (let* ((b (current-buffer s))
-         (st (buffer-state b))
-         (base (org-default-day-view))
-         (week-groups
-          (append (org-view-spec-groups base)
-                  (list (make-org-group-spec "Upcoming scheduled" '(scheduled future))
-                        (make-org-group-spec "Upcoming deadlines" '(deadline future)))))
-         (week-spec (make-org-view-spec "Week"
-                                        week-groups
-                                        #:discard (org-view-spec-discard base)
-                                        #:span 7)))
-    (hash-table-set! st 'view-spec week-spec)
-    (agenda-refresh-buffer! b)
-    (message! s "Agenda: week view")))
+  "Switch to a seven-day calendar."
+  (agenda-select-span! s 'week))
+
+(define-command (org-agenda-year-view s n)
+  "Switch to a calendar year."
+  (agenda-select-span! s 'year))
+
+(define-command (org-agenda-view-dispatch s n)
+  "Choose a day, week, fortnight, month or year calendar span."
+  (when (agenda-calendar-state s)
+    (org-read-choice s "Calendar span: "
+      '(("d" "Day" day) ("w" "Week" week) ("t" "Fortnight" fortnight)
+        ("m" "Month" month) ("y" "Year" year))
+      agenda-select-span!)))
+
+(define (agenda-edit-at! s edit)
+  (let ((ep (agenda-entry-at s)))
+    (if ep (agenda-edit! s (current-buffer s) ep edit)
+        (message! s "No agenda item on this line"))))
+
+(define (agenda-prompt-edit! s setup)
+  (let ((b (current-buffer s)) (ep (agenda-entry-at s)))
+    (if (not ep) (message! s "No agenda item on this line")
+        (let-values (((_d _opened text ol h) (resolve-agenda-target ep)))
+          (if (not h) (message! s "Agenda item is stale; press r to refresh")
+              (let-values (((prompt initial choices edit) (setup text ol h)))
+                (completing-read s prompt choices #:initial initial #:require-match #f
+                  #:select-input (lambda (input) #t)
+                  #:accept (lambda (s c)
+                             (agenda-edit! s b ep
+                               (lambda (text ol h) (edit text ol h (string-trim (cand->string c)))))))))))))
 
 (define-command (org-agenda-priority s n)
-  "Cycle priority on the source heading of the agenda row at point."
-  (let ((ep (agenda-entry-at s))
-        (b (current-buffer s)))
-    (if (not ep)
-        (message! s "No agenda item on this line")
-        (when (mutate-entry-source! s ep
-                                    (lambda (txt ol h)
-                                      (let* ((cur (org-heading-priority h))
-                                             (nxt (case cur ((#\A) #\B) ((#\B) #\C) ((#\C) #f) (else #\A))))
-                                        (org-edit-set-priority txt ol h nxt))))
-          (agenda-refresh-buffer! b)
-          (message! s "Updated priority")))))
+  "Set the agenda row's priority to A, B or C, or clear it."
+  (agenda-prompt-edit! s
+    (lambda (_text _ol h)
+      (values "Priority (A, B, C; empty clears): "
+              (if (org-heading-priority h) (string (org-heading-priority h)) "") '("A" "B" "C")
+              (lambda (text ol h input)
+                (cond ((string-null? input) (org-edit-set-priority text ol h #f))
+                      ((member (string-upcase input) '("A" "B" "C"))
+                       (org-edit-set-priority text ol h (string-ref (string-upcase input) 0)))
+                      (else (error "Priority must be A, B or C"))))))))
+
+(define (agenda-priority-step! s amount)
+  (agenda-edit-at! s
+    (lambda (text ol h)
+      (let* ((priority (or (org-heading-priority h) #\B))
+             (next (max (char->integer #\A) (min (char->integer #\C) (+ (char->integer priority) amount)))))
+        (org-edit-set-priority text ol h (integer->char next))))))
+
+(define-command (org-agenda-priority-up s n)
+  "Raise the agenda row's priority."
+  (agenda-priority-step! s (- n)))
+
+(define-command (org-agenda-priority-down s n)
+  "Lower the agenda row's priority."
+  (agenda-priority-step! s n))
+
+(define (agenda-plan! s kind)
+  (agenda-prompt-edit! s
+    (lambda (text ol h)
+      (let ((existing (heading-existing-planning-ts text ol h kind)))
+        (values (string-append (if (eq? kind 'scheduled) "Schedule" "Deadline") " (date, +2d, or empty to clear): ")
+                (if existing (date->string (org-timestamp-day existing)) (date->string (car (local-now))))
+                '("+1d" "+1w")
+                (lambda (txt outline heading input)
+                  (let ((ts (and (not (string-null? input))
+                                 (org-parse-relative-date input #:base-ts (heading-existing-planning-ts txt outline heading kind)))))
+                    (if (or ts (string-null? input))
+                        (org-edit-set-planning txt outline heading kind ts)
+                        (error "Invalid date" input)))))))))
 
 (define-command (org-agenda-schedule s n)
-  "Schedule the source heading of the agenda row at point."
-  (let ((ep (agenda-entry-at s))
-        (b (current-buffer s)))
-    (if (not ep)
-        (message! s "No agenda item on this line")
-        (let* ((entry (car ep))
-               (today (car (local-now)))
-               (init (date->string (or (org-entry-day entry) today))))
-          (completing-read s "Schedule (YYYY-MM-DD, +2d, fri): " (list init "+1d" "+1w")
-                           #:initial init
-                           #:require-match #f
-                           #:accept
-                           (lambda (s cand)
-                             (let ((ts (org-parse-relative-date (cand->string cand) #:today today)))
-                               (if (not ts)
-                                   (message! s "Invalid date")
-                                   (when (mutate-entry-source! s ep
-                                                               (lambda (txt ol h)
-                                                                 (org-edit-set-planning txt ol h 'scheduled ts)))
-                                     (agenda-refresh-buffer! b)
-                                     (message! s "Updated SCHEDULED"))))))))))
+  "Set or clear SCHEDULED on the agenda row's source heading."
+  (agenda-plan! s 'scheduled))
 
 (define-command (org-agenda-deadline s n)
-  "Set DEADLINE on the source heading of the agenda row at point."
-  (let ((ep (agenda-entry-at s))
-        (b (current-buffer s)))
-    (if (not ep)
-        (message! s "No agenda item on this line")
-        (let* ((entry (car ep))
-               (today (car (local-now)))
-               (init (date->string (or (org-entry-day entry) today))))
-          (completing-read s "Deadline (YYYY-MM-DD, +2d, fri): " (list init "+1d" "+1w")
-                           #:initial init
-                           #:require-match #f
-                           #:accept
-                           (lambda (s cand)
-                             (let ((ts (org-parse-relative-date (cand->string cand) #:today today)))
-                               (if (not ts)
-                                   (message! s "Invalid date")
-                                   (when (mutate-entry-source! s ep
-                                                               (lambda (txt ol h)
-                                                                 (org-edit-set-planning txt ol h 'deadline ts)))
-                                     (agenda-refresh-buffer! b)
-                                     (message! s "Updated DEADLINE"))))))))))
+  "Set or clear DEADLINE on the agenda row's source heading."
+  (agenda-plan! s 'deadline))
+
+(define (agenda-shift-planning! s days)
+  (let* ((ep (agenda-entry-at s)) (reason (and ep (org-entry-reason (car ep))))
+         (kind (case reason ((deadline deadline-soon deadline-past) 'deadline) (else 'scheduled))))
+    (agenda-edit-at! s
+      (lambda (text ol h)
+        (let ((ts (heading-existing-planning-ts text ol h kind)))
+          (unless ts (error "No planning timestamp on this agenda row"))
+          (org-edit-set-planning text ol h kind (org-shift-timestamp-days ts days)))))))
+
+(define-command (org-agenda-do-date-later s n)
+  "Move the agenda row's SCHEDULED or DEADLINE timestamp later by N days."
+  (agenda-shift-planning! s n))
+
+(define-command (org-agenda-do-date-earlier s n)
+  "Move the agenda row's SCHEDULED or DEADLINE timestamp earlier by N days."
+  (agenda-shift-planning! s (- n)))
+
+(define-command (org-agenda-set-tags s n)
+  "Set the agenda row's own tags, separated by spaces or colons."
+  (agenda-prompt-edit! s
+    (lambda (_text _ol h)
+      (values "Tags: " (string-join (org-heading-tags h) ":") '()
+              (lambda (text ol h input)
+                (org-edit-set-tags text ol h
+                  (filter (lambda (t) (not (string-null? t)))
+                          (append-map (lambda (w) (string-split w ":")) (string-split input)))))))))
+
+(define-command (org-agenda-set-effort s n)
+  "Set or clear the EFFORT property on the agenda row's source heading."
+  (agenda-prompt-edit! s
+    (lambda (text ol h)
+      (values "Effort: " (or (org-heading-property text ol h "EFFORT") "") (option #f 'org-effort-values)
+              (lambda (text ol h input)
+                (cond ((string-null? input) (org-edit-set-property text ol h "EFFORT" #f))
+                      ((org-parse-effort-minutes input) (org-edit-set-property text ol h "EFFORT" input))
+                      (else (error "Invalid effort" input))))))))
+
+(define (agenda-habit-spec entry)
+  (let ((src (org-entry-source entry)))
+    (org-heading-habit-spec (org-source-text src) (org-source-outline src) (org-entry-heading entry))))
+
+(define (habit-history-chart events today)
+  (let* ((monday (- today (modulo (- (weekday today) 1) 7)))
+         (begin (- monday 21)) (by-day (make-hash-table)))
+    (for-each (lambda (event)
+                (let ((d (org-habit-event-day event)))
+                  (hash-table-set! by-day d (+ (hash-table-ref/default by-day d 0) (org-habit-event-amount event)))))
+              events)
+    (cons (row '(("                 Mon Tue Wed Thu Fri Sat Sun" org.agenda.cat)))
+          (map (lambda (week)
+                 (let ((first (+ begin (* 7 week))))
+                   (row (cons (list (string-append "  " (date->string first) "     ") 'org.agenda.cat)
+                              (map (lambda (offset)
+                                     (let* ((d (+ first offset)) (completed? (> (hash-table-ref/default by-day d 0) 0)))
+                                       (cond ((> d today) "    ")
+                                             (completed? (list " █  " 'org.agenda.habit.bar.ok))
+                                             ((= d today) (list " ○  " 'org.agenda.habit.bar.risk))
+                                             (else (list " ·  " 'org.agenda.grid)))))
+                                   (iota 7))))))
+               (iota 4)))))
 
 (define-command (org-agenda-habit-history s n)
-  "Show detailed habit completion history and statistics for the row at point."
-  (let ((ep (agenda-entry-at s)))
+  "Show the agenda row's habit progress, four-week chart and completion details."
+  (let* ((ep (agenda-entry-at s)) (spec (and ep (agenda-habit-spec (car ep)))))
     (cond
-      ((not ep) (message! s "No agenda item on this line"))
-      ((not (org-entry-habit (car ep))) (org-agenda-explain s n))
-      (else
-       (let* ((entry (car ep))
-              (hev (org-entry-habit entry))
-              (src (org-entry-source entry))
-              (title (org-heading-title (org-source-text src) (org-entry-heading entry)))
-              (att (org-habit-eval-attainment hev))
-              (lines
-               (append
-                (list (string-append "Habit History: " title)
-                      (string-append "Status: " (org-habit-eval-summary hev))
-                      (string-append "Window: " (date->string (org-habit-eval-window-start hev))
-                                     " .. " (date->string (org-habit-eval-window-end hev)))
-                      (string-append "Streak: " (number->string (org-habit-eval-streak hev))
-                                     "  |  Attainment: " (number->string (car att)) "/" (number->string (cdr att)))
-                      (string-append "Strip:  " (org-habit-eval-strip hev))
-                      ""
-                      "Credited completions in current window:")
-                (if (null? (org-habit-eval-credited hev))
-                    (list "  (none yet)")
-                    (map (lambda (ev)
-                           (string-append "  ✓ " (date->string (org-habit-event-day ev))
-                                          " (" (number->string (org-habit-event-amount ev)) ")"))
-                         (org-habit-eval-credited hev)))
-                (if (null? (org-habit-eval-excluded hev))
-                    '()
-                    (cons ""
-                          (cons "Excluded events:"
-                                (map (lambda (ex)
-                                       (string-append "  ✕ " (date->string (org-habit-event-day (car ex)))
-                                                      " — " (cdr ex)))
-                                     (org-habit-eval-excluded hev)))))))
-              (doc (make-document (string-append (string-join lines "\n") "\n")))
-              (buf (make-generated-buffer! "*Org Habit History*" doc 'special-mode)))
-         (pop-to-buffer! s buf))))))
+     ((not ep) (message! s "No agenda item on this line"))
+     ((not spec) (org-agenda-explain s n))
+     (else
+      (let* ((e (car ep)) (src (org-entry-source e)) (h (org-entry-heading e))
+             (text (org-source-text src)) (ol (org-source-outline src))
+             (hour (option (current-buffer s) 'org-day-start-hour))
+             (now (local-now)) (today (- (car now) (if (< (cdr now) (* 60 hour)) 1 0)))
+             (events (org-habit-events text ol h #:day-start-hour hour))
+             (since (org-heading-property text ol h "HABIT_SINCE"))
+             (hev (org-habit-evaluate spec events today #:now-minutes (cdr now) #:day-start-hour hour
+                                      #:since (and since (parse-iso-date since))))
+             (att (org-habit-eval-attainment hev))
+             (details
+              (append
+               (map (lambda (ev) (row (string-append "  ✓ " (date->string (org-habit-event-day ev))
+                                                       "  " (number->string (org-habit-event-amount ev)))))
+                    (org-habit-eval-credited hev))
+               (map (lambda (ex) (row (string-append "  × " (date->string (org-habit-event-day (car ex))) "  " (cdr ex))))
+                    (org-habit-eval-excluded hev))))
+             (d (make-presentation))
+             (b (make-generated-buffer! "*Org Habit History*" d 'special-mode)))
+        (present! d
+          (append (list (row (list (list (string-append "  Habit History: " (agenda-entry-title e)) 'org.agenda.header)))
+                        (row (cons (string-append "  " (org-habit-eval-summary hev) "   ") (format-habit-right-bar hev)))
+                        (row (string-append "  Streak: " (number->string (org-habit-eval-streak hev))
+                                             "   Attainment: " (number->string (car att)) "/" (number->string (cdr att))))
+                        (row ""))
+                  (habit-history-chart events today)
+                  (list (row '(("  █ recorded  · no record  ○ today" org.agenda.cat))) (row "")
+                        (row (list (list (string-append "  Current window: " (date->string (org-habit-eval-window-start hev))
+                                                        " .. " (date->string (org-habit-eval-window-end hev))) 'org.agenda.group))))
+                  (if (null? details) (list (row "  No credited or excluded events yet")) details)))
+        (pop-to-buffer! s b))))))
 
 (define-command (org-search s n)
-  "Search all Org headings across watched files using a query or keyword."
+  "Search Org headings using a tag or a Scheme query predicate."
   (completing-read
-   s "Org query (e.g. (tag \"WORK\") or text): " '("(todo)" "(done?)" "(tag \"WORK\")")
+   s "Org query (e.g. (tag \"WORK\") or tag name): " '("(open?)" "(done?)" "(tag \"WORK\")")
    #:require-match #f
    #:accept
    (lambda (s cand)
      (let ((raw (string-trim (cand->string cand))))
-       (unless (string=? raw "")
-         (let* ((pred (if (string-prefix? "(" raw)
-                          (guard (e (#t `(tag ,raw))) (read (open-input-string raw)))
-                          `(tag ,raw)))
-                (src+meta (agenda-collect-sources)))
-           (let-values (((rows _hits) (build-search-rows pred raw src+meta)))
-             (let* ((st (make-hash-table))
-                    (d (make-presentation))
-                    (table (present! d rows))
-                    (buf (make-generated-buffer! "*Org Search*" d 'org-agenda-mode #:state st)))
-               (hash-table-set! st 'table table)
-               (hash-table-set! st 'search-pred pred)
-               (hash-table-set! st 'search-raw raw)
-               (hash-table-set! st 'last-day (car (local-now)))
-               (hash-table-set! st 'last-now-min (cdr (local-now)))
-               (pop-to-buffer! s buf)))))))))
+       (unless (string-null? raw)
+         (open-agenda-view! s "*Org Search*" #f #f (agenda-tag-query raw) raw #:pop #t))))))
+
+(define (agenda-todo-edit state)
+  (lambda (txt ol h)
+    (let ((now (local-now)) (log (option #f 'org-log-done)) (drawer (option #f 'org-log-into-drawer)))
+      (cond ((eq? state 'cycle)
+             (org-edit-cycle-todo txt ol h #:now now #:log-done log #:log-into-drawer drawer))
+            ((or (not state) (member state (append (org-outline-todo-keywords ol) (org-outline-done-keywords ol))))
+             (org-edit-set-todo txt ol h state #:now now #:log-done log #:log-into-drawer drawer))
+            (else (error "TODO state is not defined in the source file" state))))))
+
+(define (agenda-todo-choices ol)
+  (let ((used (make-hash-table)))
+    (append (map (lambda (kw)
+                   (let* ((spec (assoc kw (org-outline-todo-specs ol)))
+                          (key (and spec (cadr spec) (string (cadr spec))))
+                          (unique (and key (not (hash-table-ref/default used key #f)))))
+                     (when unique (hash-table-set! used key #t))
+                     (list (and unique key) kw kw)))
+                 (delete-duplicates (append (org-outline-todo-keywords ol) (org-outline-done-keywords ol))))
+            (list (list "SPC" "No TODO state" #f)))))
+
+(define (agenda-change-todo! s force-picker?)
+  (let ((ep (agenda-entry-at s)) (b (current-buffer s)))
+    (if (not ep)
+        (message! s "No agenda item on this line")
+        (let* ((ol (org-source-outline (org-entry-source (car ep))))
+               (choices (agenda-todo-choices ol))
+               (apply-state (lambda (s state)
+                              (when (agenda-edit! s b ep (agenda-todo-edit state))
+                                (message! s "Updated TODO state")))))
+          (if (or force-picker? (any cadr (org-outline-todo-specs ol)))
+              (org-read-choice s "TODO state: " choices apply-state)
+              (apply-state s 'cycle))))))
 
 (define-command (org-agenda-todo s n)
-  "Cycle TODO state on the source heading of the agenda row at point."
-  (let ((ep (agenda-entry-at s))
-        (b (current-buffer s)))
-    (if (not ep)
-        (message! s "No agenda item on this line")
-        (let ((log-done (option #f 'org-log-done))
-              (drawer (option #f 'org-log-into-drawer)))
-          (when (mutate-entry-source! s ep (lambda (txt ol h)
-                                             (org-edit-cycle-todo txt ol h #:now (local-now)
-                                                                  #:log-done log-done #:log-into-drawer drawer)))
-            (agenda-refresh-buffer! b)
-            (message! s "Updated TODO state"))))))
+  "Change the TODO state of the agenda row. Use the source's fast keys
+if configured, otherwise cycle its TODO sequence."
+  (agenda-change-todo! s #f))
+
+(define-command (org-agenda-set-todo s n)
+  "Choose a TODO state for the agenda row, even without fast keys."
+  (agenda-change-todo! s #t))
+
+(define (org-join-meeting! s links choose?)
+  (cond ((null? links) (message! s "No Google Meet or Microsoft Teams link found here"))
+        ((and choose? (pair? (cdr links)))
+         (completing-read s "Meeting link: " links
+           #:accept (lambda (s c) (open-external-url! s (cand->string c)))))
+        (else (open-external-url! s (car links)))))
 
 (define-command (org-agenda-open-meeting-link s n)
-  "Open a Google Meet or Microsoft Teams link in the agenda row's entry."
+  "Open a meeting link in the agenda row's entry. With a prefix, choose the link."
   (let ((ep (agenda-entry-at s)))
-    (if (not ep)
-        (message! s "No agenda item on this line")
-        (let* ((entry (car ep))
-               (src (org-entry-source entry))
-               (h (org-entry-heading entry))
-               (slice (org-slice-bytes (org-source-text src) (org-heading-start h) (org-heading-subtree-end h)))
-               (links (org-meeting-links-in slice)))
-          (if (null? links)
-              (message! s "No Google Meet or Microsoft Teams link found here")
-              (open-external-url! s (car links)))))))
+    (if (not ep) (message! s "No agenda item on this line")
+        (let-values (((_d _opened text _ol h) (resolve-agenda-target ep)))
+          (if h (org-join-meeting! s (org-meeting-links-in (org-slice-bytes text (org-heading-start h) (org-heading-subtree-end h)))
+                                    (sget s 'current-prefix))
+              (message! s "Agenda item is stale; press r to refresh"))))))
 
 (define-command (org-agenda-explain s n)
-  "Explain why the agenda item at point matched and which group claimed it."
-  (let* ((ep (agenda-entry-at s))
-         (b (current-buffer s))
-         (st (and b (buffer-state b))))
-    (if (not ep)
-        (message! s "No agenda item on this line")
-        (let* ((entry (car ep))
-               (src (org-entry-source entry))
-               (h (org-entry-heading entry))
-               (view-spec (hash-table-ref st 'view-spec))
+  "Explain why the agenda item at point matched its group or query."
+  (let* ((ep (agenda-entry-at s)) (b (current-buffer s)) (st (buffer-state b)))
+    (if (not ep) (message! s "No agenda item on this line")
+        (let* ((entry (car ep)) (src (org-entry-source entry)) (h (org-entry-heading entry))
+               (spec (hash-table-ref/default st 'view-spec #f))
                (day (hash-table-ref st 'last-day))
-               (nmin (hash-table-ref st 'last-now-min))
-               (exp (org-explain-heading view-spec src h #:today day #:now-minutes nmin
-                                         #:day-start-hour (option b 'org-day-start-hour))))
-          (show-explanation-buffer! s (org-heading-title (org-source-text src) h) exp)))))
+               (title (agenda-entry-title entry)))
+          (if spec
+              (show-explanation-buffer! s title
+                (org-explain-heading spec src h #:today day #:now-minutes (hash-table-ref st 'last-now-min)
+                                     #:reference-day (agenda-reference-day spec day (car (local-now)))
+                                     #:day-start-hour (option b 'org-day-start-hour)))
+              (let* ((proof (org-query-explain (hash-table-ref st 'search-pred) entry #:today day))
+                     (text (string-join (cons (string-append "Org query: " title) (format-proof-lines proof "  ")) "\n"))
+                     (out (make-generated-buffer! "*Org Explain*" (make-document text) 'special-mode)))
+                (pop-to-buffer! s out)))))))
 
 (define-command (org-explain-in-agenda s n)
   "Explain whether the current Org heading matches the agenda."
@@ -2637,57 +2913,613 @@ updates headline statistics cookies."
                                      #:day-start-hour (option (current-buffer s) 'org-day-start-hour))))
       (show-explanation-buffer! s (org-heading-title text h) exp))))
 
-(define-mode org-agenda-mode
-  "Interactive Org agenda lens with budgets, habits and explanations.
-\\[org-agenda-goto] jumps to the source heading, \\[org-agenda-log-habit]
-logs a habit completion, \\[org-agenda-todo] cycles TODO state,
-\\[org-agenda-day-view] / \\[org-agenda-week-view] switch spans,
-\\[org-agenda-later] / \\[org-agenda-earlier] step dates,
-\\[org-agenda-habit-history] shows habit history, \\[org-agenda-explain]
-explains why an item is shown, and \\[org-agenda-refresh] refreshes."
-  #:parent 'special-mode
-  #:keys '(("RET" org-agenda-goto)
-           ("l" org-agenda-log-habit)
-           ("t" org-agenda-todo)
-           ("s" org-agenda-schedule)
-           ("C-c C-d" org-agenda-deadline)
-           ("," org-agenda-priority)
-           ("d" org-agenda-day-view)
-           ("w" org-agenda-week-view)
-           ("f" org-agenda-later)
-           ("b" org-agenda-earlier)
-           ("." org-agenda-goto-today)
-           ("j" org-agenda-open-meeting-link)
-           ("C-c j" org-agenda-open-meeting-link)
-           ("?" org-agenda-explain)
-           ("H" org-agenda-habit-history)
-           ("g" org-agenda-refresh))
-  #:normal '(("RET" org-agenda-goto)
-             ("l" org-agenda-log-habit)
-             ("t" org-agenda-todo)
-             ("s" org-agenda-schedule)
-             ("C-c C-d" org-agenda-deadline)
-             ("," org-agenda-priority)
-             ("d" org-agenda-day-view)
-             ("w" org-agenda-week-view)
-             ("f" org-agenda-later)
-             ("b" org-agenda-earlier)
-             ("." org-agenda-goto-today)
-             ("j" org-agenda-open-meeting-link)
-             ("?" org-agenda-explain)
-             ("H" org-agenda-habit-history)
-             ("g" org-agenda-refresh)))
+(define (agenda-each-item b proc)
+  (for-each (lambda (span)
+              (let ((ep (agenda-row-info b (car span))))
+                (when ep (proc ep))))
+            (agenda-spans b)))
 
-(define-command (org-agenda s n)
-  "Open the interactive `*Org Agenda*` lens for today."
-  (let* ((existing (buffer-named "*Org Agenda*"))
+(define (agenda-entry-title e)
+  (org-heading-title (org-source-text (org-entry-source e)) (org-entry-heading e)))
+
+(define (agenda-top-title e)
+  (let* ((src (org-entry-source e))
+         (hs (org-outline-headings (org-source-outline src))))
+    (let loop ((h (org-entry-heading e)))
+      (if (org-heading-parent h) (loop (vector-ref hs (org-heading-parent h)))
+          (org-heading-title (org-source-text src) h)))))
+
+(define (agenda-filter-spec type input)
+  (let ((predicate
+         (case type
+           ((tag)
+            (let ((pred (agenda-tag-query input)))
+              (lambda (e) (org-query-eval pred e #:today (org-entry-day e)))))
+           ((category) (lambda (e) (string-ci=? (org-entry-category e) input)))
+           ((top) (lambda (e) (string-ci=? (agenda-top-title e) input)))
+           ((effort)
+            (let* ((cmp (case (string-ref input 0) ((#\<) <) ((#\>) >) ((#\=) =) (else #f)))
+                   (minutes (org-parse-effort-minutes (if cmp (substring input 1) input))))
+              (unless minutes (error "Expected duration, optionally preceded by < or >" input))
+              (lambda (e) (and (org-entry-effort e) ((or cmp <=) (org-entry-effort e) minutes)))))
+           (else
+            (let ((re (string->regexp input)))
+              (lambda (e)
+                (string-search-regexp (string-append (org-entry-category e) " " (agenda-entry-title e)
+                                                    " " (string-join (org-entry-tags e) " ")) re)))))))
+    (list type (string-append (symbol->string type) ": " input) predicate)))
+
+(define (agenda-prompt-filter! s type)
+  (let* ((b (current-buffer s)) (st (buffer-state b))
+         (filters (hash-table-ref/default st 'filters '()))
+         (choices '())
+         (label (case type ((tag) "Tags (e.g. +WORK -HOLD)") ((category) "Category")
+                      ((top) "Top-level heading") ((effort) "Effort (e.g. <1:00)") (else "Regexp"))))
+    (agenda-each-item b
+      (lambda (ep)
+        (let* ((e (car ep)) (items (case type ((tag) (org-entry-tags e))
+                                        ((category) (list (org-entry-category e)))
+                                        ((top) (list (agenda-top-title e))) (else '()))))
+          (set! choices (append items choices)))))
+    (completing-read s (string-append label " (empty removes): ") (delete-duplicates choices)
+      #:require-match #f #:history 'org-agenda-filter #:select-input string-null?
+      #:accept
+      (lambda (s c)
+        (let* ((input (string-trim (cand->string c)))
+               (others (filter (lambda (f) (not (eq? type (car f)))) filters)))
+          (hash-table-set! st 'filters (if (string-null? input) others (append others (list (agenda-filter-spec type input)))))
+          (agenda-refresh-buffer! b))))))
+
+(define-command (org-agenda-filter s n)
+  "Choose a filter for the current agenda; different filter types combine."
+  (org-read-choice s "Filter by: "
+    '(("t" "Tag query" tag) ("c" "Category" category) ("r" "Regexp" regexp)
+      ("e" "Effort" effort) ("h" "Top heading" top) ("|" "Remove all filters" clear))
+    (lambda (s type)
+      (if (eq? type 'clear) (org-agenda-filter-remove-all s 1) (agenda-prompt-filter! s type)))))
+
+(define-command (org-agenda-filter-by-tag s n) "Filter the agenda by tags." (agenda-prompt-filter! s 'tag))
+(define-command (org-agenda-filter-by-category s n) "Filter the agenda by category." (agenda-prompt-filter! s 'category))
+(define-command (org-agenda-filter-by-regexp s n) "Filter the agenda by regular expression." (agenda-prompt-filter! s 'regexp))
+(define-command (org-agenda-filter-by-effort s n) "Filter the agenda by task effort." (agenda-prompt-filter! s 'effort))
+(define-command (org-agenda-filter-by-top-headline s n) "Filter the agenda by top-level heading." (agenda-prompt-filter! s 'top))
+
+(define-command (org-agenda-filter-remove-all s n)
+  "Remove all filters from the current agenda."
+  (let ((b (current-buffer s)))
+    (hash-table-set! (buffer-state b) 'filters '())
+    (agenda-refresh-buffer! b)))
+
+(define (agenda-change-marks! b proc)
+  (let* ((st (buffer-state b)) (old (hash-table-ref/default st 'marks '())))
+    (hash-table-set! st 'marks (proc old))
+    (agenda-refresh-buffer! b)))
+
+(define (agenda-mark-entry ep marks action)
+  (let* ((key (agenda-mark-key (car ep)))
+         (existing (assoc key marks))
+         (add? (case action ((toggle) (not existing)) ((remove) #f) (else #t))))
+    (cond ((and add? (not existing)) (cons (cons key ep) marks))
+          ((and existing (not add?)) (filter (lambda (mark) (not (equal? (car mark) key))) marks))
+          (else marks))))
+
+(define (agenda-mark-at! s action)
+  (let ((b (current-buffer s)) (ep (agenda-entry-at s)))
+    (if (not ep) (message! s "No agenda item on this line")
+        (begin (agenda-change-marks! b (lambda (marks) (agenda-mark-entry ep marks action)))
+               (org-agenda-next-item s 1)))))
+
+(define (agenda-mark-items! b action match?)
+  (agenda-change-marks! b
+    (lambda (marks)
+      (let ((seen (make-hash-table)))
+        (agenda-each-item b
+          (lambda (ep)
+            (let ((key (agenda-mark-key (car ep))))
+              (unless (hash-table-ref/default seen key #f)
+                (hash-table-set! seen key #t)
+                (when (match? (car ep)) (set! marks (agenda-mark-entry ep marks action))))))))
+      marks)))
+
+(define-command (org-agenda-bulk-mark s n) "Mark this heading and advance." (agenda-mark-at! s 'add))
+(define-command (org-agenda-bulk-unmark s n) "Unmark this heading and advance." (agenda-mark-at! s 'remove))
+(define-command (org-agenda-bulk-toggle s n) "Toggle this heading's mark and advance." (agenda-mark-at! s 'toggle))
+(define-command (org-agenda-bulk-mark-all s n)
+  "Mark all visible agenda headings."
+  (agenda-mark-items! (current-buffer s) 'add (lambda (e) #t)))
+(define-command (org-agenda-bulk-toggle-all s n)
+  "Toggle the mark on each visible agenda heading."
+  (agenda-mark-items! (current-buffer s) 'toggle (lambda (e) #t)))
+(define-command (org-agenda-bulk-unmark-all s n)
+  "Clear all agenda marks, including marks hidden by filters."
+  (agenda-change-marks! (current-buffer s) (lambda (marks) '())))
+
+(define-command (org-agenda-bulk-mark-regexp s n)
+  "Mark visible headings whose title matches a regular expression."
+  (let ((b (current-buffer s)))
+    (completing-read s "Mark headings matching regexp: " '() #:require-match #f
+      #:accept (lambda (s c)
+                 (let ((re (string->regexp (cand->string c))))
+                   (agenda-mark-items! b 'add (lambda (e) (string-search-regexp (agenda-entry-title e) re))))))))
+
+;; Resolve every mark and compute all byte splices before applying any.
+;; Merge changes for each document into one checked edit and one undo step.
+(define (agenda-bulk-edit! s b marks edit)
+  (let ((plans '()))
+    (for-each
+     (lambda (mark)
+       (let-values (((d opened? text ol h) (resolve-agenda-target (cdr mark))))
+         (unless h (error "A marked agenda item is stale; unmark it and refresh" (car mark)))
+         (let* ((edits (edit text ol h))
+                (old (find (lambda (plan) (document=? d (vector-ref plan 0))) plans)))
+           (if old
+               (vector-set! old 4 (append edits (vector-ref old 4)))
+               (let ((v (make-view d "user")))
+                 (check-editable! v)
+                 (set! plans (cons (vector d v (document-revision d) opened? edits) plans)))))))
+     marks)
+    (for-each (lambda (p)
+                (apply-agenda-source-edits! (vector-ref p 0) (vector-ref p 1) (vector-ref p 2)
+                                            (vector-ref p 3) (vector-ref p 4)))
+              (reverse plans))
+    (hash-table-set! (buffer-state b) 'marks '())
+    (agenda-refresh-buffer! b)
+    (message! s (string-append "Updated " (number->string (length marks)) " agenda item(s)"))))
+
+(define (agenda-bulk-todo! s b marks)
+  (let* ((outlines (map (lambda (mark) (org-source-outline (org-entry-source (cadr mark)))) marks))
+         (choices (filter (lambda (choice)
+                            (let ((kw (caddr choice)))
+                              (or (not kw)
+                                  (every (lambda (ol)
+                                           (member kw (append (org-outline-todo-keywords ol) (org-outline-done-keywords ol))))
+                                         (cdr outlines)))))
+                          (agenda-todo-choices (car outlines)))))
+    (org-read-choice s "Marked TODO state: " choices
+      (lambda (s state) (agenda-bulk-edit! s b marks (agenda-todo-edit state))))))
+
+(define-command (org-agenda-bulk-action s n)
+  "Run an action on all marked headings, including marks from filtered rows."
+  (let* ((b (current-buffer s)) (marks (hash-table-ref/default (buffer-state b) 'marks '())))
+    (if (null? marks) (message! s "No marked agenda items")
+        (org-read-choice s "Bulk action: "
+          '(("t" "Set TODO state" todo) ("+" "Add tag" add-tag) ("-" "Remove tag" remove-tag)
+            ("s" "Schedule" scheduled) ("d" "Set deadline" deadline))
+          (lambda (s action)
+            (case action
+              ((todo) (agenda-bulk-todo! s b marks))
+              ((add-tag remove-tag)
+               (completing-read s "Tag: " '() #:require-match #f
+                 #:accept (lambda (s c)
+                            (let ((tag (string-trim (cand->string c))))
+                              (unless (string-null? tag)
+                                (agenda-bulk-edit! s b marks
+                                  (lambda (text ol h)
+                                    (let ((tags (org-heading-tags h)))
+                                      (org-edit-set-tags text ol h
+                                        (if (eq? action 'add-tag) (delete-duplicates (append tags (list tag)))
+                                            (filter (lambda (t) (not (string=? t tag))) tags)))))))))))
+              (else
+               (completing-read s "Date (empty clears): " '() #:require-match #f
+                 #:accept (lambda (s c)
+                            (let ((input (string-trim (cand->string c))))
+                              (agenda-bulk-edit! s b marks
+                                (lambda (text ol h)
+                                  (let ((ts (and (not (string-null? input))
+                                                 (org-parse-relative-date input #:base-ts (heading-existing-planning-ts text ol h action)))))
+                                    (unless (or ts (string-null? input)) (error "Invalid date" input))
+                                    (org-edit-set-planning text ol h action ts))))))))))))))
+
+(define (agenda-refile-sources)
+  (let* ((idx (org-mem-current-index))
+         (sources (agenda-collect-sources #:index idx))
+         (seen (make-hash-table)))
+    (for-each (lambda (m) (hash-table-set! seen (org-source-path (car m)) #t)) sources)
+    (append sources
+            (filter-map (lambda (path)
+                          (and (not (hash-table-ref/default seen path #f))
+                               (list (org-mem-file-source idx path) #f #f)))
+                        (org-mem-file-paths idx)))))
+
+(define (agenda-refile-candidates d h)
+  (append-map
+   (lambda (meta)
+     (let* ((src (car meta)) (text (org-source-text src)) (ol (org-source-outline src))
+            (path (org-source-path src)) (buf (cadr meta))
+            (same? (if buf (document=? d (buffer-document buf))
+                       (and (document-path d) (equal? path (absolute-path (document-path d)))))))
+       (cons (cons (string-append (abbreviate-path path) " (file)") (list meta #f))
+             (filter-map
+              (lambda (target)
+                (let ((start (org-heading-start target)))
+                  (and (not (and same? (<= (org-heading-start h) start) (< start (org-heading-subtree-end h))))
+                       (cons (string-append (abbreviate-path path) " / " (org-heading-title text target)
+                                            "  [" (number->string (+ 1 (org-heading-index target))) "]")
+                             (list meta target)))))
+              (vector->list (org-outline-headings ol))))))
+   (agenda-refile-sources)))
+
+(define (agenda-transfer! d opened? text h td target archive?)
+  (let* ((sv (make-view d "user")) (tv (make-view td "user"))
+         (rev (document-revision d)) (t-rev (document-revision td))
+         (from (org-heading-start h)) (to (org-heading-subtree-end h))
+         (content (org-edit-relevel-subtree (org-slice-bytes text from to)
+                    (- (if target (+ 1 (org-heading-level target)) 1) (org-heading-level h))))
+         (del (list from to ""))
+         (insertions (org-capture-append-edits (document-string td) content #:heading target)))
+    (check-editable! sv)
+    (check-editable! tv)
+    (cond
+      ((document=? d td)
+       (when (and target (<= from (org-heading-start target)) (< (org-heading-start target) to))
+         (error "Cannot refile a subtree into itself"))
+       (apply-agenda-source-edits! d sv rev opened? (cons del insertions)))
+      (else
+       (let ((before (document-string td)))
+         (view-edit-at! tv t-rev insertions "new")
+         (let ((after-insert (document-revision td)))
+           (guard (e (#t
+                      (unless (and archive? (not (document-dirty? td)))
+                        (view-edit-at! tv after-insert (list (list 0 (document-length td) before)) "new"))
+                      (raise e)))
+             ;; Archive is durable before source removal. Refile leaves both
+             ;; buffers open and modified so they can be saved together.
+             (when archive? (save-document! td))
+             (apply-agenda-source-edits! d sv rev (and archive? opened?) (list del))))
+         (unless archive? (add-buffer! d) (add-buffer! td)))))))
+
+(define-command (org-agenda-refile s n)
+  "Refile the agenda row's source subtree to an Org file or heading."
+  (let ((b (current-buffer s)) (ep (agenda-entry-at s)))
+    (if (not ep) (message! s "No agenda item on this line")
+        (let-values (((d _opened _text _ol h) (resolve-agenda-target ep)))
+          (if (not h) (message! s "Agenda item is stale; press r to refresh")
+              (let ((choices (agenda-refile-candidates d h)))
+                (completing-read s "Refile to: " (map car choices)
+                  #:accept
+                  (lambda (s c)
+                    (let* ((choice (assoc (cand->string c) choices))
+                           (meta (cadr choice)) (target (caddr choice)) (src (car meta))
+                           (td (if (cadr meta) (buffer-document (cadr meta))
+                                   (file-document (absolute-path (org-source-path src)))))
+                           (tpair (org-doc-outline td))
+                           (same? (equal? (car tpair) (org-source-text src)))
+                           (live (and target (resolve-heading-in-outline src target (car tpair) (cdr tpair) same?))))
+                      (let-values (((d opened? text _ol h) (resolve-agenda-target ep)))
+                        (cond ((not h) (message! s "Agenda item is stale; press r to refresh"))
+                              ((and target (not live)) (message! s "Refile target changed; choose it again"))
+                              (else (agenda-transfer! d (and opened? (document=? d td)) text h td live #f)
+                                    (agenda-refresh-buffer! b)
+                                    (message! s "Refiled agenda item")))))))))))))
+
+(define (agenda-archive! s b ep)
+  (let-values (((d opened? text _ol h) (resolve-agenda-target ep)))
+    (cond ((not h) (message! s "Agenda item is stale; press r to refresh"))
+          ((not (document-path d)) (message! s "Save the source file before archiving"))
+          (else
+           (let ((td (file-document (string-append (absolute-path (document-path d)) "_archive"))))
+             (agenda-transfer! d opened? text h td #f #t)
+             (agenda-refresh-buffer! b)
+             (message! s "Archived agenda item"))))))
+
+(define-command (org-agenda-archive s n)
+  "Archive the agenda row's source subtree to `<file>_archive`."
+  (let ((ep (agenda-entry-at s)))
+    (if ep (agenda-archive! s (current-buffer s) ep) (message! s "No agenda item on this line"))))
+
+(define-command (org-agenda-archive-with-confirmation s n)
+  "Confirm, then archive the agenda row's source subtree."
+  (let ((ep (agenda-entry-at s)) (b (current-buffer s)))
+    (if (not ep) (message! s "No agenda item on this line")
+        (org-read-choice s "Archive this subtree? " '(("n" "No" #f) ("y" "Yes" #t))
+          (lambda (s yes?) (when yes? (agenda-archive! s b ep)))))))
+
+;; Keep the active clock discoverable if a TODO change removes its filetag.
+(define %agenda-clock-doc #f)
+
+(define (agenda-clock-rows src+meta)
+  (let ((meta (make-hash-table)))
+    (for-each (lambda (m) (hash-table-set! meta (car m) (cdr m))) src+meta)
+    (map (lambda (e)
+           (let ((src (org-entry-source e)))
+             (cons (cons e (hash-table-ref meta src))
+                   (org-clock-records (org-source-text src) (org-source-outline src) (org-entry-heading e)))))
+         (org-search-headings #t (map car src+meta)))))
+
+(define (agenda-clock-sources)
+  (let ((sources (agenda-collect-sources)))
+    (if (and %agenda-clock-doc (document-path %agenda-clock-doc))
+        (let ((path (absolute-path (document-path %agenda-clock-doc))))
+          (if (any (lambda (m) (equal? (org-source-path (car m)) path)) sources)
+              sources
+              (let* ((pair (org-doc-outline %agenda-clock-doc)) (b (document-buffer %agenda-clock-doc)))
+                (cons (list (make-org-source path (car pair) (cdr pair)) b
+                            (and b (document-revision %agenda-clock-doc))) sources))))
+        sources)))
+
+(define (agenda-open-clocks)
+  (filter-map (lambda (r) (and (any org-clock-open? (cdr r)) (car r)))
+              (agenda-clock-rows (agenda-clock-sources))))
+
+(define-command (org-agenda-clock-in s n)
+  "Start a clock on the agenda row; clock out of an existing task first."
+  (let ((ep (agenda-entry-at s)))
+    (cond ((not ep) (message! s "No agenda item on this line"))
+          ((pair? (agenda-open-clocks)) (message! s "A clock is already running; clock out or cancel first"))
+          (else
+           (let-values (((d _opened _text _ol _h) (resolve-agenda-target ep)))
+             (when (agenda-edit! s (current-buffer s) ep (lambda (text ol h) (org-edit-clock-in text ol h (local-now))))
+               (set! %agenda-clock-doc d)
+               (message! s "Clocked in")))))))
+
+(define (agenda-active-clock s use)
+  (let* ((eps (agenda-open-clocks)) (current (agenda-entry-at s))
+         (here (and current (find (lambda (ep) (equal? (agenda-mark-key (car current)) (agenda-mark-key (car ep)))) eps))))
+    (cond (here (use here))
+          ((null? eps) (message! s "No running Org clock"))
+          ((null? (cdr eps)) (use (car eps)))
+          (else (message! s "Several clocks are open; select the task to act on or inspect clocking issues")))))
+
+(define (agenda-finish-clock! s cancel?)
+  (agenda-active-clock s
+    (lambda (ep)
+      (when (agenda-edit! s (current-buffer s) ep (lambda (text ol h) (org-edit-clock-finish text ol h (local-now) cancel?)))
+        (set! %agenda-clock-doc #f)
+        (message! s (if cancel? "Clock cancelled" "Clocked out"))))))
+
+(define-command (org-agenda-clock-out s n) "Close the running Org clock." (agenda-finish-clock! s #f))
+(define-command (org-agenda-clock-cancel s n) "Remove the running Org clock record." (agenda-finish-clock! s #t))
+(define-command (org-agenda-clock-goto s n)
+  "Visit the heading of the running Org clock."
+  (agenda-active-clock s (lambda (ep) (agenda-visit! s ep #f #t #f))))
+
+(define-command (org-agenda-show-clocking-issues s n)
+  "List open clock records so multiple running clocks can be resolved."
+  (let ((eps (agenda-open-clocks)))
+    (if (null? eps) (message! s "No open Org clocks")
+        (org-read-choice s "Open clocks: "
+          (map (lambda (ep)
+                 (let ((e (car ep)))
+                   (list #f (string-append (org-source-path (org-entry-source e)) " / " (agenda-entry-title e)) ep))) eps)
+          (lambda (s ep) (agenda-visit! s ep #t #t #f))))))
+
+(define (agenda-toggle-extra! s key)
+  (when (agenda-calendar-state s)
+    (let* ((b (current-buffer s)) (st (buffer-state b)))
+      (hash-table-set! st key (not (hash-table-ref/default st key #f)))
+      (agenda-refresh-buffer! b))))
+
+(define-command (org-agenda-log-mode s n)
+  "Toggle state changes, CLOSED timestamps, habit completions and clocks in the current span."
+  (agenda-toggle-extra! s 'show-logs))
+
+(define-command (org-agenda-clockreport-mode s n)
+  "Toggle a report of time clocked by heading in the current calendar span."
+  (agenda-toggle-extra! s 'clock-report))
+
+(define (agenda-entry-log-events ep records)
+  (let* ((entry (car ep)) (src (org-entry-source entry)) (h (org-entry-heading entry))
+         (text (org-source-text src)) (ol (org-source-outline src))
+         (elems (org-parse-section text (org-heading-body-start h) (org-heading-section-end ol h)))
+         (logbook (org-section-logbook elems))
+         (closed (heading-existing-planning-ts text ol h 'closed)))
+    (append (map (lambda (c) (cons (org-clock-record-start c) (if (org-clock-open? c) "Clock in" "Clocked"))) records)
+            (filter-map (lambda (line)
+                          (and (eq? 'state (car line)) (cons (cadddr line) (string-append "→ " (cadr line)))))
+                        (if logbook (cadddr (org-element-data logbook)) '()))
+            (if closed (list (cons closed "Closed")) '())
+            (filter-map (lambda (ev)
+                          (and (eq? 'habit (org-habit-event-kind ev))
+                               (cons (make-org-timestamp #f (org-habit-event-actual-day ev) #:time (org-habit-event-minutes ev))
+                                     "Habit")))
+                        (org-section-habit-events text ol elems)))))
+
+(define (agenda-extra-row key ep label)
+  (row #:key key #:target (target 'org-entry ep)
+       (list (list (string-append "  " label) 'org.agenda.cat) "  " (agenda-entry-title (car ep)))))
+
+(define (agenda-log-rows data lo hi)
+  (let* ((events (append-map
+                  (lambda (r)
+                    (filter-map (lambda (log)
+                                  (and (<= lo (org-timestamp-day (car log)) (- hi 1)) (cons (car r) log)))
+                                (agenda-entry-log-events (car r) (cdr r)))) data))
+         (minutes (lambda (event) (+ (* 1440 (org-timestamp-day (cadr event))) (or (org-timestamp-time (cadr event)) 0))))
+         (ordered (sort events (lambda (a b) (< (minutes a) (minutes b))))))
+    (cons (row #:key "logs:header" '(("  Log" org.agenda.group)))
+          (map (lambda (event i)
+                 (agenda-extra-row (string-append "logs:" (org-entry-key (caar event)) "|" (number->string i))
+                                   (car event) (string-append (format-org-timestamp (cadr event)) "  " (cddr event))))
+               ordered (iota (length ordered))))))
+
+(define (agenda-clock-report-rows data lo hi)
+  (let* ((now (local-now))
+         (sums (filter-map (lambda (r)
+                            (let ((m (apply + (map (lambda (rec) (org-clock-window-minutes rec lo hi now)) (cdr r)))))
+                              (and (> m 0) (cons (car r) m)))) data))
+         (total (apply + (map cdr sums))))
+    (cons (row #:key "clocks:header" (list (list (string-append "  Clock report · Total " (org-format-duration total)) 'org.agenda.group)))
+          (map (lambda (item)
+                 (agenda-extra-row (string-append "clocks:" (org-entry-key (caar item))) (car item) (org-format-duration (cdr item))))
+               sums))))
+
+(define (agenda-extra-rows st src+meta day span)
+  (let ((logs? (hash-table-ref/default st 'show-logs #f)) (report? (hash-table-ref/default st 'clock-report #f)))
+    (if (not (or logs? report?)) '()
+        (let ((hi (+ day span))
+              (data (filter (lambda (r) (agenda-entry-visible? st (caar r))) (agenda-clock-rows src+meta))))
+          (append (if logs? (agenda-log-rows data day hi) '())
+                  (if report? (agenda-clock-report-rows data day hi) '()))))))
+
+(define agenda-keys
+  '(("RET" org-agenda-switch-to) ("TAB" org-agenda-goto) ("C-i" org-agenda-goto)
+    ("SPC" org-agenda-show-and-scroll-up) ("DEL" org-agenda-show-and-scroll-down)
+    ("C-SPC" org-agenda-show-and-scroll-up)
+    ("n" next-line) ("p" previous-line) ("C-n" next-line) ("C-p" previous-line)
+    ("N" org-agenda-next-item) ("P" org-agenda-previous-item)
+    ("C-c C-n" org-agenda-next-date-line) ("C-c C-p" org-agenda-previous-date-line)
+    ("j" org-agenda-goto-date) ("." org-agenda-goto-today)
+    ("f" org-agenda-later) ("b" org-agenda-earlier)
+    ("d" org-agenda-day-view) ("w" org-agenda-week-view) ("y" org-agenda-year-view)
+    ("v" org-agenda-view-dispatch)
+    ("t" org-agenda-todo) ("C-c C-t" org-agenda-todo)
+    ("C-c C-s" org-agenda-schedule) ("C-c C-d" org-agenda-deadline)
+    ("S-<right>" org-agenda-do-date-later) ("S-<left>" org-agenda-do-date-earlier)
+    ("s" org-save-all-agenda-buffers) ("C-x C-s" org-save-all-agenda-buffers)
+    ("," org-agenda-priority) ("C-c ," org-agenda-priority)
+    ("+" org-agenda-priority-up) ("-" org-agenda-priority-down)
+    ("S-<up>" org-agenda-priority-up) ("S-<down>" org-agenda-priority-down)
+    ("e" org-agenda-set-effort) ("C-c C-x e" org-agenda-set-effort)
+    (":" org-agenda-set-tags) ("C-c C-q" org-agenda-set-tags)
+    ("C-c C-w" org-agenda-refile) ("$" org-agenda-archive) ("a" org-agenda-archive-with-confirmation)
+    ("C-c C-x C-a" org-agenda-archive)
+    ("m" org-agenda-bulk-mark) ("u" org-agenda-bulk-unmark)
+    ("*" org-agenda-bulk-mark-all) ("U" org-agenda-bulk-unmark-all)
+    ("M-m" org-agenda-bulk-toggle) ("M-*" org-agenda-bulk-toggle-all) ("%" org-agenda-bulk-mark-regexp)
+    ("B" org-agenda-bulk-action)
+    ("/" org-agenda-filter) ("\\" org-agenda-filter-by-tag) ("=" org-agenda-filter-by-regexp)
+    ("<" org-agenda-filter-by-category) ("_" org-agenda-filter-by-effort)
+    ("^" org-agenda-filter-by-top-headline) ("|" org-agenda-filter-remove-all)
+    ("C-c j" org-agenda-open-meeting-link) ("C-c h" org-agenda-log-habit)
+    ("l" org-agenda-log-mode) ("H" org-agenda-habit-history) ("?" org-agenda-explain)
+    ("I" org-agenda-clock-in) ("O" org-agenda-clock-out) ("X" org-agenda-clock-cancel)
+    ("J" org-agenda-clock-goto) ("R" org-agenda-clockreport-mode)
+    ("C-c C-x C-i" org-agenda-clock-in) ("C-c C-x C-o" org-agenda-clock-out)
+    ("C-c C-x C-x" org-agenda-clock-cancel) ("C-c C-x C-j" org-agenda-clock-goto)
+    ("r" org-agenda-refresh) ("g" org-agenda-refresh-all)))
+
+(define agenda-local-keys
+  '(("d" "date/deadline") ("d d" org-agenda-deadline) ("d s" org-agenda-schedule)
+    ("p" "priority") ("p p" org-agenda-priority) ("p u" org-agenda-priority-up) ("p d" org-agenda-priority-down)
+    ("c" "clock") ("c i" org-agenda-clock-in) ("c o" org-agenda-clock-out)
+    ("c c" org-agenda-clock-cancel) ("c g" org-agenda-clock-goto) ("c r" org-agenda-clockreport-mode)
+    ("c s" org-agenda-show-clocking-issues)
+    ("q" org-agenda-set-tags) ("r" org-agenda-refile) ("t" org-agenda-todo) ("T" org-agenda-set-todo)))
+
+(define (agenda-prefixed-keys prefix)
+  (cons (list prefix "Org Agenda")
+        (map (lambda (binding) (list (string-append prefix " " (car binding)) (cadr binding))) agenda-local-keys)))
+
+(define-mode org-agenda-mode
+  "A read-only Org agenda whose actions edit the source headings.
+\\[org-agenda-todo] changes TODO state, \\[org-agenda-filter] filters the view,
+\\[org-agenda-goto-date] jumps to a date, \\[org-agenda-refresh] refreshes,
+and \\[org-agenda-log-habit] records a habit completion."
+  #:parent 'special-mode
+  #:keys (append agenda-keys (agenda-prefixed-keys "C-c l"))
+  #:normal (append agenda-keys (agenda-prefixed-keys "SPC m")))
+
+(define (open-agenda-view! s name spec day pred label #:pop [pop? #f])
+  (let* ((existing (buffer-named name))
          (b (if (and existing (eq? (buffer-mode existing) 'org-agenda-mode))
                 existing
-                (let ((st (make-hash-table)))
-                  (hash-table-set! st 'view-spec (org-default-day-view))
-                  (make-generated-buffer! "*Org Agenda*" (make-presentation) 'org-agenda-mode #:state st)))))
+                (make-generated-buffer! name (make-presentation) 'org-agenda-mode #:state (make-hash-table))))
+         (st (buffer-state b)))
+    (hash-table-set! st 'view-spec spec)
+    (hash-table-set! st 'span-kind #f)
+    (hash-table-set! st 'today day)
+    (hash-table-set! st 'search-pred pred)
+    (hash-table-set! st 'search-raw label)
+    (hash-table-set! st 'filters '())
+    (hash-table-set! st 'marks '())
     (agenda-refresh-buffer! b)
-    (pop-to-buffer! s b)))
+    (if pop? (pop-to-buffer! s b) (show-buffer! s b))))
+
+(define-command (org-agenda-open s n)
+  "Open the interactive `*Org Agenda*` day view directly."
+  (let ((b (buffer-named "*Org Agenda*")))
+    (if (and b (eq? (buffer-mode b) 'org-agenda-mode))
+        (begin (agenda-refresh-buffer! b) (pop-to-buffer! s b))
+        (open-agenda-view! s "*Org Agenda*" (org-default-day-view) #f #f #f #:pop #t))))
+
+(define (open-agenda-query! s name pred)
+  (open-agenda-view! s (string-append "*Org Agenda: " name "*") #f #f pred name))
+
+(define (agenda-dispatch-prompt! s kind)
+  (let* ((todo-only? (memq kind '(tags-todo search-todo)))
+         (tags? (memq kind '(tags tags-todo)))
+         (prompt (cond (tags? "Tags (space separated, -tag excludes, or Org query): ")
+                       ((eq? kind 'keyword) "TODO keyword: ")
+                       (else "Search Org entries: "))))
+    (completing-read
+     s prompt (if (eq? kind 'keyword)
+                  (delete-duplicates
+                   (append-map (lambda (meta)
+                                 (let ((ol (org-source-outline (car meta))))
+                                   (append (org-outline-todo-keywords ol) (org-outline-done-keywords ol))))
+                               (agenda-collect-sources)))
+                  '())
+     #:require-match #f
+     #:accept
+     (lambda (s c)
+       (let* ((text (string-trim (cand->string c)))
+              (pred (cond (tags? (agenda-tag-query text))
+                          ((eq? kind 'keyword) (list 'todo text))
+                          (else (cons 'text (string-split text))))))
+         (unless (string-null? text)
+           (open-agenda-query! s text (if todo-only? (list 'and '(open?) pred) pred))))))))
+
+(define (agenda-tag-conjunction text)
+  (let ((n (string-length text)))
+    (let loop ((i 0) (start 0) (sign #\+) (clauses '()))
+      (if (= i n)
+          (let ((tag (substring text start i)))
+            (cons 'and (reverse (if (string-null? tag) clauses
+                                    (cons (if (char=? sign #\-) `(not (tag ,tag)) `(tag ,tag)) clauses)))))
+          (let ((ch (string-ref text i)))
+            (if (or (char-whitespace? ch) (memv ch '(#\+ #\-)))
+                (let ((tag (substring text start i)))
+                  (loop (+ i 1) (+ i 1) (if (char-whitespace? ch) (if (= i start) sign #\+) ch)
+                        (if (string-null? tag) clauses
+                            (cons (if (char=? sign #\-) `(not (tag ,tag)) `(tag ,tag)) clauses))))
+                (loop (+ i 1) start sign clauses)))))))
+
+(define (agenda-tag-query text)
+  (if (string-prefix? "(" text)
+      (read (open-input-string text))
+      (cons 'or (map agenda-tag-conjunction (string-split text "|")))))
+
+(define-command (org-agenda-list-todos s n)
+  "List open Org TODOs, including tasks without a scheduled date."
+  (open-agenda-query! s "All TODOs" '(open?)))
+
+(define-command (org-agenda-tags s n)
+  "List Org headings matching a tag expression or Org query."
+  (agenda-dispatch-prompt! s 'tags))
+
+(define-command (org-agenda-text-search s n)
+  "Search the text of headings and their body across agenda files."
+  (agenda-dispatch-prompt! s 'search))
+
+(define (agenda-custom-choices)
+  (map (lambda (c)
+         (unless (and (list? c) (= (length c) 3) (string? (car c)) (not (string-null? (car c))) (string? (cadr c)))
+           (error "Expected (KEY LABEL VIEW) in org-agenda-custom-commands" c))
+         (list (car c) (cadr c) (cons 'custom (cdr c))))
+       (option #f 'org-agenda-custom-commands)))
+
+(define-command (org-agenda s n)
+  "Dispatch to the calendar, TODO list, tag queries, text search, or a custom view."
+  (org-read-choice
+   s "Org agenda: "
+   (append '(("a" "Calendar" calendar) ("t" "All TODOs" todo) ("T" "TODO keyword" keyword)
+             ("m" "Tags / property / TODO query" tags) ("M" "Tags query (TODOs only)" tags-todo)
+             ("s" "Text search" search) ("S" "Text search (TODOs only)" search-todo)
+             ("?" "Flagged entries" flagged))
+           (agenda-custom-choices))
+   (lambda (s kind)
+     (cond ((eq? kind 'calendar)
+            (open-agenda-view! s "*Org Agenda*"
+                               (agenda-span-spec "Agenda" (max 1 (option #f 'org-agenda-span)))
+                               (+ (car (local-now)) (option #f 'org-agenda-start-offset)) #f #f))
+           ((eq? kind 'todo) (org-agenda-list-todos s 1))
+           ((eq? kind 'flagged) (open-agenda-query! s "Flagged" '(tag "FLAGGED")))
+           ((memq kind '(keyword tags tags-todo search search-todo)) (agenda-dispatch-prompt! s kind))
+           ((and (pair? kind) (eq? (car kind) 'custom))
+            (let ((name (cadr kind)) (view (caddr kind)))
+              (if (org-view-spec? view)
+                  (open-agenda-view! s (string-append "*Org Agenda: " name "*") view #f #f #f)
+                  (open-agenda-query! s name view))))))))
 
 ;; ----- Knowledge graph (org-mem / org-node), auto todo-filetag & capture -----
 
@@ -3283,7 +4115,11 @@ heading, and \\[org-open-at-point] follows links."
            ("C-c C-o" org-open-at-point)
            ("C-c j" org-open-meeting-link)
            ("C-c h" org-habit-log)
-           ("C-c a" org-agenda)
+           ("C-c a" org-agenda-open)
+           ("C-c n a" org-agenda)
+           ("C-c n t" org-agenda-list-todos)
+           ("C-c n m" org-agenda-tags)
+           ("C-c n v" org-agenda-text-search)
            ("C-c c" org-capture)
            ("C-c ?" org-explain-in-agenda)
            ("C-c n" "org-node")

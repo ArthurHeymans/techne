@@ -126,6 +126,43 @@ Keys are looked up in the keymaps of the buffer's modes, most specific
 first, then the profile's. \[describe-key] shows what a key runs and
 where it is bound; \[describe-bindings] shows every key bound here.
 
+* Org agenda
+
+Use =C-c n a= (modal: =SPC n a=) for the dispatcher. =a= opens a
+calendar starting three days before today and spanning ten days by
+default; =t= lists all open TODOs, including undated headings; =m=
+matches tags (for example =+WORK-PAUSED|HOME=) or a Scheme Org query;
+and =s= searches heading and body text. =C-c o A= and =SPC o A= still
+open the agenda directly, showing today the first time. Customize the
+dispatcher's calendar with =org-agenda-span= and =org-agenda-start-offset=.
+Add dispatcher choices via =org-agenda-custom-commands=, a list of
+=(KEY LABEL VIEW)= entries; =VIEW= is an Org query or an =org-view-spec=.
+
+| Keys | In the agenda |
+|------+---------------|
+| =j=, =.=, =f= / =b= | Go to a date, go to today, advance or retreat a span |
+| =d=, =w=, =v= | Day, week, or choose a span including fortnight, month and year |
+| =n= / =p=, =N= / =P= | Move by line or skip to the next or previous item |
+| =C-c C-n= / =C-c C-p= | Move between calendar date headings |
+| =RET=, =TAB=, =C-SPC= | Switch to the source, visit it in another pane, or preview without leaving the agenda |
+| =t= or =C-c C-t= | Choose by a file's =#+TODO= fast keys, or cycle if none are set |
+| =C-c l T= (modal: =SPC m T=) | Pick any TODO state, even without fast keys |
+| =C-c C-s=, =C-c C-d= | Set or clear schedule and deadline |
+| =,=, =+= / =-=, =e=, =:= | Set priority, raise or lower it, set effort, or edit tags |
+| =C-c C-w=, =$= | Refile or archive the source subtree |
+| =/=, =\vert= | Choose filters, or clear them all |
+| =m= / =u=, =*=, =B= | Mark or unmark an item, mark all visible items, or run a bulk action |
+| =s=, =r= / =g= | Save modified Org buffers, refresh this agenda or refresh all |
+| =I= / =O=, =X=, =J=, =R= | Clock in/out, cancel, visit the running clock, or show a clock report |
+| =l=, =C-c h=, =H= | Toggle logs, record a habit completion, or show habit history |
+| =C-c j=, =C-u C-c j= | Open the first meeting link or choose among several |
+
+Agenda actions operate on the original Org heading. Ordinary row edits
+save previously unopened files, but leave already-open buffers modified
+until you save. Refiling across files leaves both buffers modified. If a
+heading changed since the agenda was drawn and cannot be identified by
+its unique ID, refresh before editing it.
+
 * Files and buffers
 
 A buffer is what you switch to: a file, a view the editor makes, the
