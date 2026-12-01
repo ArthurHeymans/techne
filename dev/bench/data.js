@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796107901563,
+  "lastUpdate": 1796107903794,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -71348,6 +71348,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 399283434,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 108632,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b1f91a1f4349bedfe5e0c0d6b74fe4c48dc4b43e",
+          "message": "Merge pull request #438 from ArthurHeymans/org/drawer-folding-parity\n\nFold Org drawers by default and align visibility cycling with Emacs",
+          "timestamp": "2026-12-01T07:47:23+01:00",
+          "tree_id": "9b1deea4f41e8a062cf57b3ab11b49ce99d0f3d3",
+          "url": "https://github.com/ArthurHeymans/techne/commit/b1f91a1f4349bedfe5e0c0d6b74fe4c48dc4b43e"
+        },
+        "date": 1796107903738,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 463541501,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 399282657,
             "unit": "instructions"
           },
           {
