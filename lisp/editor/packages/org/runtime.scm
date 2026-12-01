@@ -141,6 +141,24 @@ for a calendar, or an Org query predicate for a list of headings."
   "Cycle global visibility when `org-cycle` runs before the first heading."
   #:type 'boolean)
 
+(define-option org-startup-folded 'showall
+  "Initial visibility when opening an Org buffer.
+`showall` (default, or `nofold`) shows all headings and text with drawers
+folded, `overview` (or `fold`) shows only top-level headings, `content`
+shows all headings, `show2levels`..`show5levels` show headings up to that
+level, and `showeverything` shows everything including drawers and blocks.
+Per-file `#+STARTUP:` lines override this."
+  #:type '(one-of showall nofold overview fold content showeverything
+                  show2levels show3levels show4levels show5levels))
+
+(define-option org-cycle-hide-drawer-startup #t
+  "Fold Org drawers (`:PROPERTIES:`, `:LOGBOOK:`, etc.) by default on open."
+  #:type 'boolean)
+
+(define-option org-cycle-hide-block-startup #f
+  "Fold Org blocks (`#+begin_...` / `#+end_...`) by default on open."
+  #:type 'boolean)
+
 ;; ----- Faces -----
 
 (define-face org "Org mode text.")
@@ -276,25 +294,55 @@ for a calendar, or an Org query predicate for a list of headings."
 ;;
 ;; Fold state is keyed per view and stores stable heading identities
 ;; (level, title, occurrence) rather than raw byte offsets, so folds
-;; survive edits and external reloads cleanly.
+;; survive edits and external reloads cleanly. Element overrides
+;; ('folded / 'unfolded) are orthogonal to heading visibility, matching
+;; Emacs Org: drawers default to folded (when org-cycle-hide-drawer-startup
+;; is enabled) and stay folded across TAB / S-TAB heading cycling.
 
 (define %org-view-folds (make-hash-table))
 
-(define (view-fold-state v)
-  (let* ((id (view-id v))
-         (st (hash-table-ref/default %org-view-folds id #f)))
-    (if st
-        st
-        (let ((fresh (vector (make-hash-table) (make-hash-table) 'show-all #f)))
-          ;; #(heading-states element-folds global-state cached-folds)
-          (hash-table-set! %org-view-folds id fresh)
-          fresh))))
+(define (org-startup-tokens ol)
+  (append-map
+   (lambda (kv)
+     (if (string=? (car kv) "STARTUP")
+         (map string-downcase (string-split (cdr kv)))
+         '()))
+   (org-outline-keywords ol)))
 
-(define (heading-state-table v) (vector-ref (view-fold-state v) 0))
-(define (element-fold-table v) (vector-ref (view-fold-state v) 1))
-(define (view-global-visibility v) (vector-ref (view-fold-state v) 2))
-(define (set-view-global-visibility! v st) (vector-set! (view-fold-state v) 2 st))
-(define (invalidate-view-folds! v) (vector-set! (view-fold-state v) 3 #f))
+(define (normalize-startup-mode mode)
+  (case mode
+    ((fold) 'overview)
+    ((nofold) 'showall)
+    (else mode)))
+
+;; Return (values startup-mode hide-drawers? hide-blocks?) for document D / outline OL.
+(define (org-effective-startup d ol)
+  (let* ((b (document-buffer d))
+         (mode (normalize-startup-mode (if b (option b 'org-startup-folded) 'showall)))
+         (hide-drawers (if b (option b 'org-cycle-hide-drawer-startup) #t))
+         (hide-blocks (if b (option b 'org-cycle-hide-block-startup) #f))
+         (explicit-drawers? #f)
+         (explicit-blocks? #f))
+    (for-each
+     (lambda (tok)
+       (cond
+         ((or (string=? tok "overview") (string=? tok "fold")) (set! mode 'overview))
+         ((string=? tok "content") (set! mode 'content))
+         ((or (string=? tok "showall") (string=? tok "nofold")) (set! mode 'showall))
+         ((string=? tok "showeverything") (set! mode 'showeverything))
+         ((string=? tok "show2levels") (set! mode 'show2levels))
+         ((string=? tok "show3levels") (set! mode 'show3levels))
+         ((string=? tok "show4levels") (set! mode 'show4levels))
+         ((string=? tok "show5levels") (set! mode 'show5levels))
+         ((string=? tok "hidedrawers") (set! hide-drawers #t) (set! explicit-drawers? #t))
+         ((string=? tok "nohidedrawers") (set! hide-drawers #f) (set! explicit-drawers? #t))
+         ((string=? tok "hideblocks") (set! hide-blocks #t) (set! explicit-blocks? #t))
+         ((string=? tok "nohideblocks") (set! hide-blocks #f) (set! explicit-blocks? #t))))
+     (org-startup-tokens ol))
+    (when (eq? mode 'showeverything)
+      (unless explicit-drawers? (set! hide-drawers #f))
+      (unless explicit-blocks? (set! hide-blocks #f)))
+    (values mode hide-drawers hide-blocks)))
 
 ;; Compute stable identity keys for every heading in OL.
 (define (heading-identity-keys text ol)
@@ -312,6 +360,151 @@ for a calendar, or an Org query predicate for a list of headings."
           (loop (+ i 1)))))
     keys))
 
+(define (clear-hash-table! tbl)
+  (for-each (lambda (k) (hash-table-delete! tbl k)) (hash-table-keys tbl)))
+
+(define (apply-level-visibility! h-tbl ol keys max-level)
+  (clear-hash-table! h-tbl)
+  (let* ((hs (org-outline-headings ol))
+         (len (vector-length hs)))
+    (let loop ((i 0))
+      (when (< i len)
+        (let* ((h (vector-ref hs i))
+               (lvl (org-heading-level h))
+               (pidx (org-heading-parent h))
+               (plvl (if pidx (org-heading-level (vector-ref hs pidx)) 0)))
+          (cond
+            ((and (> lvl max-level) (< plvl max-level))
+             (hash-table-set! h-tbl (vector-ref keys i) 'hidden))
+            ((and (= lvl max-level) (< plvl max-level))
+             (hash-table-set! h-tbl (vector-ref keys i) 'folded))
+            ((< lvl max-level)
+             (hash-table-set! h-tbl (vector-ref keys i) 'body-only))))
+        (loop (+ i 1))))))
+
+(define (apply-startup-visibility-to! st d)
+  (let* ((pair (org-doc-outline d))
+         (text (car pair))
+         (ol (cdr pair))
+         (hs (org-outline-headings ol))
+         (len (vector-length hs))
+         (keys (heading-identity-keys text ol))
+         (h-tbl (vector-ref st 0))
+         (e-tbl (vector-ref st 1)))
+    (clear-hash-table! h-tbl)
+    (clear-hash-table! e-tbl)
+    (let-values (((mode _hd _hb) (org-effective-startup d ol)))
+      (case mode
+        ((overview)
+         (let loop ((i 0))
+           (when (< i len)
+             (when (not (org-heading-parent (vector-ref hs i)))
+               (hash-table-set! h-tbl (vector-ref keys i) 'folded))
+             (loop (+ i 1))))
+         (vector-set! st 2 'overview))
+        ((content)
+         (let loop ((i 0))
+           (when (< i len)
+             (hash-table-set! h-tbl (vector-ref keys i) 'body-only)
+             (loop (+ i 1))))
+         (vector-set! st 2 'contents))
+        ((show2levels) (apply-level-visibility! h-tbl ol keys 2) (vector-set! st 2 'contents))
+        ((show3levels) (apply-level-visibility! h-tbl ol keys 3) (vector-set! st 2 'contents))
+        ((show4levels) (apply-level-visibility! h-tbl ol keys 4) (vector-set! st 2 'contents))
+        ((show5levels) (apply-level-visibility! h-tbl ol keys 5) (vector-set! st 2 'contents))
+        (else
+         (vector-set! st 2 'show-all))))
+    (vector-set! st 3 #f)))
+
+(define (view-fold-state v)
+  (let* ((id (view-id v))
+         (st (hash-table-ref/default %org-view-folds id #f)))
+    (if st
+        st
+        (let ((fresh (vector (make-hash-table) (make-hash-table) 'show-all #f)))
+          ;; #(heading-states element-overrides global-state cached-folds)
+          (hash-table-set! %org-view-folds id fresh)
+          (apply-startup-visibility-to! fresh (view-document v))
+          fresh))))
+
+(define (heading-state-table v) (vector-ref (view-fold-state v) 0))
+(define (element-fold-table v) (vector-ref (view-fold-state v) 1))
+(define (view-global-visibility v) (vector-ref (view-fold-state v) 2))
+(define (set-view-global-visibility! v st) (vector-set! (view-fold-state v) 2 st))
+(define (invalidate-view-folds! v) (vector-set! (view-fold-state v) 3 #f))
+
+;; Return list of (element-key . element) for foldable elements in ELEMS.
+;; Drawers are keyed by (section-key 'drawer DNAME occ) so inserting :PROPERTIES:
+;; above :LOGBOOK: preserves each drawer's fold override independently.
+(define (section-fold-elements elems section-key)
+  (let ((drawer-counts (make-hash-table)))
+    (let loop ((es elems) (b-ord 0) (acc '()))
+      (if (null? es)
+          (reverse acc)
+          (let* ((el (car es))
+                 (kind (org-element-kind el)))
+            (cond
+              ((eq? kind 'drawer)
+               (let* ((dname (car (org-element-data el)))
+                      (occ (hash-table-ref/default drawer-counts dname 0)))
+                 (hash-table-set! drawer-counts dname (+ occ 1))
+                 (loop (cdr es) b-ord (cons (cons (list section-key 'drawer dname occ) el) acc))))
+              ((memq kind '(src-block block))
+               (loop (cdr es) (+ b-ord 1) (cons (cons (list section-key kind b-ord) el) acc)))
+              (else
+               (loop (cdr es) b-ord acc))))))))
+
+(define (element-folded? e-tbl ek kind hide-drawers? hide-blocks?)
+  (let ((ov (hash-table-ref/default e-tbl ek #f)))
+    (cond
+      ((eq? ov 'folded) #t)
+      ((eq? ov 'unfolded) #f)
+      ((eq? kind 'drawer) hide-drawers?)
+      (else hide-blocks?))))
+
+(define (element-fold-range el)
+  (let* ((kind (org-element-kind el))
+         (hdr-end (if (eq? kind 'drawer)
+                      (cadr (org-element-data el))
+                      (list-ref (org-element-data el) 2)))
+         (fold-from (min (+ hdr-end 1) (org-element-end el))))
+    (and (< fold-from (org-element-end el))
+         (list fold-from (org-element-end el)))))
+
+;; Matches Emacs Org: drawers toggle only on their opening `:NAME:` line;
+;; blocks toggle on their opening `#+begin_...` or closing `#+end_...` line.
+;; TAB inside a drawer or block body indents instead of folding.
+(define (point-on-element-toggle-line? el text p)
+  (let ((kind (org-element-kind el))
+        (s (org-element-start el))
+        (e (org-element-end el)))
+    (if (eq? kind 'drawer)
+        (let ((hdr-end (cadr (org-element-data el))))
+          (and (>= p s) (<= p hdr-end)))
+        (let* ((data (org-element-data el))
+               (hdr-end (list-ref data 2))
+               (body-end (list-ref data 4))
+               (end-line-max (if (and (> e 0) (string=? (org-slice-bytes text (- e 1) e) "\n"))
+                                 (- e 1)
+                                 e)))
+          (or (and (>= p s) (<= p hdr-end))
+              (and (>= p body-end) (<= p end-line-max)))))))
+
+(define (collect-section-element-folds d text start end section-key e-tbl hide-drawers? hide-blocks? acc)
+  (if (and (< start end) (or hide-drawers? hide-blocks? (> (hash-table-size e-tbl) 0)))
+      (let loop ((items (section-fold-elements (org-cached-section d text start end) section-key))
+                 (a acc))
+        (if (null? items)
+            a
+            (let* ((ek (caar items))
+                   (el (cdar items))
+                   (kind (org-element-kind el)))
+              (if (element-folded? e-tbl ek kind hide-drawers? hide-blocks?)
+                  (let ((rng (element-fold-range el)))
+                    (loop (cdr items) (if rng (cons rng a) a)))
+                  (loop (cdr items) a)))))
+      acc))
+
 ;; Merge sorted (from to) fold ranges.
 (define (merge-fold-ranges ranges)
   (let ((sorted (sort (filter (lambda (r) (< (car r) (cadr r))) ranges)
@@ -327,71 +520,63 @@ for a calendar, or an Org query predicate for a list of headings."
 
 (define (org-view-folds v)
   (let* ((d (view-document v))
-         (st (hash-table-ref/default %org-view-folds (view-id v) #f)))
-    (if (not st)
-        '()
+         (st (view-fold-state v))
+         (b (document-buffer d))
+         (rev (document-revision d))
+         (ckey (list rev
+                     (if b (option b 'org-startup-folded) 'showall)
+                     (if b (option b 'org-cycle-hide-drawer-startup) #t)
+                     (if b (option b 'org-cycle-hide-block-startup) #f)))
+         (cached (vector-ref st 3)))
+    (if (and cached (equal? (car cached) ckey))
+        (cdr cached)
         (let* ((h-tbl (vector-ref st 0))
-               (e-tbl (vector-ref st 1)))
-          (if (and (= (hash-table-size h-tbl) 0) (= (hash-table-size e-tbl) 0))
-              '()
-              (let* ((rev (document-revision d))
-                     (cached (vector-ref st 3)))
-                (if (and cached (equal? (car cached) rev))
-                    (cdr cached)
-                    (let ((res (let* ((pair (org-doc-outline d))
-                     (text (car pair))
-                     (ol (cdr pair))
-                     (hs (org-outline-headings ol))
-                     (n (vector-length hs))
-                     (keys (heading-identity-keys text ol))
-                     (acc '()))
-                (let loop ((i 0))
-                  (when (< i n)
-                    (let* ((h (vector-ref hs i))
-                           (k (vector-ref keys i))
-                           (mode (hash-table-ref/default h-tbl k #f))
-                           (bstart (org-heading-body-start h))
-                           (sec-end (org-heading-section-end ol h))
-                           (sub-end (org-heading-subtree-end h)))
-                      (cond
-                        ((eq? mode 'folded)
-                         (when (< bstart sub-end)
-                           (set! acc (cons (list bstart sub-end) acc))))
-                        ((eq? mode 'body-only)
-                         (when (< bstart sec-end)
-                           (set! acc (cons (list bstart sec-end) acc))))
-                        ((eq? mode 'children)
-                         ;; Direct children carry their own 'folded state so cycling a child works independently.
-                         (when (< bstart sec-end)
-                           (set! acc (cons (list bstart sec-end) acc))))))
-                    ;; Per-section drawer/block folds only when drawer/block folds exist.
-                    (when (and (> (hash-table-size e-tbl) 0)
-                               (not (eq? (hash-table-ref/default h-tbl (vector-ref keys i) #f) 'folded)))
-                      (let* ((h (vector-ref hs i))
-                             (k (vector-ref keys i))
-                             (bstart (org-heading-body-start h))
-                             (sec-end (org-heading-section-end ol h)))
-                        (when (< bstart sec-end)
-                          (let ((elems (org-cached-section d text bstart sec-end)))
-                            (let eloop ((es elems) (ord 0))
-                              (when (pair? es)
-                                (let* ((el (car es))
-                                       (kind (org-element-kind el)))
-                                  (if (memq kind '(drawer src-block block))
-                                      (begin
-                                        (when (hash-table-ref/default e-tbl (list k kind ord) #f)
-                                          (let* ((hdr-end (if (eq? kind 'drawer)
-                                                              (cadr (org-element-data el))
-                                                              (list-ref (org-element-data el) 2)))
-                                                 (fold-from (min (+ hdr-end 1) (org-element-end el))))
-                                            (when (< fold-from (org-element-end el))
-                                              (set! acc (cons (list fold-from (org-element-end el)) acc)))))
-                                        (eloop (cdr es) (+ ord 1)))
-                                      (eloop (cdr es) ord)))))))))
-                    (loop (+ i 1))))
-                (merge-fold-ranges acc))))
-                      (vector-set! st 3 (cons rev res))
-                      res))))))))
+               (e-tbl (vector-ref st 1))
+               (pair (org-doc-outline d))
+               (text (car pair))
+               (ol (cdr pair)))
+          (let-values (((_mode hide-drawers? hide-blocks?) (org-effective-startup d ol)))
+            (let ((res
+                   (if (and (= (hash-table-size h-tbl) 0)
+                            (= (hash-table-size e-tbl) 0)
+                            (not hide-drawers?)
+                            (not hide-blocks?))
+                       '()
+                       (let* ((hs (org-outline-headings ol))
+                              (n (vector-length hs))
+                              (keys (heading-identity-keys text ol))
+                              (first-h-start (if (> n 0)
+                                                 (org-heading-start (vector-ref hs 0))
+                                                 (org-utf8-length text)))
+                              (acc (collect-section-element-folds
+                                    d text 0 first-h-start 'zeroth e-tbl hide-drawers? hide-blocks? '())))
+                         (let loop ((i 0) (acc acc))
+                           (if (>= i n)
+                               (merge-fold-ranges acc)
+                               (let* ((h (vector-ref hs i))
+                                      (k (vector-ref keys i))
+                                      (mode (hash-table-ref/default h-tbl k #f))
+                                      (bstart (org-heading-body-start h))
+                                      (sec-end (org-heading-section-end ol h))
+                                      (sub-end (org-heading-subtree-end h))
+                                      (acc (cond
+                                             ((eq? mode 'hidden)
+                                              (let ((hstart (org-heading-start h)))
+                                                (if (< hstart sub-end) (cons (list hstart sub-end) acc) acc)))
+                                             ((eq? mode 'folded)
+                                              (if (< bstart sub-end) (cons (list bstart sub-end) acc) acc))
+                                             ((eq? mode 'body-only)
+                                              (if (< bstart sec-end) (cons (list bstart sec-end) acc) acc))
+                                             ;; 'children leaves the heading's own body visible (matching Emacs Org);
+                                             ;; direct children carry their own 'folded state.
+                                             (else acc)))
+                                      (acc (if (or (eq? mode 'hidden) (eq? mode 'folded) (eq? mode 'body-only))
+                                               acc
+                                               (collect-section-element-folds
+                                                d text bstart sec-end k e-tbl hide-drawers? hide-blocks? acc))))
+                                 (loop (+ i 1) acc))))))))
+              (vector-set! st 3 (cons ckey res))
+              res))))))
 
 (define (pos-hidden-in? folds pos)
   (any (lambda (f) (and (<= (car f) pos) (< pos (cadr f)))) folds))
@@ -907,12 +1092,53 @@ default is Doom Emacs's, as its `org-todo-keyword-faces`."
 
 ;; ----- Visibility cycling & reveal commands -----
 
+(define (toggle-element-fold! s v d ol ek el)
+  (let ((e-tbl (element-fold-table v))
+        (kind (org-element-kind el)))
+    (let-values (((_mode hide-drawers? hide-blocks?) (org-effective-startup d ol)))
+      (let ((folded? (element-folded? e-tbl ek kind hide-drawers? hide-blocks?)))
+        (hash-table-set! e-tbl ek (if folded? 'unfolded 'folded))
+        (invalidate-view-folds! v)
+        (unless folded? (normalize-point-visible! s))
+        (message! s (if folded? "Unfolded" "Folded"))))))
+
+(define (unfold-all-including-drawers! v d text ol)
+  (let* ((h-tbl (heading-state-table v))
+         (e-tbl (element-fold-table v))
+         (hs (org-outline-headings ol))
+         (n (vector-length hs))
+         (keys (heading-identity-keys text ol))
+         (first-h-start (if (> n 0) (org-heading-start (vector-ref hs 0)) (org-utf8-length text))))
+    (clear-hash-table! h-tbl)
+    (when (> first-h-start 0)
+      (for-each (lambda (item) (hash-table-set! e-tbl (car item) 'unfolded))
+                (section-fold-elements (org-cached-section d text 0 first-h-start) 'zeroth)))
+    (let loop ((i 0))
+      (when (< i n)
+        (let* ((h (vector-ref hs i))
+               (bstart (org-heading-body-start h))
+               (sec-end (org-heading-section-end ol h)))
+          (when (< bstart sec-end)
+            (for-each (lambda (item) (hash-table-set! e-tbl (car item) 'unfolded))
+                      (section-fold-elements (org-cached-section d text bstart sec-end) (vector-ref keys i)))))
+        (loop (+ i 1))))
+    (set-view-global-visibility! v 'show-all)
+    (invalidate-view-folds! v)))
+
+(define (find-toggle-element-at d text start end section-key p)
+  (and (< start end)
+       (find (lambda (item) (point-on-element-toggle-line? (cdr item) text p))
+             (section-fold-elements (org-cached-section d text start end) section-key))))
+
 (define-command (org-cycle s n)
   "Cycle visibility of the Org headline, drawer, or block at point.
 Matches Emacs Org: cycles a subtree only on its headline, toggles
-drawers/blocks on their lines, aligns tables, and leaves plain body
-lines unfolded. Use `org-shifttab` (`S-TAB`) for global cycling."
-  (let* ((v (session-view s))
+drawers on their opening line and blocks on their delimiter lines,
+aligns tables, and indents plain body / drawer-body / block-body lines.
+With \\[universal-argument] cycles global visibility; with two resets to
+startup visibility; with three unfolds everything including drawers."
+  (let* ((raw (current-prefix s))
+         (v (session-view s))
          (d (doc s))
          (pair (org-doc-outline d))
          (text (car pair))
@@ -920,16 +1146,42 @@ lines unfolded. Use `org-shifttab` (`S-TAB`) for global cycling."
          (p (point s))
          (h (org-heading-at ol p)))
     (cond
+      ((equal? raw '(4))
+       (org-shifttab s 1))
+      ((equal? raw '(16))
+       (apply-startup-visibility-to! (view-fold-state v) d)
+       (normalize-point-visible! s)
+       (message! s "Startup visibility"))
+      ((equal? raw '(64))
+       (unfold-all-including-drawers! v d text ol)
+       (message! s "Entire buffer visible, including drawers"))
       ((let ((edits (org-edit-align-table text ol p)))
          (and (pair? edits) edits))
        => (lambda (edits)
             (org-apply-session-edits! s edits)
             (message! s "Aligned table")))
       ((not h)
-       (if (and (option (current-buffer s) 'org-cycle-global-at-bob)
-                (> (vector-length (org-outline-headings ol)) 0))
-           (org-shifttab s n)
-           (message! s "Use S-TAB for global visibility cycling")))
+       (let* ((hs (org-outline-headings ol))
+              (first-h-start (if (> (vector-length hs) 0)
+                                 (org-heading-start (vector-ref hs 0))
+                                 (org-utf8-length text)))
+              (on-elem (find-toggle-element-at d text 0 first-h-start 'zeroth p))
+              (in-elem? (and (not on-elem)
+                             (< 0 first-h-start)
+                             (any (lambda (item)
+                                    (let ((el (cdr item)))
+                                      (and (<= (org-element-start el) p) (< p (org-element-end el)))))
+                                  (section-fold-elements (org-cached-section d text 0 first-h-start) 'zeroth)))))
+         (cond
+           (on-elem
+            (toggle-element-fold! s v d ol (car on-elem) (cdr on-elem)))
+           (in-elem?
+            (run-command s 'indent-for-tab-command n #:operation #f))
+           ((and (option (current-buffer s) 'org-cycle-global-at-bob)
+                 (> (vector-length hs) 0))
+            (org-shifttab s n))
+           (else
+            (message! s "Use S-TAB for global visibility cycling")))))
       (else
        (let* ((keys (heading-identity-keys text ol))
               (hk (vector-ref keys (org-heading-index h)))
@@ -939,64 +1191,47 @@ lines unfolded. Use `org-shifttab` (`S-TAB`) for global cycling."
               (sec-end (org-heading-section-end ol h))
               (sub-end (org-heading-subtree-end h))
               (on-headline? (and (>= p hstart) (<= p hlen-end)))
-              (e-tbl (element-fold-table v))
-              (h-tbl (heading-state-table v)))
-         (let ((on-elem
-                (and (not on-headline?) (>= p bstart) (< p sec-end)
-                     (let loop ((es (org-cached-section d text bstart sec-end)) (ord 0))
-                       (if (null? es)
-                           #f
-                           (let* ((el (car es))
-                                  (kind (org-element-kind el)))
-                             (if (memq kind '(drawer src-block block))
-                                 (if (and (<= (org-element-start el) p) (< p (org-element-end el)))
-                                     (cons (list hk kind ord) el)
-                                     (loop (cdr es) (+ ord 1)))
-                                 (loop (cdr es) ord))))))))
-           (cond
-             (on-elem
-              (let* ((ek (car on-elem))
-                     (folded? (hash-table-ref/default e-tbl ek #f)))
-                (if folded?
-                    (begin (hash-table-delete! e-tbl ek) (invalidate-view-folds! v) (message! s "Unfolded"))
-                    (begin (hash-table-set! e-tbl ek #t)
-                           (invalidate-view-folds! v)
-                           (normalize-point-visible! s)
-                           (message! s "Folded")))))
-             ((not on-headline?)
-              ;; Plain body line: match Emacs Org default (do not fold the enclosing heading).
-              (indent-for-tab-command s n))
-             ((>= bstart sub-end)
-              (message! s "EMPTY ENTRY"))
-             (else
-              (let* ((cur (hash-table-ref/default h-tbl hk #f))
-                     (children (org-heading-children ol h))
-                     (has-children? (pair? children))
-                     (next (cond
-                             ((not cur) 'folded)
-                             ((and (eq? cur 'folded) has-children?) 'children)
-                             (else #f))))
-                (if next
-                    (hash-table-set! h-tbl hk next)
-                    (hash-table-delete! h-tbl hk))
-                (when (eq? next 'children)
-                  ;; Mark each direct child folded so cycling a child works independently.
-                  (for-each (lambda (c)
-                              (hash-table-set! h-tbl (vector-ref keys (org-heading-index c)) 'folded))
-                            children))
-                (when (not next)
-                  (let* ((hs (org-outline-headings ol))
-                         (nlen (vector-length hs)))
-                    (let clear ((i (+ (org-heading-index h) 1)))
-                      (when (and (< i nlen) (< (org-heading-start (vector-ref hs i)) sub-end))
-                        (hash-table-delete! h-tbl (vector-ref keys i))
-                        (clear (+ i 1))))))
-                (invalidate-view-folds! v)
-                (normalize-point-visible! s)
-                (message! s (case next
-                              ((folded) "FOLDED")
-                              ((children) "CHILDREN")
-                              (else "SUBTREE"))))))))))))
+              (h-tbl (heading-state-table v))
+              (at-sec-eof? (and (= p sec-end) (= sec-end (org-utf8-length text))))
+              (on-elem (and (not on-headline?) (>= p bstart) (or (< p sec-end) at-sec-eof?)
+                            (find-toggle-element-at d text bstart sec-end hk p))))
+         (cond
+           (on-elem
+            (toggle-element-fold! s v d ol (car on-elem) (cdr on-elem)))
+           ((not on-headline?)
+            ;; Plain body, drawer interior, or block interior: indent instead of folding.
+            (run-command s 'indent-for-tab-command n #:operation #f))
+           ((>= bstart sub-end)
+            (message! s "EMPTY ENTRY"))
+           (else
+            (let* ((cur (hash-table-ref/default h-tbl hk #f))
+                   (children (org-heading-children ol h))
+                   (has-children? (pair? children))
+                   (next (cond
+                           ((not cur) 'folded)
+                           ((and (eq? cur 'folded) has-children?) 'children)
+                           (else #f))))
+              (if next
+                  (hash-table-set! h-tbl hk next)
+                  (hash-table-delete! h-tbl hk))
+              (when (eq? next 'children)
+                ;; Mark each direct child folded so cycling a child works independently.
+                (for-each (lambda (c)
+                            (hash-table-set! h-tbl (vector-ref keys (org-heading-index c)) 'folded))
+                          children))
+              (when (not next)
+                (let* ((hs (org-outline-headings ol))
+                       (nlen (vector-length hs)))
+                  (let clear ((i (+ (org-heading-index h) 1)))
+                    (when (and (< i nlen) (< (org-heading-start (vector-ref hs i)) sub-end))
+                      (hash-table-delete! h-tbl (vector-ref keys i))
+                      (clear (+ i 1))))))
+              (invalidate-view-folds! v)
+              (normalize-point-visible! s)
+              (message! s (case next
+                            ((folded) "FOLDED")
+                            ((children) "CHILDREN")
+                            (else "SUBTREE")))))))))))
 
 (define (buffer-in-overview? hs keys h-tbl)
   (let ((len (vector-length hs)))
@@ -1021,65 +1256,85 @@ lines unfolded. Use `org-shifttab` (`S-TAB`) for global cycling."
              (else #f))))))
 
 (define-command (org-shifttab s n)
-  "Cycle global visibility of all headings: OVERVIEW -> CONTENTS -> SHOW ALL."
-  (let* ((v (session-view s))
+  "Cycle global visibility of all headings: OVERVIEW -> CONTENTS -> SHOW ALL.
+With a numeric prefix N, show headings up to level N. Drawers keep their
+folded state across global cycling, matching Emacs Org."
+  (let* ((raw (current-prefix s))
+         (v (session-view s))
          (pair (org-doc-outline (doc s)))
          (text (car pair))
          (ol (cdr pair))
          (hs (org-outline-headings ol))
          (len (vector-length hs))
          (keys (heading-identity-keys text ol))
-         (h-tbl (heading-state-table v))
-         (next (cond
-                 ((buffer-in-overview? hs keys h-tbl) 'contents)
-                 ((buffer-in-contents? hs keys h-tbl) 'show-all)
-                 (else 'overview))))
-    (for-each (lambda (k) (hash-table-delete! h-tbl k)) (hash-table-keys h-tbl))
-    (case next
-      ((overview)
-       (let loop ((i 0))
-         (when (< i len)
-           (let ((h (vector-ref hs i)))
-             (when (not (org-heading-parent h))
-               (hash-table-set! h-tbl (vector-ref keys i) 'folded)))
-           (loop (+ i 1)))))
-      ((contents)
-       (let loop ((i 0))
-         (when (< i len)
-           (hash-table-set! h-tbl (vector-ref keys i) 'body-only)
-           (loop (+ i 1)))))
-      ((show-all)
-       (let ((e-tbl (element-fold-table v)))
-         (for-each (lambda (k) (hash-table-delete! e-tbl k)) (hash-table-keys e-tbl)))))
-    (set-view-global-visibility! v next)
-    (invalidate-view-folds! v)
-    (normalize-point-visible! s)
-    (message! s (case next
-                  ((overview) "OVERVIEW")
-                  ((contents) "CONTENTS")
-                  (else "SHOW ALL")))))
+         (h-tbl (heading-state-table v)))
+    (if (and (integer? raw) (>= raw 1))
+        (begin
+          (apply-level-visibility! h-tbl ol keys raw)
+          (set-view-global-visibility! v 'contents)
+          (invalidate-view-folds! v)
+          (normalize-point-visible! s)
+          (message! s (string-append "CONTENTS (" (number->string raw) " levels)")))
+        (let ((next (cond
+                      ((buffer-in-overview? hs keys h-tbl) 'contents)
+                      ((buffer-in-contents? hs keys h-tbl) 'show-all)
+                      (else 'overview))))
+          (clear-hash-table! h-tbl)
+          (case next
+            ((overview)
+             (let loop ((i 0))
+               (when (< i len)
+                 (let ((h (vector-ref hs i)))
+                   (when (not (org-heading-parent h))
+                     (hash-table-set! h-tbl (vector-ref keys i) 'folded)))
+                 (loop (+ i 1)))))
+            ((contents)
+             (let loop ((i 0))
+               (when (< i len)
+                 (hash-table-set! h-tbl (vector-ref keys i) 'body-only)
+                 (loop (+ i 1)))))
+            ((show-all) #t))
+          (set-view-global-visibility! v next)
+          (invalidate-view-folds! v)
+          (normalize-point-visible! s)
+          (message! s (case next
+                        ((overview) "OVERVIEW")
+                        ((contents) "CONTENTS")
+                        (else "SHOW ALL")))))))
 
 (define-command (org-reveal s n)
   "Unfold any Org folds hiding point in the current view."
   (let* ((v (session-view s))
-         (pair (org-doc-outline (doc s)))
+         (d (doc s))
+         (pair (org-doc-outline d))
          (text (car pair))
          (ol (cdr pair))
+         (hs (org-outline-headings ol))
          (keys (heading-identity-keys text ol))
          (h-tbl (heading-state-table v))
          (e-tbl (element-fold-table v))
-         (h (org-heading-at ol (point s))))
+         (p (point s))
+         (h (org-heading-at ol p)))
     (when h
       (let loop ((cur h))
         (when cur
           (hash-table-delete! h-tbl (vector-ref keys (org-heading-index cur)))
-          (loop (and (org-heading-parent cur) (vector-ref (org-outline-headings ol) (org-heading-parent cur))))))
-      (invalidate-view-folds! v)
-      (let ((hk (vector-ref keys (org-heading-index h))))
-        (for-each (lambda (ek)
-                    (when (and (pair? ek) (equal? (car ek) hk))
-                      (hash-table-delete! e-tbl ek)))
-                  (hash-table-keys e-tbl))))
+          (loop (and (org-heading-parent cur) (vector-ref hs (org-heading-parent cur)))))))
+    (let* ((sec-start (if h (org-heading-body-start h) 0))
+           (sec-end (if h
+                        (org-heading-section-end ol h)
+                        (if (> (vector-length hs) 0)
+                            (org-heading-start (vector-ref hs 0))
+                            (org-utf8-length text))))
+           (sec-key (if h (vector-ref keys (org-heading-index h)) 'zeroth)))
+      (when (< sec-start sec-end)
+        (for-each (lambda (item)
+                    (let ((ek (car item))
+                          (el (cdr item)))
+                      (when (and (<= (org-element-start el) p) (< p (org-element-end el)))
+                        (hash-table-set! e-tbl ek 'unfolded))))
+                  (section-fold-elements (org-cached-section d text sec-start sec-end) sec-key))))
+    (invalidate-view-folds! v)
     (message! s "Revealed")))
 
 ;; ----- External-change handling & dirty-safe auto-revert -----
