@@ -50,7 +50,7 @@ use std::{
 
 use glyphon::Buffer;
 use techne_editor::{
-    attach::{Link, Target},
+    attach::{FrontendArgs, Link, Target},
     host::{Event, File, Host},
     present::{Color, CursorShape, Input, Output, Slant, Style, StyleId, Underline, Weight},
     server,
@@ -71,23 +71,11 @@ use crate::{
 };
 
 struct Args {
-    /// Without one, the editor starts on an empty *scratch* buffer.
-    path: Option<PathBuf>,
-    profile: String,
+    common: FrontendArgs,
     bench: Option<usize>,
     load: bool,
     font: String,
     size: f32,
-    /// Show the file in the editor running, if there is one (`server`).
-    open: bool,
-    /// Return once the file opened is done with.
-    wait: bool,
-    /// Be a window on the editor running, not an editor.
-    attach: bool,
-    /// The editor's machine, through ssh, when it is not this one.
-    ssh: Option<String>,
-    /// Start an editor to attach to when none runs.
-    start: bool,
     screenshot: Option<PathBuf>,
     record: Option<PathBuf>,
     stop_recording: bool,
@@ -105,17 +93,11 @@ Recording saves timestamped PNG frames plus recording.scm (default: 100 frames, 
 
 fn args(args: Vec<String>) -> Result<Args, String> {
     let mut a = Args {
-        path: None,
-        profile: "emacs".into(),
+        common: FrontendArgs::default(),
         bench: None,
         load: false,
         font: "monospace".into(),
         size: 15.0,
-        open: false,
-        wait: false,
-        attach: false,
-        ssh: None,
-        start: false,
         screenshot: None,
         record: None,
         stop_recording: false,
@@ -124,40 +106,35 @@ fn args(args: Vec<String>) -> Result<Args, String> {
     };
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
+        if a.common.parse_flag(&arg, &mut it, USAGE)? {
+            continue;
+        }
         match arg.as_str() {
             "--screenshot" => a.screenshot = Some(PathBuf::from(it.next().ok_or(USAGE)?)),
             "--record" => a.record = Some(PathBuf::from(it.next().ok_or(USAGE)?)),
             "--stop-recording" => a.stop_recording = true,
             "--record-frames" => a.record_frames = it.next().and_then(|n| n.parse().ok()).ok_or(USAGE)?,
             "--record-interval" => a.record_interval = it.next().and_then(|n| n.parse().ok()).ok_or(USAGE)?,
-            "--modal" => a.profile = "modal".into(),
             "--load" => a.load = true,
-            "--open" => a.open = true,
-            "--wait" => (a.open, a.wait) = (true, true),
-            "--attach" => a.attach = true,
-            "--ssh" => (a.attach, a.ssh) = (true, Some(it.next().ok_or(USAGE)?)),
-            "--start" => a.start = true,
             "--bench" => a.bench = Some(it.next().and_then(|n| n.parse().ok()).ok_or(USAGE)?),
             "--font" => a.font = it.next().ok_or(USAGE)?,
             "--size" => a.size = it.next().and_then(|n| n.parse().ok()).ok_or(USAGE)?,
             "-h" | "--help" => return Err(USAGE.into()),
-            _ if a.path.is_none() && !arg.starts_with("--") => a.path = Some(PathBuf::from(arg)),
+            _ if a.common.path.is_none() && !arg.starts_with("--") => a.common.path = Some(PathBuf::from(arg)),
             _ => return Err(USAGE.into()),
         }
     }
+    a.common.validate(USAGE)?;
     let controls = a.screenshot.is_some() as u8 + a.record.is_some() as u8 + a.stop_recording as u8;
     if controls > 1
-        || (controls > 0 && (a.path.is_some() || a.open || a.bench.is_some() || a.load))
+        || (controls > 0 && (a.common.path.is_some() || a.common.open || a.bench.is_some() || a.load))
         || !(1..=300).contains(&a.record_frames)
         || !(50..=10000).contains(&a.record_interval)
         || (a.record.is_none() && (a.record_frames != 100 || a.record_interval != 100))
     {
         return Err(USAGE.into());
     }
-    if a.open && a.path.is_none() {
-        return Err(USAGE.into());
-    }
-    if (a.attach && (controls > 0 || a.open || a.bench.is_some() || a.load)) || (a.start && !a.attach) {
+    if a.common.attach && (controls > 0 || a.bench.is_some() || a.load) {
         return Err(USAGE.into());
     }
     Ok(a)
@@ -274,6 +251,30 @@ fn minibuffer_run_style(snap: &techne_editor::present::Snapshot, run: &techne_ed
     if selected { style.patch(&snap.style(snap.chrome.selected)) } else { style }
 }
 
+/// Convert a presentation `Color` to an `Rgb`.
+fn rgb(c: Color) -> Rgb {
+    Rgb(c.rgb[0], c.rgb[1], c.rgb[2])
+}
+
+/// Resolve a style's foreground colour over a fallback.
+fn style_fg(snap: &techne_editor::present::Snapshot, id: StyleId, fallback: Rgb) -> Rgb {
+    snap.style(id).fg.map(rgb).unwrap_or(fallback)
+}
+
+/// Shared immutable state for chrome overlay helpers during `App::draw`.
+struct DrawCx<'a, 'l> {
+    screen: &'a Screen,
+    layout: &'l Layout,
+    labels: &'a HashMap<String, Buffer>,
+    snap: &'a techne_editor::present::Snapshot,
+    win_w: f32,
+    pad: f32,
+    lh: f32,
+    scale: f32,
+    frame_bg: Rgb,
+    frame_fg: Rgb,
+}
+
 /// The width of a shaped label.
 fn line_width(b: &Buffer) -> f32 {
     b.layout_runs().map(|r| r.line_w).fold(0.0, f32::max)
@@ -387,8 +388,7 @@ impl App {
         // fallback, resolved here because every piece and rectangle is
         // one colour. Weight, slant, family and height shape the text
         // (`screen::shape_runs`).
-        let rgb = |c: Color| Rgb(c.rgb[0], c.rgb[1], c.rgb[2]);
-        let fg_of = |id: StyleId, fallback: Rgb| snap.style(id).fg.map(rgb).unwrap_or(fallback);
+        let fg_of = |id: StyleId, fallback: Rgb| style_fg(snap, id, fallback);
         let default = snap.panes.first().map(|p| snap.style(p.default)).unwrap_or_default();
         let frame_fg = default.fg.map(rgb).unwrap_or(FALLBACK_FG);
         let frame_bg = default.bg.map(rgb).unwrap_or(FALLBACK_BG);
@@ -691,167 +691,11 @@ impl App {
                 });
             }
         }
-        // In-buffer completion's popup: below the line of the text it
-        // completes, aligned with its start (above when there is more room
-        // there), over the pane's text.
-        if let Some(c) = &snap.completion
-            && let Some((pane, shown)) = snap.panes.iter().zip(&self.screen.shown).find(|(p, _)| p.view == c.view)
-            && let Some(caret) = layout::caret(&self.layout, &shown.placed, &pane.text, c.at)
-        {
-            let (area, cw) = (shown.area, self.layout.char_width());
-            let w = |t: &str| self.labels.get(t).map_or(0.0, line_width);
-            let columns = c.rows.iter().map(|r| r.columns.len()).max().unwrap_or(0);
-            let stops: Vec<f32> = (0..columns)
-                .scan(cw * 0.5, |x, k| {
-                    let stop = *x;
-                    *x += c
-                        .rows
-                        .iter()
-                        .filter_map(|r| r.columns.get(k))
-                        .map(|runs| runs.iter().map(|r| w(&r.text)).sum::<f32>())
-                        .fold(0.0, f32::max)
-                        + 2.0 * cw;
-                    Some(stop)
-                })
-                .collect();
-            let ends = c
-                .rows
-                .iter()
-                .filter_map(|r| Some(stops[r.columns.len().checked_sub(1)?] + r.columns.last()?.iter().map(|r| w(&r.text)).sum::<f32>()));
-            let width = (ends.fold(0.0, f32::max) + cw * 0.5).max(15.0 * cw).min(win_w - 2.0 * pad);
-            let x = (pad + area.text_left() + caret.x).min(win_w - pad - width).max(0.0);
-            let (below, above) = (((area.text - caret.y - lh) / lh).floor().max(0.0) as usize, (caret.y / lh).floor() as usize);
-            let n = c.rows.len().min(below.max(above));
-            let top = if n <= below || below >= above { area.top + caret.y + lh } else { area.top + caret.y - n as f32 * lh };
-            let hole = Rect { x, y: top, w: width, h: n as f32 * lh };
-            pieces = pieces.into_iter().flat_map(|p| p.clip.minus(hole).into_iter().map(move |clip| Piece { clip, ..p })).collect();
-            let popup = snap.style(snap.chrome.completion);
-            let popup_fg = popup.fg.map(rgb).unwrap_or(frame_fg);
-            rects.push((hole, popup.bg.map(rgb).unwrap_or(frame_bg)));
-            for (i, row) in c.rows.iter().take(n).enumerate() {
-                let line = Rect { y: top + i as f32 * lh, h: lh, ..hole };
-                if c.selected == Some(i) {
-                    let chosen = popup.patch(&snap.style(snap.chrome.completion_selected));
-                    rects.push((line, chosen.bg.map(rgb).unwrap_or(frame_bg)));
-                }
-                for (runs, &stop) in row.columns.iter().zip(&stops) {
-                    runs.iter().fold(x + stop, |at, run| {
-                        let run_style = run.style.map(|id| snap.style(id)).unwrap_or_default();
-                        let effective = if c.selected == Some(i) {
-                            popup.patch(&run_style).patch(&snap.style(snap.chrome.completion_selected))
-                        } else {
-                            popup.patch(&run_style)
-                        };
-                        let color = effective.fg.map(rgb).unwrap_or(popup_fg);
-                        pieces.push(Piece { source: Source::Label(&run.text), left: at, top: line.y, clip: line, color });
-                        at + w(&run.text)
-                    });
-                }
-            }
-        }
-        if let Some(m) = &snap.minibuffer {
-            let top = self.screen.minibuffer_top(&self.layout);
-            let w = |t: &str| self.labels.get(t).map_or(0.0, line_width);
-            let line = |i: usize| Rect { x: 0.0, y: top + i as f32 * lh, w: win_w, h: lh };
-            fn at(text: &str, left: f32, line: Rect, color: Rgb) -> Piece<'_> {
-                Piece { source: Source::Label(text), left, top: line.y, clip: line, color }
-            }
-            let selected = snap.style(snap.chrome.selected);
-            let selected_bg = selected.bg.map(rgb).unwrap_or(frame_bg);
-            let prompt_key = prompt_key.as_deref().unwrap_or(&m.prompt);
-            let prompt = w(prompt_key);
-            if m.input_selected {
-                rects.push((line(0), selected_bg));
-            }
-            pieces.push(at(prompt_key, pad, line(0), fg_of(snap.chrome.prompt, frame_fg)));
-            pieces.push(at(
-                &m.input,
-                pad + prompt,
-                line(0),
-                if m.input_selected { selected.fg.map(rgb).unwrap_or(frame_fg) } else { frame_fg },
-            ));
-            let caret = prompt + w(&m.input[..m.caret.min(m.input.len())]);
-            let cursor = snap.style(snap.chrome.cursor);
-            rects.push((Rect { x: pad + caret, y: top, w: 2.0 * scale, h: lh }, cursor.bg.or(cursor.fg).map(rgb).unwrap_or(frame_fg)));
-            let lines = ((self.screen.echo_top(&self.layout) - top) / lh).round() as usize;
-            let shown = &m.rows[..m.rows.len().min(lines.saturating_sub(1))];
-            let columns = shown.iter().map(|r| r.columns.len()).max().unwrap_or(0);
-            let run_width = |i, run: &techne_editor::present::Run| {
-                let style = minibuffer_run_style(snap, run, m.selected == Some(i));
-                w(&label_key(&run.text, &style))
-            };
-            let gap = 2.0 * w(" ").max(lh / 3.0);
-            let stops: Vec<f32> = (0..columns)
-                .scan(0.0, |x, c| {
-                    let stop = *x;
-                    *x += shown
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, row)| row.columns.get(c).map(|runs| runs.iter().map(|run| run_width(i, run)).sum::<f32>()))
-                        .fold(0.0, f32::max)
-                        + gap;
-                    Some(stop)
-                })
-                .collect();
-            for (i, row) in shown.iter().enumerate() {
-                if m.selected == Some(i) {
-                    rects.push((line(i + 1), selected_bg));
-                }
-                for (runs, &stop) in row.columns.iter().zip(&stops) {
-                    let mut x = stop;
-                    for run in runs {
-                        let style = minibuffer_run_style(snap, run, m.selected == Some(i));
-                        let shaped = label_key(&run.text, &style);
-                        let (key, _) = self.labels.get_key_value(&shaped).expect("candidate was shaped");
-                        if let Some(bg) = style.bg {
-                            rects.push((Rect { x: pad + x, w: w(key), ..line(i + 1) }, rgb(bg)));
-                        }
-                        pieces.push(at(key, pad + x, line(i + 1), style.fg.map(rgb).unwrap_or(frame_fg)));
-                        x += w(key);
-                    }
-                }
-            }
-        }
-        // which-key: keys right-aligned in their column, " : ", what they do.
-        let (cw, top) = (self.layout.char_width(), self.screen.hints_top(&self.layout));
-        let mut column_left = 0;
-        for column in self.screen.hint_columns(&self.layout) {
-            let keys = column.iter().map(|h| h.key.chars().count()).max().unwrap_or(0);
-            let descriptions = column.iter().map(|h| h.description.chars().count()).max().unwrap_or(0);
-            for (r, h) in column.iter().enumerate() {
-                let y = top + r as f32 * lh;
-                let key = column_left + keys - h.key.chars().count();
-                let line = Rect { x: 0.0, y, w: win_w, h: lh };
-                let at = |text: &'static str, chars: usize, color| Piece {
-                    source: Source::Label(text),
-                    left: pad + chars as f32 * cw,
-                    top: y,
-                    clip: line,
-                    color,
-                };
-                pieces.push(Piece {
-                    source: Source::Label(&h.key),
-                    left: pad + key as f32 * cw,
-                    top: y,
-                    clip: line,
-                    color: fg_of(snap.chrome.which_key_key, frame_fg),
-                });
-                pieces.push(at(" : ", column_left + keys, fg_of(snap.chrome.which_key_separator, frame_fg)));
-                let color = match h.face {
-                    Some(id) => fg_of(id, frame_fg),
-                    None if h.prefix => fg_of(snap.chrome.which_key_group, frame_fg),
-                    None => frame_fg,
-                };
-                pieces.push(Piece {
-                    source: Source::Label(&h.description),
-                    left: pad + (column_left + keys + 3) as f32 * cw,
-                    top: y,
-                    clip: line,
-                    color,
-                });
-            }
-            column_left += keys + 3 + descriptions + techne_editor::hints::GAP;
-        }
+        let cx =
+            DrawCx { screen: &self.screen, layout: &self.layout, labels: &self.labels, snap, win_w, pad, lh, scale, frame_bg, frame_fg };
+        Self::draw_completion(&cx, &mut rects, &mut pieces);
+        Self::draw_minibuffer(&cx, prompt_key.as_deref(), &mut rects, &mut pieces);
+        Self::draw_hints(&cx, &mut pieces);
         let echo = Rect { x: 0.0, y: self.screen.echo_top(&self.layout), w: win_w, h: lh };
         pieces.push(Piece { source: Source::Label(&snap.echo), left: pad, top: echo.y, clip: echo, color: frame_fg });
 
@@ -871,39 +715,215 @@ impl App {
         if renderer.draw(fonts, frame_bg, &rects, &images, &texts, capture) {
             if capture {
                 let readback = renderer.captured.take().unwrap_or_else(|| Err("the renderer did not produce a capture".into()));
-                let snapshot = snap.id;
-                let mut ids = Vec::new();
-                self.captures.retain(|(id, after)| {
-                    if snapshot >= *after {
-                        ids.push(*id);
-                        false
-                    } else {
-                        true
-                    }
-                });
-                let job = capture::Job {
-                    epoch: self.capture_epoch,
-                    ids,
-                    finish: Box::new(move || {
-                        readback.and_then(|r| r.finish()).map(|mut frame| {
-                            frame.snapshot = snapshot;
-                            frame
-                        })
-                    }),
-                };
-                match self.capture_worker.submit(job) {
-                    Ok(()) => self.capture_in_flight = true,
-                    Err(job) => {
-                        for id in job.ids {
-                            self.host.captured(id, Err("capture worker unavailable".into()));
-                        }
-                    }
-                }
+                let snap_id = snap.id;
+                self.finish_capture(snap_id, readback);
             }
             let now = Instant::now();
             self.latency.frame.extend(self.unanswered.drain(..).map(|at| now - at));
         } else {
             renderer.window.request_redraw();
+        }
+    }
+
+    /// In-buffer completion's popup: below the line of the text it completes,
+    /// aligned with its start (above when there is more room there), over the pane's text.
+    fn draw_completion<'a>(cx: &DrawCx<'a, '_>, rects: &mut Vec<(Rect, Rgb)>, pieces: &mut Vec<Piece<'a>>) {
+        let &DrawCx { screen, layout, labels, snap, win_w, pad, lh, frame_bg, frame_fg, .. } = cx;
+        let Some(c) = &snap.completion else { return };
+        let Some((pane, shown)) = snap.panes.iter().zip(&screen.shown).find(|(p, _)| p.view == c.view) else { return };
+        let Some(caret) = layout::caret(layout, &shown.placed, &pane.text, c.at) else { return };
+        let (area, cw) = (shown.area, layout.char_width());
+        let w = |t: &str| labels.get(t).map_or(0.0, line_width);
+        let columns = c.rows.iter().map(|r| r.columns.len()).max().unwrap_or(0);
+        let stops: Vec<f32> = (0..columns)
+            .scan(cw * 0.5, |x, k| {
+                let stop = *x;
+                *x += c
+                    .rows
+                    .iter()
+                    .filter_map(|r| r.columns.get(k))
+                    .map(|runs| runs.iter().map(|r| w(&r.text)).sum::<f32>())
+                    .fold(0.0, f32::max)
+                    + 2.0 * cw;
+                Some(stop)
+            })
+            .collect();
+        let ends = c
+            .rows
+            .iter()
+            .filter_map(|r| Some(stops[r.columns.len().checked_sub(1)?] + r.columns.last()?.iter().map(|r| w(&r.text)).sum::<f32>()));
+        let width = (ends.fold(0.0, f32::max) + cw * 0.5).max(15.0 * cw).min(win_w - 2.0 * pad);
+        let x = (pad + area.text_left() + caret.x).min(win_w - pad - width).max(0.0);
+        let (below, above) = (((area.text - caret.y - lh) / lh).floor().max(0.0) as usize, (caret.y / lh).floor() as usize);
+        let n = c.rows.len().min(below.max(above));
+        let top = if n <= below || below >= above { area.top + caret.y + lh } else { area.top + caret.y - n as f32 * lh };
+        let hole = Rect { x, y: top, w: width, h: n as f32 * lh };
+        *pieces =
+            std::mem::take(pieces).into_iter().flat_map(|p| p.clip.minus(hole).into_iter().map(move |clip| Piece { clip, ..p })).collect();
+        let popup = snap.style(snap.chrome.completion);
+        let popup_fg = popup.fg.map(rgb).unwrap_or(frame_fg);
+        rects.push((hole, popup.bg.map(rgb).unwrap_or(frame_bg)));
+        for (i, row) in c.rows.iter().take(n).enumerate() {
+            let line = Rect { y: top + i as f32 * lh, h: lh, ..hole };
+            if c.selected == Some(i) {
+                let chosen = popup.patch(&snap.style(snap.chrome.completion_selected));
+                rects.push((line, chosen.bg.map(rgb).unwrap_or(frame_bg)));
+            }
+            for (runs, &stop) in row.columns.iter().zip(&stops) {
+                runs.iter().fold(x + stop, |at, run| {
+                    let run_style = run.style.map(|id| snap.style(id)).unwrap_or_default();
+                    let effective = if c.selected == Some(i) {
+                        popup.patch(&run_style).patch(&snap.style(snap.chrome.completion_selected))
+                    } else {
+                        popup.patch(&run_style)
+                    };
+                    let color = effective.fg.map(rgb).unwrap_or(popup_fg);
+                    pieces.push(Piece { source: Source::Label(&run.text), left: at, top: line.y, clip: line, color });
+                    at + w(&run.text)
+                });
+            }
+        }
+    }
+
+    /// Minibuffer prompt, input line, caret, and candidate rows.
+    fn draw_minibuffer<'a>(cx: &DrawCx<'a, '_>, prompt_key: Option<&'a str>, rects: &mut Vec<(Rect, Rgb)>, pieces: &mut Vec<Piece<'a>>) {
+        let &DrawCx { screen, layout, labels, snap, win_w, pad, lh, scale, frame_bg, frame_fg } = cx;
+        let Some(m) = &snap.minibuffer else { return };
+        let top = screen.minibuffer_top(layout);
+        let w = |t: &str| labels.get(t).map_or(0.0, line_width);
+        let line = |i: usize| Rect { x: 0.0, y: top + i as f32 * lh, w: win_w, h: lh };
+        fn at(text: &str, left: f32, line: Rect, color: Rgb) -> Piece<'_> {
+            Piece { source: Source::Label(text), left, top: line.y, clip: line, color }
+        }
+        let selected = snap.style(snap.chrome.selected);
+        let selected_bg = selected.bg.map(rgb).unwrap_or(frame_bg);
+        let prompt_key = prompt_key.unwrap_or(&m.prompt);
+        let prompt = w(prompt_key);
+        if m.input_selected {
+            rects.push((line(0), selected_bg));
+        }
+        pieces.push(at(prompt_key, pad, line(0), style_fg(snap, snap.chrome.prompt, frame_fg)));
+        pieces.push(at(
+            &m.input,
+            pad + prompt,
+            line(0),
+            if m.input_selected { selected.fg.map(rgb).unwrap_or(frame_fg) } else { frame_fg },
+        ));
+        let caret = prompt + w(&m.input[..m.caret.min(m.input.len())]);
+        let cursor = snap.style(snap.chrome.cursor);
+        rects.push((Rect { x: pad + caret, y: top, w: 2.0 * scale, h: lh }, cursor.bg.or(cursor.fg).map(rgb).unwrap_or(frame_fg)));
+        let lines = ((screen.echo_top(layout) - top) / lh).round() as usize;
+        let shown = &m.rows[..m.rows.len().min(lines.saturating_sub(1))];
+        let columns = shown.iter().map(|r| r.columns.len()).max().unwrap_or(0);
+        let run_width = |i, run: &techne_editor::present::Run| {
+            let style = minibuffer_run_style(snap, run, m.selected == Some(i));
+            w(&label_key(&run.text, &style))
+        };
+        let gap = 2.0 * w(" ").max(lh / 3.0);
+        let stops: Vec<f32> = (0..columns)
+            .scan(0.0, |x, c| {
+                let stop = *x;
+                *x += shown
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, row)| row.columns.get(c).map(|runs| runs.iter().map(|run| run_width(i, run)).sum::<f32>()))
+                    .fold(0.0, f32::max)
+                    + gap;
+                Some(stop)
+            })
+            .collect();
+        for (i, row) in shown.iter().enumerate() {
+            if m.selected == Some(i) {
+                rects.push((line(i + 1), selected_bg));
+            }
+            for (runs, &stop) in row.columns.iter().zip(&stops) {
+                let mut x = stop;
+                for run in runs {
+                    let style = minibuffer_run_style(snap, run, m.selected == Some(i));
+                    let shaped = label_key(&run.text, &style);
+                    let (key, _) = labels.get_key_value(&shaped).expect("candidate was shaped");
+                    if let Some(bg) = style.bg {
+                        rects.push((Rect { x: pad + x, w: w(key), ..line(i + 1) }, rgb(bg)));
+                    }
+                    pieces.push(at(key, pad + x, line(i + 1), style.fg.map(rgb).unwrap_or(frame_fg)));
+                    x += w(key);
+                }
+            }
+        }
+    }
+
+    /// which-key: keys right-aligned in their column, " : ", what they do.
+    fn draw_hints<'a>(cx: &DrawCx<'a, '_>, pieces: &mut Vec<Piece<'a>>) {
+        let &DrawCx { screen, layout, snap, win_w, pad, lh, frame_fg, .. } = cx;
+        let (cw, top) = (layout.char_width(), screen.hints_top(layout));
+        let mut column_left = 0;
+        for column in screen.hint_columns(layout) {
+            let keys = column.iter().map(|h| h.key.chars().count()).max().unwrap_or(0);
+            let descriptions = column.iter().map(|h| h.description.chars().count()).max().unwrap_or(0);
+            for (r, h) in column.iter().enumerate() {
+                let y = top + r as f32 * lh;
+                let key = column_left + keys - h.key.chars().count();
+                let line = Rect { x: 0.0, y, w: win_w, h: lh };
+                let at = |text: &'static str, chars: usize, color| Piece {
+                    source: Source::Label(text),
+                    left: pad + chars as f32 * cw,
+                    top: y,
+                    clip: line,
+                    color,
+                };
+                pieces.push(Piece {
+                    source: Source::Label(&h.key),
+                    left: pad + key as f32 * cw,
+                    top: y,
+                    clip: line,
+                    color: style_fg(snap, snap.chrome.which_key_key, frame_fg),
+                });
+                pieces.push(at(" : ", column_left + keys, style_fg(snap, snap.chrome.which_key_separator, frame_fg)));
+                let color = match h.face {
+                    Some(id) => style_fg(snap, id, frame_fg),
+                    None if h.prefix => style_fg(snap, snap.chrome.which_key_group, frame_fg),
+                    None => frame_fg,
+                };
+                pieces.push(Piece {
+                    source: Source::Label(&h.description),
+                    left: pad + (column_left + keys + 3) as f32 * cw,
+                    top: y,
+                    clip: line,
+                    color,
+                });
+            }
+            column_left += keys + 3 + descriptions + techne_editor::hints::GAP;
+        }
+    }
+
+    /// Submit a completed GPU frame readback to the capture worker.
+    fn finish_capture(&mut self, snapshot: u64, readback: Result<render::Readback, String>) {
+        let mut ids = Vec::new();
+        self.captures.retain(|(id, after)| {
+            if snapshot >= *after {
+                ids.push(*id);
+                false
+            } else {
+                true
+            }
+        });
+        let job = capture::Job {
+            epoch: self.capture_epoch,
+            ids,
+            finish: Box::new(move || {
+                readback.and_then(|r| r.finish()).map(|mut frame| {
+                    frame.snapshot = snapshot;
+                    frame
+                })
+            }),
+        };
+        match self.capture_worker.submit(job) {
+            Ok(()) => self.capture_in_flight = true,
+            Err(job) => {
+                for id in job.ids {
+                    self.host.captured(id, Err("capture worker unavailable".into()));
+                }
+            }
         }
     }
 
@@ -940,7 +960,7 @@ impl ApplicationHandler<Wake> for App {
         if self.renderer.is_some() {
             return;
         }
-        let title = format!("techne — {}", self.args.path.as_ref().map_or("*scratch*".into(), |p| p.display().to_string()));
+        let title = format!("techne — {}", self.args.common.path.as_ref().map_or("*scratch*".into(), |p| p.display().to_string()));
         let attrs = Window::default_attributes().with_title(title).with_inner_size(winit::dpi::LogicalSize::new(900.0, 700.0));
         let window = Arc::new(event_loop.create_window(attrs).expect("a window"));
         let scale = window.scale_factor() as f32;
@@ -1118,7 +1138,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
             }
         };
     }
-    if let Some(opened) = args.path.as_deref().filter(|_| args.open).and_then(|p| server::open_running(p, args.wait)) {
+    if let Some(opened) = args.common.path.as_deref().filter(|_| args.common.open).and_then(|p| server::open_running(p, args.common.wait)) {
         if let Err(e) = opened {
             eprintln!("techne: {e}");
             return ExitCode::FAILURE;
@@ -1128,7 +1148,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
     // A benchmark's edits are journaled in a temporary file, so they never
     // turn up as unsaved edits of the real one.
     // Only the runtime owner resolves the file and touches its journal.
-    let file = args.path.clone().filter(|_| !args.attach).map(|path| {
+    let file = args.common.path.clone().filter(|_| !args.common.attach).map(|path| {
         let journal = if args.bench.is_some() {
             std::env::temp_dir().join(format!("techne-bench-{}.journal", std::process::id()))
         } else {
@@ -1161,9 +1181,9 @@ pub fn main(args: Vec<String>) -> ExitCode {
         let _ = tx.send(e);
         let _ = proxy.send_event(Wake::Runtime);
     };
-    let (host, _listener) = if args.attach {
-        let target = args.ssh.clone().map_or(Target::Here, Target::Ssh);
-        match techne_editor::attach::attach_to(&target, args.start, &args.profile, args.path.as_deref(), deliver) {
+    let (host, _listener) = if args.common.attach {
+        let target = args.common.ssh.clone().map_or(Target::Here, Target::Ssh);
+        match techne_editor::attach::attach_to(&target, args.common.start, &args.common.profile, args.common.path.as_deref(), deliver) {
             Ok(remote) => (Link::Remote(remote), None),
             Err(server::OpenError::NotRunning) => {
                 eprintln!("techne: no editor is running to attach to (--start starts one)");
@@ -1175,7 +1195,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
             }
         }
     } else {
-        let host = Host::start(file.clone(), args.profile.clone(), setup, deliver);
+        let host = Host::start(file.clone(), args.common.profile.clone(), setup, deliver);
         // A benchmark's window opens no files for others.
         let listener = args.bench.is_none().then(|| server::listen_for(&host)).flatten();
         (Link::Local(host), listener)

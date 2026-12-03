@@ -18,8 +18,8 @@
 (require "../operations.scm")
 (require "../commands.scm")
 (require "../api.scm")
-(require "../packages/ibuffer.scm")
-(require "../packages/ibuffer/runtime.scm")
+(require "../builtins.scm")
+(require "../../../packages/ibuffer/editor.scm")
 
 (define tmp (string-append (or (get-environment-variable "TMPDIR") "/tmp")
                            "/techne-async-visit-sec-" (number->string (current-milliseconds))))

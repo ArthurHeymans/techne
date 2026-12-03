@@ -74,18 +74,24 @@ commands and actions are checked with the editor's registries."
               (keymap-sequences km)))
 
 ;; Prefixes of the profiles' keymaps, as which-key shows them.
-(define (prefix-problems label km)
+;; FALLBACK, if given, is a companion map (e.g. emacs-map for package-emacs-map)
+;; whose name for the same prefix also satisfies which-key.
+(define (prefix-problems label km [fallback #f])
   (let walk ((km km) (keys '()))
     (append-map (lambda (key)
-                  (let ((b (lookup-key km (list key))))
+                  (let* ((full (append keys (list key)))
+                         (b (lookup-key km (list key))))
                     (if (keymap? b)
-                        (append (if (keymap-name b)
+                        (append (if (or (keymap-name b)
+                                        (and fallback
+                                             (let ((fb (lookup-key fallback full)))
+                                               (and (keymap? fb) (keymap-name fb)))))
                                     '()
                                     (list (make-problem 'keymap label
-                                                        (string-append "Name the prefix " (string-join (append keys (list key)) " ")
+                                                        (string-append "Name the prefix " (string-join full " ")
                                                                        " with `name-prefix!`.")
                                                         #f)))
-                                (walk b (append keys (list key))))
+                                (walk b full))
                         '())))
                 (keymap-keys km))))
 
@@ -98,7 +104,9 @@ commands and actions are checked with the editor's registries."
 Those are its commands, actions, modes, options and hooks, and its
 keymaps: a key bound to something that is no command, a prefix of a
 profile's keymap without a name."
-  (let ((profiles (list (cons 'emacs emacs-map) (cons 'modal modal-map))))
+  (let ((profiles (list (cons 'emacs emacs-map) (cons 'modal modal-map)))
+        (package-maps (list (list 'package-emacs package-emacs-map emacs-map)
+                            (list 'package-modal package-modal-map modal-map))))
     (append (command-problems)
             (action-problems)
             (registry-problems 'mode (mode-names) (lambda (n) (mode-doc (find-mode n))))
@@ -106,9 +114,11 @@ profile's keymap without a name."
             (registry-problems 'hook (hook-names) hook-doc)
             (append-map (lambda (e) (keymap-problems (car e) (cdr e)))
                         (append profiles
+                                (map (lambda (e) (cons (car e) (cadr e))) package-maps)
                                 (list (cons 'minibuffer minibuffer-map) (cons 'file-name file-name-map) (cons 'completion completion-map))
                                 (all-mode-keymaps)))
-            (append-map (lambda (e) (prefix-problems (car e) (cdr e))) profiles))))
+            (append-map (lambda (e) (prefix-problems (car e) (cdr e))) profiles)
+            (append-map (lambda (e) (prefix-problems (car e) (cadr e) (caddr e))) package-maps))))
 
 (define (documentation-problems [modules (loaded-modules)])
   "Return the problems of the documentation of MODULES and the editor's.

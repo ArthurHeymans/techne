@@ -338,7 +338,8 @@ After a yank, it replaces the text yanked."
 ;; Prefix names, as which-key shows them (Doom's for its leader keys).
 (for-each (lambda (n) (name-prefix! emacs-map (car n) (cadr n)))
           '(("C-x" "C-x") ("C-c" "leader") ("C-c c" "code") ("C-c f" "file") ("C-c s" "search")
-            ("C-h" "help") ("M-s" "search")))
+            ("C-h" "help") ("M-g" "goto") ("M-s" "search")))
 (name-prefix! (mode-map 'scheme-mode) "C-c C-d" "documentation")
 (for-each (lambda (n) (name-prefix! modal-map (car n) (cadr n)))
-          '(("SPC" "leader") ("SPC b" "buffer") ("SPC c" "code") ("SPC h" "help") ("z" "scroll") ("SPC f" "file") ("SPC s" "search") ("SPC w" "window")))
+          '(("SPC" "leader") ("SPC b" "buffer") ("SPC c" "code") ("SPC h" "help") ("z" "scroll") ("SPC f" "file") ("SPC s" "search") ("SPC w" "window")
+            ("[" "previous") ("]" "next")))

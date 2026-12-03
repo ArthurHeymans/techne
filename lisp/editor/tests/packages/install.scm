@@ -1,6 +1,8 @@
 (import (techne test))
 (test-file #:ignore #t)
 (require "../../dispatch.scm")
+(require "../../modes.scm")
+(require "../../targets.scm")
 (import (techne editor) (techne package-install) (techne path))
 (provide install-and-use restore-offline)
 (define fixture '(package pkg-test "entry.scm" ((pkg-hello "Say hello.") (pkg-other "Another entry."))
@@ -13,26 +15,49 @@
 (define (bad? f) (guard (e (#t #t)) (f) #f))
 (define (install-and-use tmp)
   (let* ((source (path-join tmp "repo")) (dir (path-join tmp "store")) (spec `(local ,source (tag "v1"))))
-    (for-each (lambda (pair)
-                (let* ((boot (car pair)) (runtime (cadr pair)) (path (package-path (find-package boot))))
-                  (load-package boot path)
-                  (check "bootstrap reload leaves runtime cold" #f (find-package runtime))
-                  (check-true "entry remains advertised" (command-doc boot))))
-              '((ibuffer ibuffer-runtime) (compile compile-runtime)))
-    ;; A built-in in a directory of its own is advertised from its manifest,
-    ;; as what is installed below: no bootstrap is loaded for it.
-    (check "a package directory stays cold" #f (find-package 'mail))
-    (check-true "its identity is reserved" (package-declared? 'mail))
-    (check-true "its command is advertised" (command-doc 'mail))
-    (check "its option is declared early" 'bottom (option #f 'mail-reader-position))
-    (check "its libraries are found, none loaded" #f (and (member "(mail store)" (loaded-modules)) #t))
+    ;; All built-in packages are advertised from their manifests: no bootstrap
+    ;; code runs at start and every package stays cold until used.
+    (for-each (lambda (name)
+                (check (string-append "built-in cold: " (symbol->string name)) #f (find-package name))
+                (check-true (string-append "built-in reserved: " (symbol->string name)) (package-declared? name)))
+              '(compile dired ibuffer vc markdown-preview mail terminal org))
+    (check-true "mail command advertised" (command-doc 'mail))
+    (check "mail option declared early" 'bottom (option #f 'mail-reader-position))
+    (check "compile option directory-safe is #f" #f (option-directory-safe (find-option 'compile-command)))
+    (check "mail libraries found, none loaded" #f (and (member "(mail store)" (loaded-modules)) #t))
+    ;; mode-for-file is pure: resolving .org must not activate org.
+    (check "mode-for-file sees org-mode cold" 'org-mode (mode-for-file "notes.org"))
+    (check "mode-for-file keeps org cold" #f (find-package 'org))
+    ;; copy-directory-name is a core action and must not activate dired.
+    (check-true "directory actions include copy-directory-name"
+                (any (lambda (a) (eq? (action-name a) 'copy-directory-name)) (actions-for 'directory)))
+    (check "copy-directory-name keeps dired cold" #f (find-package 'dired))
+    ;; Package global keys live in package-emacs-map / package-modal-map beneath user bindings.
+    (check "package-emacs-map has dired" 'dired (lookup-key package-emacs-map (kbd "C-x d")))
+    (check "package-modal-map has ibuffer" 'ibuffer (lookup-key package-modal-map (kbd "SPC b i")))
+    ;; Scope-owned name-prefix! restores/clears on scope shutdown.
+    (let ((km (make-keymap)) (s1 (make-scope 'pfx-1)) (s2 (make-scope 'pfx-2)))
+      (with-scope s1 (define-key! km "C-c z a" 'forward-char) (name-prefix! km "C-c z" "first"))
+      (check "prefix named by s1" "first" (keymap-name (lookup-key km (kbd "C-c z"))))
+      (with-scope s2 (name-prefix! km "C-c z" "second"))
+      (check "prefix overridden by s2" "second" (keymap-name (lookup-key km (kbd "C-c z"))))
+      (scope-shutdown! s2)
+      (check "prefix restored after s2 shutdown" "first" (keymap-name (lookup-key km (kbd "C-c z"))))
+      (scope-shutdown! s1))
+    ;; Surviving prefix label is restored when a prefix keymap is pruned and recreated.
+    (let ((km (make-keymap)) (s1 (make-scope 'pfx-rec-1)) (s2 (make-scope 'pfx-rec-2)) (s3 (make-scope 'pfx-rec-3)))
+      (with-scope s1 (define-key! km "C-c w a" 'forward-char))
+      (with-scope s2 (name-prefix! km "C-c w" "windows"))
+      (scope-shutdown! s1)
+      (with-scope s3 (define-key! km "C-c w b" 'backward-char))
+      (check "prefix label survives prune and recreate" "windows" (keymap-name (lookup-key km (kbd "C-c w"))))
+      (scope-shutdown! s3)
+      (scope-shutdown! s2))
     (run-command (current-session) 'ibuffer 1)
-    (let ((runtime (find-package 'ibuffer-runtime)) (override (make-scope 'reload-override)))
+    (let ((runtime (find-package 'ibuffer)) (override (make-scope 'reload-override)))
       (check-true "buffer list activated" runtime)
       (with-scope override (register-command! 'ibuffer "My buffer list." (lambda (s n) 'mine)))
-      (load-package 'ibuffer (package-path (find-package 'ibuffer)))
-      (check "bootstrap reload preserves active runtime" #t (eq? runtime (find-package 'ibuffer-runtime)))
-      (check "user override stays above reloaded declaration" 'mine ((command 'ibuffer) (current-session) 1))
+      (check "user override stays above package" 'mine ((command 'ibuffer) (current-session) 1))
       (scope-shutdown! override)
       (check "active implementation still runs" #t (run-command (current-session) 'ibuffer 1)))
     (check "forge URL" "https://github.com/a/b.git" (package-source-url (parse-package-source '(github "a/b"))))
@@ -107,7 +132,106 @@
       (call-with-output-file file (lambda (p) (display "(import (techne editor))\n(define-command (first-offer s n) \"First.\" n)\n(define-command (another-offer s n) \"Another.\" n)" p)))
       (check "retry corrected package" 9 ((command 'first-offer) (current-session) 9))))
   (install-from-subdirectory tmp)
+  (install-declarative-features tmp)
   (test-failures))
+
+(define (install-declarative-features tmp)
+  (let* ((repo (path-join tmp "decl-repo"))
+         (dir (path-join tmp "decl-store"))
+         (user-scope (make-scope 'user-key-override)))
+    ;; User binds a key in emacs-map BEFORE package install; user must win!
+    (with-scope user-scope (define-key! emacs-map "C-c y y" 'forward-char))
+    (write-file! repo "techne-package.scm"
+      '(package decl-pkg
+        (editor "entry.scm"
+          (commands (decl-run "Run decl."))
+          (modes (decl-mode "Decl mode." #:parent text-mode #:files (".rs")))
+          (actions (decl-kind (decl-act "Act on decl." #:key "a" #:default #t)))
+          (keys
+            (emacs (prefix "C-c y" "yank-decl") ("C-c y y" decl-run) ("C-c y m" decl-mode))
+            (modal (prefix "SPC y" "yank-decl") ("SPC y y" decl-run))))))
+    (write-file! repo "entry.scm"
+      '(import (techne editor))
+      '(define-command (decl-run s n) "Run decl." 'ran-decl)
+      '(define-mode decl-mode "Decl mode." #:parent 'text-mode #:files '(".rs"))
+      '(define-action decl-kind (decl-act s v) #:key "a" #:default #t "Act on decl." (list 'acted v)))
+    (git repo "init" "--quiet")
+    (git repo "add" "techne-package.scm" "entry.scm")
+    (git repo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "decl")
+    (check "install declarative package" 'decl-pkg (package-install! `(local ,repo) #:directory dir))
+    (check "declarative package stays cold" #f (find-package 'decl-pkg))
+    ;; Package mode beats core prog-mode on equal suffix .rs while staying cold.
+    (check "package mode beats core suffix" 'decl-mode (mode-for-file "lib.rs"))
+    (check "still cold after mode-for-file" #f (find-package 'decl-pkg))
+    ;; User override in emacs-map wins over package-emacs-map.
+    (check "user key override wins over package" 'forward-char
+           (cadar (explain-key (current-session) (kbd "C-c y y") 'chord)))
+    (check "unshadowed package key resolves" 'decl-mode
+           (cadar (explain-key (current-session) (kbd "C-c y m") 'chord)))
+    (scope-shutdown! user-scope)
+    (check "after user override removed, package key resolves" 'decl-run
+           (cadar (explain-key (current-session) (kbd "C-c y y") 'chord)))
+    ;; Conflicting package key and suffix are rejected at install.
+    (let ((conflict (path-join tmp "conflict-repo")))
+      (write-file! conflict "entry.scm" '(import (techne editor)) '(define-command (c-cmd s n) "C." n))
+      (write-file! conflict "techne-package.scm"
+        '(package conflict-key (editor "entry.scm" (commands (c-cmd "C.")) (keys (emacs ("C-c y m" c-cmd))))))
+      (git conflict "init" "--quiet")
+      (git conflict "add" "techne-package.scm" "entry.scm")
+      (git conflict "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "ck")
+      (check "reject conflicting global key" #t (bad? (lambda () (package-install! `(local ,conflict) #:directory dir))))
+      (write-file! conflict "techne-package.scm"
+        '(package conflict-pfx (editor "entry.scm" (commands (c-cmd "C.")) (keys (emacs ("C-c y" c-cmd))))))
+      (git conflict "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qam" "cp")
+      (check "reject prefix-vs-leaf key conflict" #t (bad? (lambda () (package-install! `(local ,conflict) #:directory dir))))
+      (write-file! conflict "techne-package.scm"
+        '(package conflict-sfx (editor "entry.scm" (modes (c-mode "C." #:files (".rs"))))))
+      (git conflict "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qam" "cs")
+      (check "reject package-vs-package suffix conflict" #t (bad? (lambda () (package-install! `(local ,conflict) #:directory dir)))))
+    ;; Agent / non-apply invocations must not cold-activate via mode or action offers.
+    (let ((agent-scope (make-scope 'agent-cold-check)))
+      (with-scope agent-scope
+        (define-command (agent-try-mode s)
+          "Try creating a buffer in a cold package mode."
+          #:arguments '() #:expose '(agents)
+          (buffer-mode (make-buffer (doc s) "*agent-rs*" 'decl-mode)))
+        (define-command (agent-try-action s)
+          "Try running a cold package action."
+          #:arguments '() #:expose '(agents)
+          (run-action! s (car (actions-for 'decl-kind)) (target 'decl-kind 7))))
+      (check "agent make-buffer falls back to parent mode" 'text-mode
+             (invoke (current-session) 'agent-try-mode (dict) #:principal "bot"))
+      (check "agent make-buffer leaves package cold" #f (find-package 'decl-pkg))
+      (check "agent action offer is refused" #t
+             (bad? (lambda () (invoke (current-session) 'agent-try-action (dict) #:principal "bot"))))
+      (check "agent action offer leaves package cold" #f (find-package 'decl-pkg))
+      (scope-shutdown! agent-scope))
+    ;; Action offer activates package and runs real action.
+    (let ((a (car (actions-for 'decl-kind))))
+      (check "action offer activates and runs" '(acted 42) (run-action! (current-session) a (target 'decl-kind 42)))
+      (check-true "package activated by action" (find-package 'decl-pkg)))
+    ;; A reload whose runtime mode metadata disagrees with manifest fails and keeps generation 1.
+    (let ((gen1 (find-package 'decl-pkg))
+          (entry (package-path (find-package 'decl-pkg))))
+      (call-with-output-file entry
+        (lambda (p)
+          (display "(import (techne editor))
+(define-command (decl-run s n) \"Run decl.\" 'v2)
+(define-mode decl-mode \"Decl mode.\" #:parent 'text-mode #:files '(\".wrong\"))
+(define-action decl-kind (decl-act s v) #:key \"a\" #:default #t \"Act on decl.\" (list 'acted v))" p)))
+      (check "mismatched mode metadata rejected on reload" #t (bad? (lambda () (load-package 'decl-pkg entry))))
+      (check "failed reload keeps previous generation" #t (eq? gen1 (find-package 'decl-pkg))))
+    ;; Unload and re-activate via buffer mode assignment (restore valid entry first).
+    (call-with-output-file (package-path (find-package 'decl-pkg))
+      (lambda (p)
+        (display "(import (techne editor))
+(define-command (decl-run s n) \"Run decl.\" 'ran-decl)
+(define-mode decl-mode \"Decl mode.\" #:parent 'text-mode #:files '(\".rs\"))
+(define-action decl-kind (decl-act s v) #:key \"a\" #:default #t \"Act on decl.\" (list 'acted v))" p)))
+    (unload-package 'decl-pkg)
+    (check "unloaded" #f (find-package 'decl-pkg))
+    (set-buffer-mode! (current-buffer (current-session)) 'decl-mode)
+    (check-true "package activated by set-buffer-mode!" (find-package 'decl-pkg))))
 
 ;; A repository of several packages, side by side: one is installed, by
 ;; name, with the packages beside it that it depends on, at the same commit.
@@ -216,4 +340,9 @@
   (check "cold" #f (and (find-package 'multi-edit) #t))
   (check "with the package beside it" "hi!" ((command 'multi-shout) (current-session) 1))
   (check "which another shares" "more!!" ((command 'multi-more) (current-session) 1))
+  ;; Restore declarative package store (modes, actions, keys) cold.
+  (check "restore declarative store" '(decl-pkg) (package-restore! #:directory (path-join tmp "decl-store")))
+  (check "restored declarative package stays cold" #f (find-package 'decl-pkg))
+  (check "restored mode-for-file" 'decl-mode (mode-for-file "lib.rs"))
+  (check "restored global key" 'decl-run (lookup-key package-emacs-map (kbd "C-c y y")))
   (test-failures))

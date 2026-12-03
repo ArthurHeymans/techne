@@ -27,6 +27,7 @@ techne-process = { path = "../techne-process" }
 techne-lsp = { path = "../techne-lsp", features = ["counting-allocator"] }
 techne-host = { path = "../techne-host" }
 techne-sandbox = { path = "../techne-sandbox" }
+base64 = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time"] }
 # Stopping `techne daemon` on SIGTERM, SIGINT and SIGHUP.
 signal-hook = { workspace = true }

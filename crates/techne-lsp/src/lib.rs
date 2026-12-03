@@ -21,6 +21,10 @@ use analysis::{Analysis, Def, DefKind, Span, analyze, checkdoc, head, ident, lib
 use techne_vm::reader::Syntax;
 use tower_lsp::{Client, LanguageServer, LspService, Server, jsonrpc::Result, lsp_types::*};
 
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Where a file in `dir` finds library `parts` if a package provides it,
 /// as the runtime does once the file's package is used (`(techne
 /// package)`): the package the file is in, by the nearest manifest above,
@@ -114,7 +118,7 @@ struct Backend {
 
 impl Backend {
     fn text(&self, uri: &Url) -> Option<String> {
-        self.docs.lock().unwrap().get(uri).cloned()
+        lock(&self.docs).get(uri).cloned()
     }
 
     /// The analysis of a file, with the definitions of the files it
@@ -378,20 +382,20 @@ impl LanguageServer for Backend {
 
     async fn did_open(&self, p: DidOpenTextDocumentParams) {
         let uri = p.text_document.uri;
-        self.docs.lock().unwrap().insert(uri.clone(), p.text_document.text.clone());
+        lock(&self.docs).insert(uri.clone(), p.text_document.text.clone());
         self.publish(uri, p.text_document.text).await;
     }
 
     async fn did_change(&self, p: DidChangeTextDocumentParams) {
         if let Some(change) = p.content_changes.into_iter().last() {
             let uri = p.text_document.uri;
-            self.docs.lock().unwrap().insert(uri.clone(), change.text.clone());
+            lock(&self.docs).insert(uri.clone(), change.text.clone());
             self.publish(uri, change.text).await;
         }
     }
 
     async fn did_close(&self, p: DidCloseTextDocumentParams) {
-        self.docs.lock().unwrap().remove(&p.text_document.uri);
+        lock(&self.docs).remove(&p.text_document.uri);
         // A closed file has no diagnostics; say so, or the client's
         // squiggles for it stay.
         self.client.publish_diagnostics(p.text_document.uri, Vec::new(), None).await;

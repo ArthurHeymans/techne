@@ -1,9 +1,7 @@
-;;; The editor's built-in packages, loaded after the application and its
-;;; interface for extensions, (techne editor): each a package of its own,
-;;; as any extension is, from its file in packages/. Which load, and in
-;;; what order, is decided here. Mail is a package directory, packages/mail
-;;; beside Techne's Lisp, advertised from its manifest as an installed
-;;; package is (doc/packages.md).
+;;; The editor's built-in packages, shipped under packages/ beside
+;;; Techne's Lisp and advertised from their manifests as installed
+;;; packages are (doc/packages.md). Core editor subsystems (lsp, direnv,
+;;; project-settings) stay under lisp/editor/.
 ;;;
 ;;; `(techne package)`, which checks a manifest and follows a package's
 ;;; dependencies, is not loaded for that at start: the manifests Techne
@@ -15,7 +13,7 @@
 (require "files.scm")
 (require "dispatch.scm")
 (require "modes.scm")
-(require "terminal-options.scm")
+(require "targets.scm")
 (require "secrets-options.scm")
 
 (define builtin-packages (quote (compile dired ibuffer vc markdown-preview mail terminal org))
@@ -32,23 +30,14 @@
                     (error "No package shipped as" name)))
          (root (car found))
          (editor (cdr (assq (quote editor) (cddr (read (open-input-string (cadr found)))))))
-         (options (assq (quote options) (cdr editor))))
+         (part (lambda (k) (let ((p (assq k (cdr editor)))) (if p (cdr p) (quote ()))))))
     (%provide-libraries! (symbol->string name) (string-append root "/lib"))
     ;; It depends on nothing: its files import its own libraries only.
     (%package-imports! root (symbol->string name) (list (symbol->string name)))
     (advertise-package! name (string-append root "/" (car editor))
-                        (cdr (assq (quote commands) (cdr editor))) (if options (cdr options) (quote ())))))
+                        (part (quote commands)) (part (quote options))
+                        #:modes (part (quote modes))
+                        #:actions (part (quote actions))
+                        #:keys (part (quote keys)))))
 
-(for-each (lambda (name)
-            (let ((path (string-append (directory-of %here) "packages/" (symbol->string name) ".scm")))
-              (case name
-                ((terminal)
-                 (register-command-package! name path
-                   (quote ((terminal "Open a new terminal running the user’s shell.")
-                           (terminal-command "Read a shell command and run it on a new terminal.")
-                           (terminal-serial "Open a local serial console using socat at the configured baud rate.")))))
-                ((markdown-preview)
-                 (register-command-package! name path (quote ((markdown-preview "Show this markdown buffer rendered, beside it.")))))
-                ((mail) (advertise-shipped-package! name))
-                (else (load-package name path)))))
-          builtin-packages)
+(for-each advertise-shipped-package! builtin-packages)

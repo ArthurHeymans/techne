@@ -3,16 +3,16 @@
 ;;; lisp/org/{date,syntax,edit}.scm.
 
 (import (techne editor))
-(require "../../../org/date.scm")
-(require "../../../org/syntax.scm")
-(require "../../../org/edit.scm")
-(require "../../../org/habit.scm")
-(require "../../../org/query.scm")
-(require "../../../org/clock.scm")
-(require "../../../org/mem.scm")
-(require "../../../org/capture.scm")
-(require "../../../org/babel.scm")
-(require "../../../org/export.scm")
+(require "../../lisp/org/date.scm")
+(require "../../lisp/org/syntax.scm")
+(require "../../lisp/org/edit.scm")
+(require "../../lisp/org/habit.scm")
+(require "../../lisp/org/query.scm")
+(require "../../lisp/org/clock.scm")
+(require "../../lisp/org/mem.scm")
+(require "../../lisp/org/capture.scm")
+(require "../../lisp/org/babel.scm")
+(require "../../lisp/org/export.scm")
 
 ;; ----- Options (loaded on demand with Org runtime) -----
 
@@ -109,8 +109,9 @@ Set to e.g. 4 so late-night completions count toward the evening."
   #:type 'integer)
 
 (define-option org-agenda-custom-commands '()
-  "Extra agenda choices, each (KEY LABEL VIEW). VIEW is an `org-view-spec`
-for a calendar, or an Org query predicate for a list of headings."
+  "Extra agenda choices, each (KEY LABEL VIEW).
+VIEW is an `org-view-spec` for a calendar, or an Org query predicate
+for a list of headings."
   #:type 'any)
 
 (define-option org-agenda-hide-tags '("todo")

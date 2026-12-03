@@ -1,4 +1,4 @@
-//! Markdown rendered (`lisp/editor/packages/markdown.scm`): a preview of
+//! Markdown rendered (`packages/markdown-preview/`): a preview of
 //! a markdown buffer whose text is excerpts of it, without its markup.
 
 use std::time::{Duration, Instant};

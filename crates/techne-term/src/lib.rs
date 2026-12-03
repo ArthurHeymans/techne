@@ -21,6 +21,8 @@ pub mod layout;
 
 use std::{fmt::Write, ops::Range, time::Instant};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+
 use techne_editor::{
     hints,
     present::{
@@ -355,31 +357,11 @@ impl Term {
                     self.cursor_color = Some(rgb);
                 }
                 let old = self.snap.take();
-                let moved = |i: usize, p: &Pane| {
-                    let before = old.as_ref().and_then(|o| Some((o, o.panes.iter().find(|q| q.view == p.view)?)));
-                    before.is_none_or(|(o, q)| {
-                        o.panes.len() != s.panes.len() || (i == s.focus && (q.head() != p.head() || q.revision != p.revision))
-                    })
-                };
-                // Inlays arriving (a server's hints, late) move the lines:
-                // the focused pane's caret is kept on the screen through them.
-                let reflowed = |i: usize, p: &Pane| {
-                    i == s.focus
-                        && old.as_ref().and_then(|o| o.panes.iter().find(|q| q.view == p.view)).is_some_and(|q| q.inlays != p.inlays)
-                };
-                let scroll: Vec<usize> = s
-                    .panes
-                    .iter()
-                    .enumerate()
-                    .filter(|&(i, p)| (!s.answers.is_empty() && moved(i, p)) || reflowed(i, p))
-                    .map(|(i, _)| i)
-                    .collect();
-                let requests: Vec<(usize, ViewRequest)> = s.panes.iter().enumerate().filter_map(|(i, p)| Some((i, p.request?))).collect();
+                let plan = techne_editor::present::snapshot_plan(old.as_ref(), &s, |_, _, _| false);
                 self.anchors = s.panes.iter().map(|p| p.scroll).collect();
                 self.snap = Some(*s);
-                let asked = |i: &usize| requests.iter().any(|(j, _)| j == i);
-                let mut inputs: Vec<Input> = scroll.into_iter().filter(|i| !asked(i)).filter_map(|i| self.keep_caret_visible(i)).collect();
-                inputs.extend(requests.into_iter().filter_map(|(i, r)| self.resolve(i, r)));
+                let mut inputs: Vec<Input> = plan.scroll.into_iter().filter_map(|i| self.keep_caret_visible(i)).collect();
+                inputs.extend(plan.requests.into_iter().filter_map(|(i, r)| self.resolve(i, r)));
                 if self.reported_viewport != Some((self.cols, self.rows)) {
                     self.reported_viewport = Some((self.cols, self.rows));
                     inputs.push(Input::Viewport { columns: self.cols, rows: self.rows, split_gap: 1 });
@@ -392,7 +374,7 @@ impl Term {
             }
             // The terminal puts it on the clipboard (OSC 52).
             Output::Clipboard(text) => {
-                write!(self.replies, "\x1b]52;c;{}\x07", base64(text.as_bytes())).expect("a string");
+                write!(self.replies, "\x1b]52;c;{}\x07", STANDARD.encode(text.as_bytes())).expect("a string");
                 Vec::new()
             }
             Output::Capture { .. } | Output::CancelCapture { .. } | Output::Session(_) | Output::Quit | Output::Refused(_) => Vec::new(),
@@ -515,18 +497,6 @@ impl Term {
         self.painted = Some(grid);
         out
     }
-}
-
-/// Standard base64, for OSC 52.
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    bytes
-        .chunks(3)
-        .flat_map(|c| {
-            let n = c.iter().enumerate().fold(0u32, |n, (i, &b)| n | (b as u32) << (16 - 8 * i));
-            (0..4).map(move |i| if i <= c.len() { ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' })
-        })
-        .collect()
 }
 
 /// How much colour the terminal takes: truecolor, the 256-colour cube,

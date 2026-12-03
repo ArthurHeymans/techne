@@ -9,6 +9,7 @@ description = "The editor in a terminal: cells, grapheme widths and key limits, 
 [dependencies]
 techne-editor = { path = "../techne-editor" }
 techne-text = { path = "../techne-text" }
+base64 = { workspace = true }
 unicode-segmentation = { workspace = true }
 unicode-width = "0.2"
 # Raw mode and the terminal's size; input is decoded by our own normalizer.

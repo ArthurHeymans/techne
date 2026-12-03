@@ -544,3 +544,117 @@ pub enum Output {
     /// why: nothing else comes.
     Refused(String),
 }
+
+/// What a frontend should scroll or resolve after receiving a new snapshot.
+#[derive(Debug, Default, PartialEq)]
+pub struct SnapshotPlan {
+    /// Panes whose caret should be kept visible (excluding panes with a `ViewRequest`).
+    pub scroll: Vec<usize>,
+    /// Panes with an explicit scroll/recenter request from the runtime.
+    pub requests: Vec<(usize, ViewRequest)>,
+}
+
+/// Decide which panes need caret visibility checks and which have explicit
+/// view requests when transitioning from `old` to `new`.
+///
+/// A snapshot that answers input scrolls panes whose caret it may have moved
+/// off screen: the focused pane when its caret or text changed, a new pane,
+/// every pane when there are more or fewer. Late reflows on the focused pane
+/// (inlays, hangs, or frontend-specific `extra_reflowed`) also keep the caret
+/// visible.
+pub fn snapshot_plan(old: Option<&Snapshot>, new: &Snapshot, extra_reflowed: impl Fn(&Snapshot, &Pane, &Pane) -> bool) -> SnapshotPlan {
+    let moved = |i: usize, p: &Pane| {
+        let before = old.and_then(|o| Some((o, o.panes.iter().find(|q| q.view == p.view)?)));
+        before
+            .is_none_or(|(o, q)| o.panes.len() != new.panes.len() || (i == new.focus && (q.head() != p.head() || q.revision != p.revision)))
+    };
+    let reflowed = |i: usize, p: &Pane| {
+        i == new.focus
+            && old
+                .and_then(|o| Some((o, o.panes.iter().find(|q| q.view == p.view)?)))
+                .is_some_and(|(o, q)| q.inlays != p.inlays || q.hangs != p.hangs || extra_reflowed(o, q, p))
+    };
+    let requests: Vec<(usize, ViewRequest)> = new.panes.iter().enumerate().filter_map(|(i, p)| Some((i, p.request?))).collect();
+    let scroll: Vec<usize> = new
+        .panes
+        .iter()
+        .enumerate()
+        .filter(|&(i, p)| !requests.iter().any(|(j, _)| *j == i) && ((!new.answers.is_empty() && moved(i, p)) || reflowed(i, p)))
+        .map(|(i, _)| i)
+        .collect();
+    SnapshotPlan { scroll, requests }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pane(view: u64, head: usize, revision: u64) -> Pane {
+        Pane {
+            view,
+            place: Place { x: 0.0, y: 0.0, w: 1.0, h: 1.0 },
+            revision,
+            text: Rope::from_str("hello world\n"),
+            scroll: 0,
+            request: None,
+            selections: vec![(head, head)],
+            primary: 0,
+            cursor: CursorShape::Bar,
+            default: 0,
+            layers: Vec::new(),
+            inlays: Vec::new(),
+            hangs: Vec::new(),
+            blocks: Vec::new(),
+            folds: Vec::new(),
+            conceals: Vec::new(),
+            display: Display::default(),
+            status: String::new(),
+        }
+    }
+
+    fn snap(panes: Vec<Pane>, focus: usize, answered: bool) -> Snapshot {
+        Snapshot {
+            id: 1,
+            focus,
+            panes,
+            styles: Arc::from([Style::default()]),
+            chrome: Chrome::default(),
+            minibuffer: None,
+            completion: None,
+            key_hints: Vec::new(),
+            echo: String::new(),
+            answers: if answered { vec![Instant::now()] } else { Vec::new() },
+        }
+    }
+
+    #[test]
+    fn snapshot_plan_excludes_requested_pane_and_handles_reflow_and_pane_count() {
+        let old = snap(vec![pane(1, 0, 1), pane(2, 0, 1)], 0, true);
+
+        // Explicit request excludes pane 0 from `scroll`.
+        let mut p0 = pane(1, 3, 2);
+        p0.request = Some(ViewRequest::Recenter(Recenter::Middle));
+        let new = snap(vec![p0, pane(2, 0, 1)], 0, true);
+        let plan = snapshot_plan(Some(&old), &new, |_, _, _| false);
+        assert!(plan.scroll.is_empty());
+        assert_eq!(plan.requests, vec![(0, ViewRequest::Recenter(Recenter::Middle))]);
+
+        // Pane count change scrolls every pane when answering input.
+        let single = snap(vec![pane(1, 0, 1)], 0, true);
+        assert_eq!(snapshot_plan(Some(&old), &single, |_, _, _| false).scroll, vec![0]);
+
+        // Late hang reflow only scrolls the focused pane, even without answers.
+        let mut p1_hang = pane(2, 0, 1);
+        p1_hang.hangs.push(Hang { line: 0, at: 2 });
+        let unfocused_hang = snap(vec![pane(1, 0, 1), p1_hang.clone()], 0, false);
+        assert!(snapshot_plan(Some(&old), &unfocused_hang, |_, _, _| false).scroll.is_empty());
+        let focused_hang = snap(vec![pane(1, 0, 1), p1_hang], 1, false);
+        assert_eq!(snapshot_plan(Some(&old), &focused_hang, |_, _, _| false).scroll, vec![1]);
+
+        // Conceal window change alone does not pull scroll back to caret.
+        let mut p0_conceal = pane(1, 0, 1);
+        p0_conceal.conceals.push(Conceal { from: 0, to: 3 });
+        let conceal_only = snap(vec![p0_conceal, pane(2, 0, 1)], 0, false);
+        assert!(snapshot_plan(Some(&old), &conceal_only, |_, _, _| false).scroll.is_empty());
+    }
+}

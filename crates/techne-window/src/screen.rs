@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use techne_editor::{
     hints,
-    present::{Input, KeyHint, Pane, Recenter, Slant, Snapshot, ViewRequest, Weight},
+    present::{Input, KeyHint, Pane, Recenter, Slant, Snapshot, ViewRequest, Weight, snapshot_plan},
 };
 
 use crate::layout::{self, Layout, Placed, Shape, ShapeRun};
@@ -208,31 +208,16 @@ impl Screen {
     /// changed, a new pane, every pane when there are more or fewer.
     pub fn take(&mut self, layout: &mut Layout, s: Snapshot) -> Vec<Input> {
         let old = self.snap.take();
-        let moved = |i: usize, p: &Pane| {
-            let before = old.as_ref().and_then(|o| Some((o, o.panes.iter().find(|q| q.view == p.view)?)));
-            before
-                .is_none_or(|(o, q)| o.panes.len() != s.panes.len() || (i == s.focus && (q.head() != p.head() || q.revision != p.revision)))
-        };
-        // What moves the lines arriving late (a server's inlays; the styles
-        // of text scrolled to, counted in the base shape until they came;
-        // hangs and images): the caret of the focused pane is kept on the
-        // screen through them.
-        let reflowed = |i: usize, p: &Pane| {
-            i == s.focus
-                && old.as_ref().and_then(|o| Some((o, o.panes.iter().find(|q| q.view == p.view)?))).is_some_and(|(o, q)| {
-                    q.inlays != p.inlays || q.hangs != p.hangs || q.blocks != p.blocks || shape_runs(o, q) != shape_runs(&s, p)
-                })
-        };
-        let scroll: Vec<usize> =
-            s.panes.iter().enumerate().filter(|&(i, p)| (!s.answers.is_empty() && moved(i, p)) || reflowed(i, p)).map(|(i, _)| i).collect();
-        let requests: Vec<(usize, ViewRequest)> = s.panes.iter().enumerate().filter_map(|(i, p)| Some((i, p.request?))).collect();
+        // Also keep the caret visible when blocks/images or styled shape runs
+        // arrive late (text scrolled to is counted in the base shape until styled).
+        let plan = snapshot_plan(old.as_ref(), &s, |o, q, p| q.blocks != p.blocks || shape_runs(o, q) != shape_runs(&s, p));
         self.anchors = s.panes.iter().map(|p| p.scroll).collect();
         self.snap = Some(s);
         let areas = self.areas(layout);
-        let mut inputs: Vec<Input> = requests.iter().filter_map(|&(i, r)| self.resolve(layout, i, areas[i], r)).collect();
-        let kept = scroll
+        let mut inputs: Vec<Input> = plan.requests.iter().filter_map(|&(i, r)| self.resolve(layout, i, areas[i], r)).collect();
+        let kept = plan
+            .scroll
             .into_iter()
-            .filter(|i| !requests.iter().any(|(j, _)| j == i))
             .filter_map(|i| {
                 let s = self.snap.as_ref()?;
                 let p = &s.panes[i];

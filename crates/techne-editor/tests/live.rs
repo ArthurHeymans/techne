@@ -337,17 +337,11 @@ fn a_view_outlives_its_package() {
 fn the_builtin_packages_are_those_of_their_directory() {
     let mut rt = Runtime::with_document(Document::new(""), "emacs").unwrap();
     let lisp = techne_editor::runtime::lisp_dir();
-    let mut files: Vec<String> = std::fs::read_dir(lisp.join("packages"))
+    let mut files: Vec<String> = std::fs::read_dir(lisp.join("../../packages"))
         .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter_map(|f| f.strip_suffix(".scm").map(str::to_string))
-        .chain(
-            std::fs::read_dir(lisp.join("../../packages"))
-                .unwrap()
-                .map(|e| e.unwrap())
-                .filter(|e| e.path().join("techne-package.scm").is_file())
-                .map(|e| e.file_name().to_string_lossy().into_owned()),
-        )
+        .map(|e| e.unwrap())
+        .filter(|e| e.path().join("techne-package.scm").is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     files.sort();
     let named = rt.eval("(sort (map symbol->string builtin-packages) string<?)").unwrap();

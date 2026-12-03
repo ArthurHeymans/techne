@@ -68,6 +68,10 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Whether a request failed definitively, or its remote outcome is unknown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RequestError {
@@ -130,8 +134,8 @@ impl Conn {
     fn request_tracked(&self, request: Request) -> impl Future<Output = Result<Reply, RequestError>> + use<> {
         let (tx, rx) = oneshot::channel();
         let sent = {
-            let mut pending = self.pending.lock().unwrap();
-            match self.lost.lock().unwrap().clone() {
+            let mut pending = lock(&self.pending);
+            match lock(&self.lost).clone() {
                 Some(reason) => Err(reason),
                 None => {
                     let id = self.next.fetch_add(1, Ordering::Relaxed);
@@ -153,7 +157,7 @@ impl Conn {
     }
 
     fn deliver(&self, id: u64, body: Response) {
-        if let Some((tx, spawn)) = self.pending.lock().unwrap().remove(&id) {
+        if let Some((tx, spawn)) = lock(&self.pending).remove(&id) {
             let _ = tx.send(
                 body.map(|reply| Delivery { reply: Some(reply), release: spawn.then(|| self.out.clone()) }).map_err(RequestError::Failed),
             );
@@ -166,8 +170,8 @@ impl Conn {
     }
 
     fn lose(&self, reason: String) {
-        let mut pending = self.pending.lock().unwrap();
-        self.lost.lock().unwrap().get_or_insert(reason.clone());
+        let mut pending = lock(&self.pending);
+        lock(&self.lost).get_or_insert(reason.clone());
         for (_, (tx, _)) in pending.drain() {
             let _ = tx.send(Err(RequestError::Unknown(reason.clone())));
         }
@@ -249,7 +253,7 @@ impl Node {
         });
         tokio::spawn(async move {
             while let Some(chunk) = read(Stream::Stderr).await {
-                let mut kept = stderr.lock().unwrap();
+                let mut kept = lock(&stderr);
                 kept.extend_from_slice(&chunk);
                 let excess = kept.len().saturating_sub(KEPT_STDERR);
                 kept.drain(..excess);
@@ -287,7 +291,7 @@ impl Node {
     pub fn close(&self) {
         self.conn.lose("node connection closed".into());
         let _ = self.conn.out.send(None);
-        match self.transport.lock().unwrap().take() {
+        match lock(&self.transport).take() {
             Some(Transport::Local(mut child)) => {
                 techne_process::runtime().spawn(async move {
                     if tokio::time::timeout(CLOSE_GRACE, child.wait()).await.is_err() {
@@ -307,7 +311,7 @@ impl Node {
             if let Some(reason) = self.lost() {
                 return Err(reason);
             }
-            match self.conn.facts.lock().unwrap().clone() {
+            match lock(&self.conn.facts).clone() {
                 Some(Some(f)) => return Ok(f),
                 Some(None) => return Err("the peer did not say what it is: not a node".into()),
                 None => {}
@@ -318,12 +322,12 @@ impl Node {
 
     /// Why the connection is unusable, once it is.
     pub fn lost(&self) -> Option<String> {
-        self.conn.lost.lock().unwrap().clone()
+        lock(&self.conn.lost).clone()
     }
 
     /// The transport process's id, when it is a local process.
     pub fn transport_pid(&self) -> Option<u32> {
-        match self.transport.lock().unwrap().as_ref()? {
+        match lock(&self.transport).as_ref()? {
             Transport::Local(c) => c.id(),
             Transport::Via { .. } => None,
         }
@@ -479,21 +483,21 @@ fn speak(
         facts: Mutex::new(None),
         greeted: tokio::sync::Notify::new(),
     });
-    let said = move |reason: String| match stderr.as_ref().map(|e| String::from_utf8_lossy(&e.lock().unwrap()).trim().to_string()) {
+    let said = move |reason: String| match stderr.as_ref().map(|e| String::from_utf8_lossy(&lock(e)).trim().to_string()) {
         Some(e) if !e.is_empty() => format!("{reason}: {e}"),
         _ => reason,
     };
     let reader = conn.clone();
     tokio::spawn(async move {
         match handshake(&mut input, &mut output, None).await {
-            Ok(facts) => *reader.facts.lock().unwrap() = Some(facts),
+            Ok(facts) => *lock(&reader.facts) = Some(facts),
             Err(e) => {
                 // No request reached the node. Close first so concurrent
                 // senders also fail definitively instead of losing a reply.
                 out_rx.close();
                 while let Some(msg) = out_rx.recv().await {
                     if let Some(msg) = msg
-                        && let Some((tx, _)) = reader.pending.lock().unwrap().remove(&msg.id)
+                        && let Some((tx, _)) = lock(&reader.pending).remove(&msg.id)
                     {
                         let _ = tx.send(Err(RequestError::Failed(format!("node connection failed: {e}"))));
                     }
@@ -510,7 +514,7 @@ fn speak(
             while let Some(Some(msg)) = out_rx.recv().await {
                 if let Err(e) = write_frame(&mut output, &msg).await {
                     if e.kind() == std::io::ErrorKind::InvalidInput {
-                        if let Some((tx, _)) = writer.pending.lock().unwrap().remove(&msg.id) {
+                        if let Some((tx, _)) = lock(&writer.pending).remove(&msg.id) {
                             let _ = tx.send(Err(RequestError::Failed(e.to_string())));
                         }
                     } else {

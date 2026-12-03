@@ -1,6 +1,6 @@
 //! Files and directories beyond reading and writing one: what an entry
 //! is, listing, making, moving, copying and deleting entries, for a
-//! directory editor (`lisp/editor/packages/dired.scm`) and for scripts
+//! directory editor (`packages/dired/`) and for scripts
 //! (`techne run`) alike. Nothing is replaced: an operation whose
 //! destination exists is refused, so that asking before overwriting
 //! stays the Lisp's to do.

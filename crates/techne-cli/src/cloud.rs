@@ -348,22 +348,6 @@ fn json_string(s: &str) -> String {
     out
 }
 
-/// `bytes` in base64, padded.
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
-        for i in 0..4 {
-            match i <= chunk.len() {
-                true => out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char),
-                false => out.push('='),
-            }
-        }
-    }
-    out
-}
-
 /// A command with `--to URL --tenant TENANT --project PROJECT`: the
 /// operation `op` asked of the `techne cloud serve` whose operations
 /// are at URL (`http://HOST:PORT`), with the token in `TECHNE_TOKEN`:
@@ -396,9 +380,10 @@ fn operate_remote(op: &str, args: &[String]) -> Result<String, String> {
             let entry = Path::new(file).canonicalize().map_err(|e| format!("{file}: {e}"))?;
             let dir = entry.parent().ok_or("an entry in no directory")?;
             let name = entry.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            use base64::{Engine as _, engine::general_purpose::STANDARD};
             let files: Vec<String> = techne_host::supervisor::bundle(dir)?
                 .iter()
-                .map(|(p, b)| format!("{}:{}", json_string(p), json_string(&base64(b))))
+                .map(|(p, b)| format!("{}:{}", json_string(p), json_string(&STANDARD.encode(b))))
                 .collect();
             fields.extend([("op", json_string(op)), ("entry", json_string(&name)), ("files", format!("{{{}}}", files.join(",")))]);
         }

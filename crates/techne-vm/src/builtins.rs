@@ -122,6 +122,59 @@ fn kind_len(v: Value, kind: Kind) -> Option<usize> {
     is_kind(v, kind).then(|| unsafe { len_of(v.as_ptr()) })
 }
 
+/// Heap object kind tag, if `v` is a pointer.
+#[inline(always)]
+fn obj_kind(v: Value) -> Option<u8> {
+    v.is_ptr().then(|| unsafe { kind_of(v.as_ptr()) })
+}
+
+/// Read field `i` of a value-holding heap object of `kind` if in bounds.
+#[inline(always)]
+fn obj_field(v: Value, kind: Kind, i: usize) -> Option<Value> {
+    debug_assert!(matches!(
+        kind,
+        Kind::Pair
+            | Kind::Vector
+            | Kind::Box
+            | Kind::Record
+            | Kind::Rtd
+            | Kind::Ratio
+            | Kind::Complex
+            | Kind::Dict
+            | Kind::Set
+            | Kind::Node
+    ));
+    if !matches!(
+        kind,
+        Kind::Pair
+            | Kind::Vector
+            | Kind::Box
+            | Kind::Record
+            | Kind::Rtd
+            | Kind::Ratio
+            | Kind::Complex
+            | Kind::Dict
+            | Kind::Set
+            | Kind::Node
+    ) || !is_kind(v, kind)
+    {
+        return None;
+    }
+    let p = v.as_ptr();
+    // SAFETY: `v` has a value-holding `kind` whose `len_of` counts value fields.
+    unsafe { (i < len_of(p)).then(|| field(p, i)) }
+}
+
+/// Borrow the raw bytes of a string or bytevector.
+///
+/// # Safety
+/// The returned slice borrows the VM heap; callers must not retain it across
+/// any allocation, collection, or heap mutation.
+#[inline(always)]
+unsafe fn obj_bytes<'a>(v: Value) -> Option<&'a [u8]> {
+    (is_kind(v, Kind::String) || is_kind(v, Kind::Bytevector)).then(|| unsafe { str_bytes(v.as_ptr()) })
+}
+
 /// The length of a proper list; an error for an improper or circular one.
 pub(crate) fn list_len(l: Value, who: &str) -> Result<usize, Error> {
     let (mut fast, mut slow, mut n) = (l, l, 0);
@@ -182,10 +235,10 @@ pub fn condition_message(vm: &Vm, v: Value) -> String {
 
 /// Message and irritants of an error object.
 pub fn error_object_parts(vm: &Vm, v: Value) -> Option<(Value, Value)> {
-    if kind_len(v, Kind::Record) != Some(4) || unsafe { field(v.as_ptr(), 0) } != vm.special(SpecialObj::ErrorRtd) {
+    if kind_len(v, Kind::Record) != Some(4) || obj_field(v, Kind::Record, 0) != Some(vm.special(SpecialObj::ErrorRtd)) {
         return None;
     }
-    let (message, irritants) = unsafe { (field(v.as_ptr(), 1), field(v.as_ptr(), 2)) };
+    let (message, irritants) = (obj_field(v, Kind::Record, 1)?, obj_field(v, Kind::Record, 2)?);
     // Records can be constructed or mutated through Lisp's internal APIs.
     // A descriptor alone does not make these payloads safe to interpret.
     (is_kind(message, Kind::String) && list_len(irritants, "error irritants").is_ok()).then_some((message, irritants))
@@ -261,9 +314,18 @@ pub fn print_within(out: &mut String, v: Value, write: bool, sharing: Sharing, l
 /// contain integers and complexes contain reals, so this walks at most
 /// seven values, independently of the sizes of their numeric payloads.
 fn printed_number_bits(v: Value) -> u64 {
-    if is_kind(v, Kind::Ratio) || is_kind(v, Kind::Complex) {
-        // Both kinds have two value fields; no collection occurs here.
-        unsafe { printed_number_bits(field(v.as_ptr(), 0)).saturating_add(printed_number_bits(field(v.as_ptr(), 1))) }
+    let kind = if is_kind(v, Kind::Ratio) {
+        Some(Kind::Ratio)
+    } else if is_kind(v, Kind::Complex) {
+        Some(Kind::Complex)
+    } else {
+        None
+    };
+    if let Some(kind) = kind {
+        let (Some(a), Some(b)) = (obj_field(v, kind, 0), obj_field(v, kind, 1)) else {
+            return 0;
+        };
+        printed_number_bits(a).saturating_add(printed_number_bits(b))
     } else {
         num::value_bits(v)
     }
@@ -449,19 +511,27 @@ impl Printer<'_> {
                 Special::Unset => "#<unset>",
             });
         } else {
-            let p = v.as_ptr();
-            match unsafe { kind_of(p) } {
+            let Some(k) = obj_kind(v) else {
+                out.push_str("#<unknown>");
+                return;
+            };
+            match k {
                 k if k == Kind::Pair as u8 => {
                     if !self.label(v) {
                         return;
                     }
+                    let Some((car, mut l)) = pair_parts(v) else {
+                        return;
+                    };
                     self.out.push('(');
-                    self.print(unsafe { field(p, 0) });
-                    let mut l = unsafe { field(p, 1) };
-                    while is_kind(l, Kind::Pair) && !self.labels.contains_key(&l.bits()) && !self.over {
+                    self.print(car);
+                    while !self.labels.contains_key(&l.bits())
+                        && !self.over
+                        && let Some((head, tail)) = pair_parts(l)
+                    {
                         self.out.push(' ');
-                        self.print(unsafe { field(l.as_ptr(), 0) });
-                        l = unsafe { field(l.as_ptr(), 1) };
+                        self.print(head);
+                        l = tail;
                     }
                     if l != Value::NIL {
                         self.out.push_str(" . ");
@@ -486,7 +556,7 @@ impl Printer<'_> {
                     self.out.push(')');
                 }
                 k if k == Kind::String as u8 => {
-                    let s = heap::utf8(unsafe { str_bytes(p) });
+                    let s = heap::utf8(unsafe { obj_bytes(v) }.unwrap_or_default());
                     // No more than what fits: a long string's text is not copied.
                     let left = self.limit.saturating_sub(out.len());
                     let s = if s.len() > left {
@@ -505,7 +575,7 @@ impl Printer<'_> {
                     // Written byte by byte, up to the limit: a long one's
                     // text is never made whole.
                     out.push_str("#u8(");
-                    for (i, b) in unsafe { str_bytes(p) }.iter().enumerate() {
+                    for (i, b) in unsafe { obj_bytes(v) }.unwrap_or_default().iter().enumerate() {
                         if out.len() > self.limit {
                             self.over = true;
                             return;
@@ -526,7 +596,7 @@ impl Printer<'_> {
                         self.over = true;
                         return;
                     }
-                    let n = num::heap_int(Value::ptr(p));
+                    let n = num::heap_int(v);
                     // A decimal digit takes more than three bits.
                     if n.bits() / 3 > self.limit.saturating_sub(out.len()) as u64 {
                         self.over = true;
@@ -554,7 +624,9 @@ impl Printer<'_> {
                         return;
                     }
                     self.out.push_str("#&");
-                    self.print(unsafe { field(p, 0) });
+                    if let Some(inner) = obj_field(v, Kind::Box, 0) {
+                        self.print(inner);
+                    }
                 }
                 k if k == Kind::Table as u8 => out.push_str("#<hash-table>"),
                 k if k == Kind::Dict as u8 || k == Kind::Set as u8 => {
@@ -580,7 +652,11 @@ impl Printer<'_> {
                     if !self.label(v) {
                         return;
                     }
-                    let name = unsafe { symbol_name(field(field(p, 0).as_ptr(), 0).as_symbol()) };
+                    let name = obj_field(v, Kind::Record, 0)
+                        .and_then(|rtd| obj_field(rtd, Kind::Rtd, 0))
+                        .filter(|s| s.is_symbol())
+                        .map(|s| symbol_name(s.as_symbol()))
+                        .unwrap_or_default();
                     self.out.push_str("#<");
                     self.name(&name, false);
                     let saved = std::mem::replace(&mut self.write, true);
@@ -596,7 +672,9 @@ impl Printer<'_> {
                 }
                 k if k == Kind::Rtd as u8 => {
                     out.push_str("#<record-type ");
-                    self.name(&symbol_name(unsafe { field(p, 0) }.as_symbol()), false);
+                    if let Some(sym) = obj_field(v, Kind::Rtd, 0).filter(|s| s.is_symbol()) {
+                        self.name(&symbol_name(sym.as_symbol()), false);
+                    }
                     self.out.push('>');
                 }
                 k if k == Kind::Foreign as u8 => out.push_str("#<foreign>"),
@@ -633,23 +711,34 @@ fn eqv_within(a: Value, b: Value, depth: u32) -> bool {
     if !a.is_ptr() || !b.is_ptr() {
         return false;
     }
-    let (p, q) = (a.as_ptr(), b.as_ptr());
-    let k = unsafe { kind_of(p) };
-    if k != unsafe { kind_of(q) } {
+    let (Some(k), Some(kb)) = (obj_kind(a), obj_kind(b)) else {
+        return false;
+    };
+    if k != kb {
         return false;
     }
     match k {
         k if k == Kind::BigInt as u8 => unsafe { bignum_key(a) == bignum_key(b) },
         // Ratios are in lowest terms: equal ones have equal parts. Complex
         // numbers are equal when their parts are.
-        k if (k == Kind::Ratio as u8 || k == Kind::Complex as u8) && depth > 0 => unsafe {
-            eqv_within(field(p, 0), field(q, 0), depth - 1) && eqv_within(field(p, 1), field(q, 1), depth - 1)
-        },
+        k if (k == Kind::Ratio as u8 || k == Kind::Complex as u8) && depth > 0 => {
+            let kind = if k == Kind::Ratio as u8 { Kind::Ratio } else { Kind::Complex };
+            let (Some(a0), Some(a1), Some(b0), Some(b1)) =
+                (obj_field(a, kind, 0), obj_field(a, kind, 1), obj_field(b, kind, 0), obj_field(b, kind, 1))
+            else {
+                return false;
+            };
+            eqv_within(a0, b0, depth - 1) && eqv_within(a1, b1, depth - 1)
+        }
         _ => false,
     }
 }
 
 /// A bignum's sign and limbs (the header's GC flags vary between copies).
+///
+/// # Safety
+/// `v` must be a live `Kind::BigInt` and the returned slice must not outlive
+/// the next allocation, collection, or heap mutation.
 unsafe fn bignum_key<'a>(v: Value) -> (bool, &'a [u64]) {
     unsafe {
         let p = v.as_ptr();
@@ -818,8 +907,9 @@ fn hash_into(vm: &mut Vm, v: Value, equiv: Equiv, h: &mut FxHasher, budget: &mut
         v.bits().hash(h);
         return;
     }
-    let p = v.as_ptr();
-    let k = unsafe { kind_of(p) };
+    let Some(k) = obj_kind(v) else {
+        return;
+    };
     match equiv {
         Equiv::Eqv | Equiv::Equal if k == Kind::BigInt as u8 => unsafe { bignum_key(v) }.hash(h),
         Equiv::Eqv | Equiv::Equal if k == Kind::Ratio as u8 || k == Kind::Complex as u8 => {
@@ -829,13 +919,18 @@ fn hash_into(vm: &mut Vm, v: Value, equiv: Equiv, h: &mut FxHasher, budget: &mut
                 return;
             }
             *budget -= 1;
-            hash_into(vm, unsafe { field(p, 0) }, equiv, h, budget);
-            hash_into(vm, unsafe { field(p, 1) }, equiv, h, budget);
+            let kind = if k == Kind::Ratio as u8 { Kind::Ratio } else { Kind::Complex };
+            if let (Some(a), Some(b)) = (obj_field(v, kind, 0), obj_field(v, kind, 1)) {
+                hash_into(vm, a, equiv, h, budget);
+                hash_into(vm, b, equiv, h, budget);
+            }
         }
-        Equiv::Equal if k == Kind::String as u8 || k == Kind::Bytevector as u8 => unsafe { str_bytes(p) }.hash(h),
+        Equiv::Equal if k == Kind::String as u8 || k == Kind::Bytevector as u8 => unsafe { obj_bytes(v) }.unwrap_or_default().hash(h),
         // The entries of a collision node have its hash, in any order.
-        Equiv::Equal if k == Kind::Node as u8 && unsafe { crate::dict::is_collision(p) } => {
-            unsafe { (field(p, 1).as_int(), len_of(p)) }.hash(h);
+        Equiv::Equal if k == Kind::Node as u8 && unsafe { crate::dict::is_collision(v.as_ptr()) } => {
+            if let Some(hash) = obj_field(v, Kind::Node, 1) {
+                (hash.as_int(), kind_len(v, Kind::Node).unwrap_or(0)).hash(h);
+            }
         }
         Equiv::Equal
             if k == Kind::Pair as u8
@@ -846,17 +941,17 @@ fn hash_into(vm: &mut Vm, v: Value, equiv: Equiv, h: &mut FxHasher, budget: &mut
                 || k == Kind::Node as u8 =>
         {
             k.hash(h);
-            let n = if k == Kind::Pair as u8 { 2 } else { unsafe { len_of(p) } };
-            n.hash(h);
-            for i in 0..n {
+            let items = children(v);
+            items.len().hash(h);
+            for &item in items {
                 if *budget == 0 {
                     return;
                 }
                 *budget -= 1;
-                hash_into(vm, unsafe { field(p, i) }, equiv, h, budget);
+                hash_into(vm, item, equiv, h, budget);
             }
         }
-        _ => vm.heap.identity_hash(p).hash(h),
+        _ => vm.heap.identity_hash(v.as_ptr()).hash(h),
     }
 }
 

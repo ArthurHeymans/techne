@@ -7,7 +7,7 @@
 (package mail
   (editor "editor.scm"
     (commands
-      (mail "Open the mail dashboard. Configure accounts with `mail-accounts`."))
+      (mail "Open mail at its dashboard: views, then each account and its folders."))
     (options
       (mail-accounts () any
         "Mail accounts, as a list of alists, configured in Scheme.

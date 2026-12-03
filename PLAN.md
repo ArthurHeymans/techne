@@ -1044,9 +1044,9 @@ and in a terminal once that frontend exists.
   (EDITOR.md, section 11).
 
 *Under way*, local first: project search (`search-project`), directory
-and buffer listings (dired, dirvish and ibuffer, `lisp/editor/packages/`),
+and buffer listings (dired, dirvish and ibuffer, `packages/`),
 shell commands with bounded output (`lisp/editor/shell.scm`),
-minibuffer histories, and compiling (`lisp/editor/packages/compile.scm`):
+minibuffer histories, and compiling (`packages/compile/`):
 a command remembered per project, its output in *compilation*, whose
 `file:line:column` places are location targets, with next and previous
 error. The output is parsed for places, not yet for what kind of message
