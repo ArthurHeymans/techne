@@ -68,6 +68,47 @@ fn scalar_conversion_and_division_are_selected_and_ablated() {
     }
 }
 
+/// A float operand does not make a quotient a float, nor does `inexact`
+/// make one of a complex number: native code that takes the native's
+/// complex result for a float's bits makes it +nan.0 (nightly fuzz seed
+/// 103950342).
+#[test]
+fn complex_results_of_float_division_and_inexact_stay_complex() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("real.scm");
+    fs::write(
+        &path,
+        format!(
+            r#"{PRELUDE}
+(define (quarter z) (/ z 4.0))
+(define (half-again z) (+ (inexact z) 0.5))
+;; `+` with a float operand, through another name, and `/` in a tail call
+;; run inline in its caller.
+(define add +)
+(define (sum z) (add z 0.5))
+(define (via z) (quarter z))
+(let loop ((n 30) (last #f))
+  (if (= n 0)
+      (write last)
+      (loop (- n 1) (list (quarter (make-rectangular 3.0 1.0)) (quarter 1+2i) (half-again 2+3i)
+                          (half-again (make-rectangular 1.5 -1.0)) (sum 1+2i) (via 1+2i)))))
+"#
+        ),
+    )
+    .unwrap();
+    for jit in ["0", "1", "20"] {
+        for stress in [false, true] {
+            let out = run(&path, jit, None, stress, false);
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                "(0.75+0.25i 0.25+0.5i 2.5+3.0i 2.0-1.0i 1.5+2i 0.25+0.5i)",
+                "TECHNE_JIT={jit}"
+            );
+        }
+    }
+}
+
 #[test]
 fn inexact_boundaries_preserve_signed_zero_exactness_fallbacks_and_traces() {
     let cases = [
