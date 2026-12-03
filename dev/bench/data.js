@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796299865173,
+  "lastUpdate": 1796299866960,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -71696,6 +71696,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 399282657,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 108632,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "32737fa33262e94ebc9cc2e8038d7a17fc8261c5",
+          "message": "Merge pull request #444 from ArthurHeymans/editor/keyfuzz-long-line-minibuffer\n\nTreat minibuffer keys over keyfuzz's 1 MB line as known slow",
+          "timestamp": "2026-12-03T13:03:53+01:00",
+          "tree_id": "738b93fafa098cc0d6275e7215aaaed0af8670ef",
+          "url": "https://github.com/ArthurHeymans/techne/commit/32737fa33262e94ebc9cc2e8038d7a17fc8261c5"
+        },
+        "date": 1796299866881,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 463543062,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 399284736,
             "unit": "instructions"
           },
           {
