@@ -27,14 +27,14 @@ techne-process = { path = "../techne-process" }
 techne-lsp = { path = "../techne-lsp", features = ["counting-allocator"] }
 techne-host = { path = "../techne-host" }
 techne-sandbox = { path = "../techne-sandbox" }
-tokio = { version = "1", features = ["rt", "time"] }
+tokio = { workspace = true, features = ["rt", "time"] }
 # Stopping `techne daemon` on SIGTERM, SIGINT and SIGHUP.
-signal-hook = "0.4"
+signal-hook = { workspace = true }
 techne-window = { path = "../techne-window", optional = true }
 techne-term = { path = "../techne-term", optional = true }
 # The editor's socket, for `techne eval`.
 techne-editor = { path = "../techne-editor", optional = true }
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = { workspace = true }
 techne-editor = { path = "../techne-editor" }

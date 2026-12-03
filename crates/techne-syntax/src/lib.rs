@@ -13,7 +13,17 @@ pub const GRAMMARS: [&str; 13] =
 /// nodes.
 pub enum Grammar {
     One { language: Language, highlights: &'static [&'static str] },
-    Markdown,
+    Markdown { block: Language, inline: Language, block_highlights: &'static str, inline_highlights: &'static str },
+}
+
+/// The Markdown block tree-sitter language.
+pub fn markdown_block_language() -> Language {
+    tree_sitter_md::LANGUAGE.into()
+}
+
+/// The Markdown inline tree-sitter language.
+pub fn markdown_inline_language() -> Language {
+    tree_sitter_md::INLINE_LANGUAGE.into()
 }
 
 pub fn grammar(name: &str) -> Option<Grammar> {
@@ -47,7 +57,12 @@ pub fn grammar(name: &str) -> Option<Grammar> {
         "toml" => one(tree_sitter_toml_ng::LANGUAGE, &[tree_sitter_toml_ng::HIGHLIGHTS_QUERY]),
         "scheme" => one(tree_sitter_scheme::LANGUAGE, &[tree_sitter_scheme::HIGHLIGHTS_QUERY]),
         "bash" => one(tree_sitter_bash::LANGUAGE, &[tree_sitter_bash::HIGHLIGHT_QUERY]),
-        "markdown" => Grammar::Markdown,
+        "markdown" => Grammar::Markdown {
+            block: markdown_block_language(),
+            inline: markdown_inline_language(),
+            block_highlights: tree_sitter_md::HIGHLIGHT_QUERY_BLOCK,
+            inline_highlights: tree_sitter_md::HIGHLIGHT_QUERY_INLINE,
+        },
         _ => return None,
     })
 }

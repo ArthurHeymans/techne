@@ -14,7 +14,7 @@ fn every_named_grammar_resolves() {
         assert!(grammar(name).is_some(), "{name} is named but does not resolve");
     }
     assert!(grammar("cobol").is_none());
-    assert!(matches!(grammar("markdown"), Some(Grammar::Markdown)));
+    assert!(matches!(grammar("markdown"), Some(Grammar::Markdown { .. })));
 }
 
 #[test]

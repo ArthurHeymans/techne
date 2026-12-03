@@ -8,7 +8,7 @@ description = "Child processes (pipes or a pty) for techne Lisp: the process con
 
 [dependencies]
 techne-vm = { path = "../techne-vm" }
-tokio = { version = "1", features = ["rt-multi-thread", "process", "io-util", "sync", "time", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "process", "io-util", "sync", "time", "macros"] }
 pty-process = { version = "0.5", features = ["async"] }
-rustix = { version = "1", features = ["process", "termios"] }
-serde = { version = "1", features = ["derive"] }
+rustix = { workspace = true, features = ["process", "termios"] }
+serde = { workspace = true }

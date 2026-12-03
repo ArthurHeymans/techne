@@ -257,7 +257,7 @@ fn parse_source(name: &str, source: &str) -> R<Foreign<Parsed>> {
     }
     let language = match grammar(name).ok_or("source: unsupported grammar")? {
         Grammar::One { language, .. } => language,
-        Grammar::Markdown => tree_sitter_md::LANGUAGE.into(),
+        Grammar::Markdown { block, .. } => block,
     };
     let rope = Rope::from_str(source);
     let until = Instant::now() + Duration::from_secs(2);

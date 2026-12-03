@@ -4018,7 +4018,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tree-sitter",
- "tree-sitter-md",
  "tree-sitter-rust",
  "wait-timeout",
 ]
@@ -4089,7 +4088,6 @@ dependencies = [
  "techne-vm",
  "tempfile",
  "tokio",
- "tree-sitter-md",
 ]
 
 [[package]]
@@ -4136,6 +4134,7 @@ dependencies = [
  "tree-sitter-javascript",
  "tree-sitter-json",
  "tree-sitter-language",
+ "tree-sitter-md",
  "tree-sitter-python",
  "tree-sitter-rust",
  "tree-sitter-scheme",

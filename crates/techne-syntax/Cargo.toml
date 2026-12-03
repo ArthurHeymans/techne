@@ -8,8 +8,9 @@ description = "Shared syntax parsing and queries, without editor policy"
 
 [dependencies]
 techne-text = { path = "../techne-text" }
-tree-sitter = "0.27"
-tree-sitter-rust = "0.24.2"
+tree-sitter = { workspace = true }
+tree-sitter-md = "0.5.4"
+tree-sitter-rust = { workspace = true }
 tree-sitter-python = "0.25.0"
 tree-sitter-c = "0.24.2"
 tree-sitter-javascript = "0.25.0"
