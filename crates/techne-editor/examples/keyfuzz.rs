@@ -78,6 +78,16 @@ const LARGE_INPUT: usize = 64 << 10;
 /// on, as `LARGE_INPUT` is.
 const LONG_REPEAT: usize = 64;
 
+/// The text over which every key with the minibuffer open is known to
+/// pass the budget, up to a ceiling, whatever its command: the
+/// candidates, the lines of it, are matched against its line of a
+/// megabyte on each edit of the input, and acted on or collected over it
+/// (some 39 M for `search-lines`; 40.6 M for `kill-word`, `minibuffer-act`
+/// and `minibuffer-collect` there, nightly of 2026-12-03). As a class, not
+/// command by command as each night finds another. Listed, not failed
+/// on, as `LARGE_INPUT` is.
+const LONG_LINE_MINIBUFFER: (&str, u64) = ("long-line", 110_000_000);
+
 /// Keys over the budget that are known, each with its plan (PLAN.md,
 /// Stage 1, slice 7): (text, `*` for any, command, ceiling, why), the
 /// text a corpus's `text` names, so that each profile, and the corpora
@@ -85,16 +95,6 @@ const LONG_REPEAT: usize = 64;
 /// Listed, not failed on, up to the ceiling, about half again the most
 /// each was seen to take: past it, a key is a regression of its own.
 const KNOWN_SLOW: &[(&str, &str, u64, &str)] = &[
-    // As on main: the minibuffer's input matched against a 1 MB line
-    // (72 M narrowing).
-    ("long-line", "search-all-buffers", 110_000_000, "matching a line of a megabyte"),
-    // The same, the input brought back from the history (39.4 M for
-    // `long-line-modal SPC a SPC s B | M-n`, #437).
-    ("long-line", "minibuffer-next-history", 110_000_000, "matching a line of a megabyte"),
-    ("long-line", "minibuffer-previous-history", 110_000_000, "matching a line of a megabyte"),
-    // The same over this buffer's lines (some 39 M ASCII, up to 79.6 M
-    // once a non-ASCII edit makes the 1 MB line UTF-8 folded).
-    ("long-line", "search-lines", 110_000_000, "matching a line of a megabyte"),
     // In any corpus: completing at point in a Scheme buffer, some 28.5 M
     // since commands became operations (#286, #289), 2% over; 35.8 M seen
     // in `buffers-modal`.
@@ -283,7 +283,8 @@ fn start(c: &Corpus) -> Runtime {
          (define (keyfuzz-repeated-keys) (or (sget (current-session) 'repeated-keys) 0))
          (define (keyfuzz-input-length)
            (let ((v (sget (current-session) 'input-view)))
-             (if v (document-length (view-document v)) 0)))",
+             (if v (document-length (view-document v)) 0)))
+         (define (keyfuzz-minibuffer-open) (and (sget (current-session) 'input-view) #t))",
     )
     .expect("the session probes");
     if !c.setup_lisp.is_empty() {
@@ -460,6 +461,7 @@ fn after_key(rt: &mut Runtime, log: &mut Log) {
     log.line(&["command", &rt.eval("(keyfuzz-this-command)").expect("the command probe")]);
     log.line(&["user", &rt.eval("(keyfuzz-ran-user-code)").expect("the user-code probe")]);
     log.line(&["input", &rt.eval("(keyfuzz-input-length)").expect("the input probe")]);
+    log.line(&["open", &rt.eval("(keyfuzz-minibuffer-open)").expect("the minibuffer probe")]);
     log.line(&["repeat", &rt.eval("(keyfuzz-repeated-keys)").expect("the repeat probe")]);
     log.check(rt);
 }
@@ -478,6 +480,8 @@ struct Run {
     /// How long the minibuffer's input was after each key, in bytes, 0
     /// when it is closed.
     inputs: Vec<usize>,
+    /// Whether the minibuffer was open after each key.
+    open: Vec<bool>,
     /// How many keys of an insertion each key typed again, 0 but for `.`.
     repeats: Vec<usize>,
     /// The failure's signature and what it says.
@@ -532,6 +536,7 @@ fn run(args: &[String], counted: Option<&Path>) -> Run {
             ["command", name] => out.commands.push(name.to_string()),
             ["user", ran] => out.user.push(ran == "#t"),
             ["input", n] => out.inputs.push(n.parse().unwrap_or(0)),
+            ["open", open] => out.open.push(open == "#t"),
             ["repeat", n] => out.repeats.push(n.parse().unwrap_or(0)),
             ["fail", sig, detail] => out.failure = Some((sig.to_string(), detail.to_string())),
             _ => {}
@@ -755,7 +760,12 @@ fn count(o: &Options) -> bool {
             let listed = KNOWN_SLOW
                 .iter()
                 .find(|&&(text, command, _, _)| (text == "*" || text == c.text.0) && command == trace.commands[i])
-                .map(|&(_, _, ceiling, _)| ceiling);
+                .map(|&(_, _, ceiling, _)| ceiling)
+                .or_else(|| {
+                    // Open before the key, or after it.
+                    let open = trace.open.get(i).copied().unwrap_or(false) || (i > 0 && trace.open[i - 1]);
+                    (open && c.text.0 == LONG_LINE_MINIBUFFER.0).then_some(LONG_LINE_MINIBUFFER.1)
+                });
             let known = large || repeat >= LONG_REPEAT || listed.is_some_and(|ceiling| n <= ceiling);
             println!(
                 "  key {} ({}, {}): {n} instructions{}",

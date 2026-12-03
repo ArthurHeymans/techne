@@ -149,8 +149,9 @@ pub const RETURNED: u32 = 5;
 /// to be entered at pc 0.
 pub const TAILCALL: u32 = 6;
 /// The tail call to a Rust native before `pc` returned (its value is in the
-/// call's base register), but the register stack moved: return it from the
-/// frame.
+/// call's base register), and native code cannot return it itself: the
+/// register stack moved, or (a tail call in an inlined function) the value
+/// is not of the kind native code expected. Return it from the frame.
 pub const RET_MOVED: u32 = 7;
 /// Run the instruction at `pc` in Rust (`Vm::jit_slow_op`): a case native
 /// code does not handle inline (overflow, bignums, errors, a full nursery).
@@ -1257,8 +1258,9 @@ struct Unusual {
 }
 
 /// A plain native called from compiled code (`KnownNative`) at frame `bp`
-/// failed (with `error`) or moved the register stack or the globals (and
-/// returned `value`): the result code of `jit_call_slow` for that, 2
+/// failed (with `error`), moved the register stack or the globals, or
+/// returned a `value` not of the kind native code expected (a float): the
+/// result code of `jit_call_slow` for that, 2
 /// (error), 3 (wait) or 4 (store `value` in the call's `base` register),
 /// and the frame's registers. `native` is the native's value.
 unsafe extern "C" fn jit_native_unusual(vm: *mut Vm, value: u64, error: u64, bp: u64, base: u64, native: u64) -> Unusual {
@@ -5001,7 +5003,18 @@ impl Gen {
         let now = b.ins().load(I64, flags(), self.vm, offset_of!(Vm, moves) as i32);
         let then = b.ins().load(I64, flags(), self.ctx, offset_of!(JitCtx, moves) as i32);
         let moved = b.ins().bxor(now, then);
-        let unusual = b.ins().bor(moved, error);
+        let mut unusual = b.ins().bor(moved, error);
+        // What native code knows a float after the call may not be one when
+        // the native returns: `flonums` has `/` with a float operand return
+        // one, but a complex numerator makes a complex quotient. Let the
+        // interpreter go on with it (stored in the base register), as
+        // `call_op` does after `jit_call_slow`.
+        let claimed_float = !tail && self.flo.get(pc + 1).is_some_and(|f| f.contains(base));
+        if claimed_float {
+            let other = b.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, v, TAG_INT << 48);
+            let other = b.ins().uextend(I64, other);
+            unusual = b.ins().bor(unusual, other);
+        }
         let next = b.create_block();
         let other = b.create_block();
         if inlined_native {
@@ -5025,7 +5038,7 @@ impl Gen {
         b.switch_to_block(next);
         if !tail {
             self.reload_except(b, pc, Some(base));
-            if self.flo.get(pc + 1).is_some_and(|f| f.contains(base)) {
+            if claimed_float {
                 let fv = b.ins().bitcast(F64, MemFlagsData::new(), v);
                 b.def_var(self.fvals[base as usize], fv);
             }
