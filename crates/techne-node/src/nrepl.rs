@@ -338,9 +338,7 @@ struct Evaluation {
     task: TaskId,
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
+use crate::lock;
 
 impl Shared {
     fn post(&self, job: Job) {

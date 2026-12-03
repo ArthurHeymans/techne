@@ -114,6 +114,10 @@ enum Output {
     Ring(Arc<Ring>),
 }
 
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl Output {
     /// The next chunk; `None` at end of file.
     async fn read(&self) -> Result<Option<Vec<u8>>, String> {
@@ -121,7 +125,7 @@ impl Output {
             Output::Queue(rx) => rx.lock().await.recv().await.transpose(),
             Output::Ring(ring) => loop {
                 {
-                    let mut st = ring.state.lock().unwrap();
+                    let mut st = lock(&ring.state);
                     if let Some(c) = st.chunks.pop_front() {
                         st.bytes -= c.len();
                         return Ok(Some(c));
@@ -142,7 +146,7 @@ impl Output {
     fn dropped(&self) -> u64 {
         match self {
             Output::Queue(_) => 0,
-            Output::Ring(ring) => ring.state.lock().unwrap().dropped,
+            Output::Ring(ring) => lock(&ring.state).dropped,
         }
     }
 }
@@ -151,7 +155,7 @@ impl Output {
 /// `cap` bytes.
 async fn fill(mut rx: mpsc::Receiver<Item>, ring: Arc<Ring>, cap: usize) {
     while let Some(item) = rx.recv().await {
-        let mut st = ring.state.lock().unwrap();
+        let mut st = lock(&ring.state);
         let text = match item {
             Ok(bytes) => bytes,
             Err(e) => {
@@ -169,7 +173,7 @@ async fn fill(mut rx: mpsc::Receiver<Item>, ring: Arc<Ring>, cap: usize) {
         drop(st);
         ring.ready.notify_one();
     }
-    ring.state.lock().unwrap().eof = true;
+    lock(&ring.state).eof = true;
     ring.ready.notify_one();
 }
 
@@ -677,7 +681,7 @@ impl Process {
 
     /// Signal the child's process group.
     pub fn signal(&self, sig: Signal) -> std::io::Result<()> {
-        let group = self.group.lock().unwrap();
+        let group = lock(&self.group);
         if group.is_none() {
             return Err(std::io::Error::from_raw_os_error(rustix::io::Errno::SRCH.raw_os_error()));
         }
@@ -707,14 +711,14 @@ impl Process {
     /// Write `data` to the child's input, waiting until the OS accepts it
     /// (and failing if the child closed its input).
     pub async fn write(&self, data: Vec<u8>) -> Result<(), String> {
-        let input = self.stdin.lock().unwrap().clone().ok_or("process-write: input is closed")?;
+        let input = lock(&self.stdin).clone().ok_or("process-write: input is closed")?;
         let (done, ack) = oneshot::channel();
         input.send(WriteReq { data, done }).await.map_err(|_| "process-write: the process closed its input".to_string())?;
         ack.await.map_err(|_| "process-write: the process closed its input".to_string())?
     }
 
     pub fn close_input(&self) {
-        self.stdin.lock().unwrap().take();
+        lock(&self.stdin).take();
     }
 
     /// Set the pty's size; the child gets SIGWINCH.
@@ -747,7 +751,7 @@ impl Process {
     /// Kill the process group, including descendants of an exited leader,
     /// and release it. Later signals fail rather than use a stale group id.
     pub fn kill(&self) {
-        let mut group = self.group.lock().unwrap();
+        let mut group = lock(&self.group);
         if let Some(release) = group.take() {
             let leader = Pid::from_raw(self.pid as i32).expect("child pid");
             let _ = kill_process_group(leader, Signal::KILL);
@@ -764,7 +768,7 @@ impl Process {
     /// was kept. While the leader is unreaped, its group id is not reused,
     /// and only a process of this session could join the group.
     pub fn finished(&self) -> bool {
-        let mut group = self.group.lock().unwrap();
+        let mut group = lock(&self.group);
         if group.is_some() && self.exited() && !group_runs(self.pid, self.pty) {
             let _ = group.take().map(|release| release.send(()));
         }

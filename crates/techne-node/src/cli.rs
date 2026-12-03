@@ -239,27 +239,27 @@ impl Node {
     }
 
     fn process(&self, id: u64) -> Result<Arc<Process>, String> {
-        self.procs.lock().unwrap().get(&id).map(|e| e.process.clone()).ok_or_else(|| format!("no process {id} on this node"))
+        crate::lock(&self.procs).get(&id).map(|e| e.process.clone()).ok_or_else(|| format!("no process {id} on this node"))
     }
 
     fn post(&self, job: Job) {
-        let _ = self.jobs.lock().unwrap().send(job);
+        let _ = crate::lock(&self.jobs).send(job);
     }
 
     async fn vm(&self, job: impl FnOnce(oneshot::Sender<Response>) -> Job) -> Response {
         let (tx, rx) = oneshot::channel();
-        self.jobs.lock().unwrap().send(job(tx)).map_err(|_| "the node's VM has stopped".to_string())?;
+        crate::lock(&self.jobs).send(job(tx)).map_err(|_| "the node's VM has stopped".to_string())?;
         rx.await.map_err(|_| "the node's VM has stopped".to_string())?
     }
 
     fn running_persistent(&self) -> bool {
-        self.procs.lock().unwrap().values().any(|e| e.persistent && !e.process.exited())
+        crate::lock(&self.procs).values().any(|e| e.persistent && !e.process.exited())
     }
 
     /// A connection ended: kill what it started (unless persistent) and
     /// release its handles.
     fn disconnect(&self, conn: ConnId) {
-        self.procs.lock().unwrap().retain(|_, e| {
+        crate::lock(&self.procs).retain(|_, e| {
             if e.owner == conn && !e.persistent {
                 e.process.kill();
                 false
@@ -271,7 +271,7 @@ impl Node {
     }
 
     fn kill_all(&self) {
-        for (_, e) in self.procs.lock().unwrap().drain() {
+        for (_, e) in crate::lock(&self.procs).drain() {
             e.process.kill();
         }
     }
@@ -318,11 +318,11 @@ impl Node {
                 let proc = self.next.fetch_add(1, Ordering::Relaxed);
                 let command = std::iter::once(program).chain(args).collect();
                 let entry = Entry { process: Arc::new(p), command, pty, persistent: persist, owner: conn };
-                self.procs.lock().unwrap().insert(proc, entry);
+                crate::lock(&self.procs).insert(proc, entry);
                 Ok(Reply::Spawned { proc, pid })
             }
             Request::ListProcesses => {
-                let procs = self.procs.lock().unwrap();
+                let procs = crate::lock(&self.procs);
                 let mut list: Vec<ProcInfo> = procs
                     .iter()
                     .map(|(id, e)| ProcInfo {
@@ -403,7 +403,7 @@ impl Node {
                 .await
             }
             Request::Release { proc } => {
-                let mut procs = self.procs.lock().unwrap();
+                let mut procs = crate::lock(&self.procs);
                 if let Some(e) = procs.get(&proc) {
                     if !e.persistent {
                         e.process.kill();
