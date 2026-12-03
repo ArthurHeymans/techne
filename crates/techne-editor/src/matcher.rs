@@ -14,8 +14,18 @@ use std::{cell::OnceCell, rc::Rc};
 
 use memchr::memmem::Finder;
 use regex_automata::{
-    Input,
-    meta::{Cache, Regex},
+    Anchored, Input, MatchKind, Span,
+    hybrid::{
+        LazyStateID,
+        dfa::{Cache as DfaCache, DFA as LazyDfa},
+    },
+    meta::{Builder as MetaBuilder, Cache, Regex},
+    nfa::thompson,
+    util::{prefilter::Prefilter, start, syntax},
+};
+use regex_syntax::hir::{
+    Hir, HirKind,
+    literal::{ExtractKind, Extractor, Seq, rank},
 };
 use techne_vm::data::Data;
 
@@ -99,47 +109,6 @@ fn regexp_is_match_with(re: &Regex, cache: &mut Cache, haystack: &[u8]) -> bool 
 /// syntax beyond `.`, which matches every non-newline character including `.`).
 fn needs_literal_fallback(pattern: &str) -> bool {
     pattern.bytes().any(|b| matches!(b, b'*' | b'+' | b'?' | b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'^' | b'$' | b'\\' | b'|'))
-}
-
-/// Longest exact literal run in a `.`-only pattern that can prefilter raw bytes
-/// without case-folding (any run when case-sensitive, or a case-invariant ASCII
-/// run when case-folding).
-fn required_raw_literal(pattern: &str, fold: bool) -> Option<&str> {
-    pattern
-        .split('.')
-        .filter(|s| !s.is_empty() && (!fold || s.bytes().all(|b| b.is_ascii() && !b.is_ascii_alphabetic())))
-        .max_by_key(|s| s.len())
-}
-
-/// A pattern of one literal run between dots, as `a.` or `..foo.`: the
-/// dots before and after it, and the run. Matching it needs no regexp: an
-/// occurrence of the run with that many characters other than a line
-/// break before and after it.
-fn dotted_literal(pattern: &str) -> Option<(usize, &str, usize)> {
-    let lit = pattern.trim_matches('.');
-    if lit.is_empty() || lit.contains('.') {
-        return None;
-    }
-    let before = pattern.len() - pattern.trim_start_matches('.').len();
-    let after = pattern.len() - pattern.trim_end_matches('.').len();
-    Some((before, lit, after))
-}
-
-/// Whether HAY, ASCII, has NEEDLE found by FINDER with BEFORE bytes before
-/// it and AFTER after it, none of them a line break.
-fn dotted_match(hay: &[u8], finder: &Needle, n: usize, before: usize, after: usize) -> bool {
-    let mut from = 0;
-    while let Some(i) = finder.find(&hay[from..]).map(|i| from + i) {
-        if i >= before && i + n + after <= hay.len() && !hay[i - before..i].contains(&b'\n') && !hay[i + n..i + n + after].contains(&b'\n')
-        {
-            return true;
-        }
-        from = i + 1;
-        if from >= hay.len() {
-            break;
-        }
-    }
-    false
 }
 
 pub(crate) fn flex_match(haystack: &str, needle: &str) -> bool {
@@ -390,143 +359,23 @@ impl Matcher {
                                 .collect(),
                         );
                     }
-                    PartKind::LiteralOrRegexp => {
-                        if part.text == "." {
-                            let (rtext, rspans) = (e.text.as_str(), e.spans.as_slice());
-                            found = Some(
-                                entries
-                                    .iter()
-                                    .copied()
-                                    .filter(|&i| {
-                                        let (rf, rt) = rspans[i as usize];
-                                        rtext.as_bytes()[rf as usize..rt as usize].iter().any(|&b| b != b'\n')
-                                    })
-                                    .collect(),
-                            );
-                        } else if let Some(re) = compile_regexp(&part.text, part.fold) {
-                            let mut cache = re.create_cache();
-                            let (rtext, rspans) = (e.text.as_str(), e.spans.as_slice());
-                            if needs_literal_fallback(&part.text) {
-                                let literal = if part.fold { part.text.to_lowercase() } else { part.text.clone() };
-                                let f = &Needle::new(literal.as_bytes());
-                                let (ltext, lspans) = if part.fold { e.folded() } else { (e.text.as_str(), e.spans.as_slice()) };
-                                found = Some(
-                                    entries
-                                        .iter()
-                                        .copied()
-                                        .filter(|&i| {
-                                            let (lf, lt) = lspans[i as usize];
-                                            if f.find(&ltext.as_bytes()[lf as usize..lt as usize]).is_some() {
-                                                return true;
-                                            }
-                                            let (rf, rt) = rspans[i as usize];
-                                            regexp_is_match_with(&re, &mut cache, &rtext.as_bytes()[rf as usize..rt as usize])
-                                        })
-                                        .collect(),
-                                );
-                            } else if let Some((before, lit, after)) = dotted_literal(&part.text).filter(|(_, l, _)| l.is_ascii()) {
-                                // In the text folded or not, as the part is:
-                                // ASCII entries keep their bytes, and so
-                                // their characters, there; the others, after
-                                // the ASCII ones, go through the regexp.
-                                let lit = if part.fold { lit.to_ascii_lowercase() } else { lit.to_string() };
-                                let pf = Needle::new(lit.as_bytes());
-                                let (ltext, lspans) = if part.fold { e.folded() } else { (e.text.as_str(), e.spans.as_slice()) };
-                                found = Some(
-                                    entries
-                                        .iter()
-                                        .copied()
-                                        .filter(|&i| {
-                                            let (rf, rt) = rspans[i as usize];
-                                            let raw = &rtext.as_bytes()[rf as usize..rt as usize];
-                                            if raw.is_ascii() {
-                                                let (lf, lt) = lspans[i as usize];
-                                                dotted_match(&ltext.as_bytes()[lf as usize..lt as usize], &pf, lit.len(), before, after)
-                                            } else {
-                                                regexp_is_match_with(&re, &mut cache, raw)
-                                            }
-                                        })
-                                        .collect(),
-                                );
-                            } else {
-                                let prefiltered = required_raw_literal(&part.text, part.fold).map(|lit| {
-                                    let pf = Needle::new(lit.as_bytes());
-                                    if entries.len() * 16 >= rspans.len() {
-                                        entries_with(rtext, rspans, &pf, entries, e.text.len())
-                                    } else {
-                                        entries
-                                            .iter()
-                                            .copied()
-                                            .filter(|&i| {
-                                                let (rf, rt) = rspans[i as usize];
-                                                pf.find(&rtext.as_bytes()[rf as usize..rt as usize]).is_some()
-                                            })
-                                            .collect()
-                                    }
-                                });
-                                let candidates = prefiltered.as_deref().unwrap_or(entries);
-                                found = Some(
-                                    candidates
-                                        .iter()
-                                        .copied()
-                                        .filter(|&i| {
-                                            let (rf, rt) = rspans[i as usize];
-                                            regexp_is_match_with(&re, &mut cache, &rtext.as_bytes()[rf as usize..rt as usize])
-                                        })
-                                        .collect(),
-                                );
-                            }
-                        } else {
+                    PartKind::LiteralOrRegexp | PartKind::Regexp => {
+                        let literal_matches = || {
                             let literal = if part.fold { part.text.to_lowercase() } else { part.text.clone() };
-                            let f = &Needle::new(literal.as_bytes());
+                            let f = Needle::new(literal.as_bytes());
                             let (ltext, lspans) = if part.fold { e.folded() } else { (e.text.as_str(), e.spans.as_slice()) };
-                            found = match entries.len() * 16 >= lspans.len() {
-                                true => Some(entries_with(ltext, lspans, f, entries, e.text.len())),
-                                false => Some(
-                                    entries
-                                        .iter()
-                                        .copied()
-                                        .filter(|&i| {
-                                            let (from, to) = lspans[i as usize];
-                                            f.find(&ltext.as_bytes()[from as usize..to as usize]).is_some()
-                                        })
-                                        .collect(),
-                                ),
-                            };
-                        }
-                    }
-                    PartKind::Regexp => {
-                        if let Some(re) = compile_regexp(&part.text, part.fold) {
-                            let mut cache = re.create_cache();
-                            let (text, spans) = (e.text.as_str(), e.spans.as_slice());
-                            found = Some(
-                                entries
-                                    .iter()
-                                    .copied()
-                                    .filter(|&i| {
-                                        let (from, to) = spans[i as usize];
-                                        regexp_is_match_with(&re, &mut cache, &text.as_bytes()[from as usize..to as usize])
-                                    })
-                                    .collect(),
-                            );
-                        } else {
-                            let literal = if part.fold { part.text.to_lowercase() } else { part.text.clone() };
-                            let f = &Needle::new(literal.as_bytes());
-                            let (text, spans) = if part.fold { e.folded() } else { (e.text.as_str(), e.spans.as_slice()) };
-                            found = match entries.len() * 16 >= spans.len() {
-                                true => Some(entries_with(text, spans, f, entries, e.text.len())),
-                                false => Some(
-                                    entries
-                                        .iter()
-                                        .copied()
-                                        .filter(|&i| {
-                                            let (from, to) = spans[i as usize];
-                                            f.find(&text.as_bytes()[from as usize..to as usize]).is_some()
-                                        })
-                                        .collect(),
-                                ),
-                            };
-                        }
+                            literal_entries(ltext, lspans, &f, entries, e.text.len())
+                        };
+                        found = Some(match entries_matching(&part.text, part.fold, &e.text, &e.spans, entries) {
+                            // Its own text, which it may not match (`a+b`),
+                            // matches too.
+                            Some(matched) if part.kind == PartKind::LiteralOrRegexp && needs_literal_fallback(&part.text) => {
+                                union(&literal_matches(), &matched)
+                            }
+                            Some(matched) => matched,
+                            // No regexp: its text.
+                            None => literal_matches(),
+                        });
                     }
                 }
             }
@@ -540,6 +389,304 @@ impl Matcher {
     pub fn matches(&self) -> &[u32] {
         &self.stack.last().expect("the empty pattern").1
     }
+}
+
+/// Those of `entries`, in order, at `spans` of `text`, in order, that
+/// `pattern`, a regexp folding case with `fold`, matches in, each entry
+/// searched on its own; `None` if `pattern` is no regexp.
+///
+/// An entry is searched from its start as from a text's: a lazy DFA is then
+/// in one start state there, whatever the entry, and is stepped over the
+/// entry's bytes, without a search's setup for each, to its first match
+/// or to where none can follow. Most entries a pattern matches end that
+/// early. Where the DFA cannot say (`\b` beyond ASCII, where it stops), the
+/// regexp's own search does. Among many entries, a prefilter for literals
+/// each match has (`required_prefilter`) leaves only the entries one
+/// occurs in, in one pass over the text (`entries_with_any`); when matches
+/// start with them, and it has no assertions, the DFA starts at the
+/// entry's first, where the first match can start, in the same state.
+fn entries_matching(pattern: &str, fold: bool, text: &str, spans: &[(u32, u32)], entries: &[u32]) -> Option<Vec<u32>> {
+    entries_matching_with_capacity(pattern, fold, text, spans, entries, None)
+}
+
+fn entries_matching_with_capacity(
+    pattern: &str,
+    fold: bool,
+    text: &str,
+    spans: &[(u32, u32)],
+    entries: &[u32],
+    cache_capacity: Option<usize>,
+) -> Option<Vec<u32>> {
+    let hir = (if fold { syntax::parse(&format!("(?i){pattern}")) } else { syntax::parse(pattern) }).ok()?;
+    let text = text.as_bytes();
+    let mut dfa_config = LazyDfa::config().unicode_word_boundary(true);
+    if let Some(cap) = cache_capacity {
+        dfa_config = dfa_config.cache_capacity(cap);
+    }
+    let dfa = thompson::Compiler::new()
+        .configure(
+            thompson::Config::new()
+                .which_captures(thompson::WhichCaptures::None)
+                .nfa_size_limit(regex_automata::meta::Config::new().get_nfa_size_limit()),
+        )
+        .build_from_hir(&hir)
+        .ok()
+        .and_then(|nfa| LazyDfa::builder().configure(dfa_config).build_from_nfa(nfa).ok());
+    let mut dfa_cache = dfa.as_ref().map(LazyDfa::create_cache);
+    let start_cfg = start::Config::new().anchored(Anchored::No);
+    let mut start = dfa.as_ref().zip(dfa_cache.as_mut()).and_then(|(dfa, cache)| dfa.start_state(cache, &start_cfg).ok());
+    // The regexp's own search, made once an entry needs it.
+    let mut slow: Option<Option<(Regex, Cache)>> = None;
+    if start.is_none() {
+        let re = MetaBuilder::new().build_from_hir(&hir).ok()?;
+        let cache = re.create_cache();
+        slow = Some(Some((re, cache)));
+    }
+    let mut slow_match = |entry: u32| {
+        let hay = &text[spans[entry as usize].0 as usize..spans[entry as usize].1 as usize];
+        slow.get_or_insert_with(|| {
+            MetaBuilder::new().build_from_hir(&hir).ok().map(|re| {
+                let cache = re.create_cache();
+                (re, cache)
+            })
+        })
+        .as_mut()
+        .is_some_and(|(re, cache)| regexp_is_match_with(re, cache, hay))
+    };
+    let narrowed: Option<(Vec<(u32, usize)>, bool)> = match required_prefilter(&hir) {
+        Some((prefilters, prefix)) if entries.len() * 16 >= spans.len() => {
+            let skip = prefix && hir.properties().look_set().is_empty();
+            Some((entries_with_any(&prefilters, text, spans, entries), skip))
+        }
+        _ => None,
+    };
+    let mut found = Vec::with_capacity(narrowed.as_ref().map_or(entries.len(), |(v, _)| v.len()));
+    let mut clears = dfa_cache.as_ref().map_or(0, DfaCache::clear_count);
+    let mut check_entry = |entry: u32, at: usize| {
+        let matched = match (&dfa, dfa_cache.as_mut(), start) {
+            (Some(dfa), Some(cache), Some(sid)) => {
+                let to = spans[entry as usize].1 as usize;
+                let res = dfa_match(dfa, cache, sid, &text[at..to]);
+                // A cache clear invalidates every LazyStateID, including `start`.
+                let now = cache.clear_count();
+                if now != clears {
+                    start = dfa.start_state(cache, &start_cfg).ok();
+                    clears = cache.clear_count();
+                }
+                res.unwrap_or_else(|| slow_match(entry))
+            }
+            _ => slow_match(entry),
+        };
+        if matched {
+            found.push(entry);
+        }
+    };
+    match narrowed {
+        Some((narrowed, skip)) => {
+            for (entry, at) in narrowed {
+                let from = if skip { at } else { spans[entry as usize].0 as usize };
+                check_entry(entry, from);
+            }
+        }
+        None => {
+            for &entry in entries {
+                check_entry(entry, spans[entry as usize].0 as usize);
+            }
+        }
+    }
+    Some(found)
+}
+
+/// A prefilter for literals one of which every match of `hir` has, if
+/// there are such literals, none empty: the rarest (`literals_rank`) of
+/// those its matches start with (and `true`), those they end with, and,
+/// when it is a sequence, those the rest of it after some of its items
+/// starts with (`]` in `a.].`, rarer than `a`). An entry a match is in holds
+/// an occurrence of one starting in it, which one of the prefilters finds.
+fn required_prefilter(hir: &Hir) -> Option<(Vec<Prefilter>, bool)> {
+    let literals = |kind: ExtractKind, hir: &Hir| {
+        let prefix = matches!(kind, ExtractKind::Prefix);
+        let mut extractor = Extractor::new();
+        // Few enough for a vector search (Teddy), shortened if need be: a
+        // long literal folded for case is two of each letter, and past 64
+        // a search steps the text a byte at a time, slower than the DFA.
+        extractor.kind(kind).limit_total(64);
+        let mut seq = extractor.extract(hir);
+        // Shortening literals, or dropping one another is a prefix of,
+        // leaves an occurrence of one wherever there was one.
+        if prefix {
+            seq.optimize_for_prefix_by_preference();
+        } else {
+            seq.optimize_for_suffix_by_preference();
+        }
+        seq
+    };
+    let mut seqs = vec![(literals(ExtractKind::Prefix, hir), true), (literals(ExtractKind::Suffix, hir), false)];
+    if let HirKind::Concat(items) = hir.kind() {
+        // The rests of a long pattern typed in are not all tried.
+        seqs.extend((1..items.len().min(16)).map(|i| (literals(ExtractKind::Prefix, &Hir::concat(items[i..].to_vec())), false)));
+    }
+    // The first of the rarest: those matches start with, if as rare.
+    let (_, seq, prefix) =
+        seqs.into_iter().filter_map(|(seq, prefix)| Some((literals_rank(&seq)?, seq, prefix))).min_by_key(|(rank, ..)| *rank)?;
+    let prefilter = Prefilter::new(MatchKind::All, seq.literals()?)?;
+    if prefilter.is_fast() {
+        return Some((vec![prefilter], prefix));
+    }
+    // A vector search finds literals of a character each too often to be
+    // fast (`é`, `É`, `a`, `A`, `.` of `[éa.].` folded, `v` of `a0|v`):
+    // their first bytes, where each occurrence starts, searches for up to
+    // three bytes each find faster; the longer ones (`a0`) are searched for
+    // on their own, not by their first bytes, far commoner than they are.
+    let one_char = |l: &[u8]| std::str::from_utf8(l).is_ok_and(|s| s.chars().count() == 1);
+    let (chars, longer): (Vec<&[u8]>, Vec<&[u8]>) = seq.literals()?.iter().map(|l| l.as_bytes()).partition(|l| one_char(l));
+    let mut bytes: Vec<[u8; 1]> = chars.iter().map(|l| [l[0]]).collect();
+    bytes.sort_unstable();
+    bytes.dedup();
+    if bytes.is_empty() || bytes.len() > 9 {
+        return Some((vec![prefilter], prefix));
+    }
+    let mut prefilters = bytes.chunks(3).map(|three| Prefilter::new(MatchKind::All, three)).collect::<Option<Vec<_>>>()?;
+    if !longer.is_empty() {
+        prefilters.push(Prefilter::new(MatchKind::All, &longer)?);
+    }
+    Some((prefilters, prefix))
+}
+
+/// How common in text an occurrence of one of the literals of `seq` is
+/// guessed to be (`rank`, by the rarest byte of each), if they are finite
+/// and none is empty: that of the commonest.
+fn literals_rank(seq: &Seq) -> Option<u8> {
+    let literals = seq.literals()?;
+    literals.iter().map(|l| l.as_bytes().iter().map(|&b| rank(b)).min()).collect::<Option<Vec<u8>>>()?.into_iter().max()
+}
+
+/// Whether the lazy `dfa`, from `start`, its start state at the start of a
+/// text, finds a match in `hay`; `None` where it cannot say: at a byte it
+/// stops at, or if its cache gives up. A state not yet computed, or one
+/// that ends the search, is tagged: others step with a lookup a byte.
+#[inline]
+fn dfa_match(dfa: &LazyDfa, cache: &mut DfaCache, start: LazyStateID, hay: &[u8]) -> Option<bool> {
+    let mut sid = start;
+    if sid.is_tagged() {
+        return if sid.is_dead() { Some(false) } else { None };
+    }
+    for (at, &b) in hay.iter().enumerate() {
+        let prev = sid;
+        sid = dfa.next_state_untagged(cache, prev, b);
+        if sid.is_tagged() {
+            if sid.is_unknown() {
+                sid = dfa.next_state(cache, prev, hay[at]).ok()?;
+                if !sid.is_tagged() {
+                    continue;
+                }
+            }
+            if sid.is_match() {
+                return Some(true);
+            }
+            if sid.is_dead() {
+                return Some(false);
+            }
+            // A quit byte, or what else would need the checked path.
+            return None;
+        }
+    }
+    Some(dfa.next_eoi_state(cache, sid).ok()?.is_match())
+}
+
+/// Those of `entries`, in order, at `spans` of `text`, in order, that an
+/// occurrence one of `prefilters` finds starts in, each with where its
+/// first does: each searches the text from an entry only when the
+/// occurrence it found last starts before it, and not past the last entry.
+fn entries_with_any(prefilters: &[Prefilter], text: &[u8], spans: &[(u32, u32)], entries: &[u32]) -> Vec<(u32, usize)> {
+    let Some(&last) = entries.last() else { return Vec::new() };
+    let end = spans[last as usize].1 as usize;
+    // The first occurrence at or after `from` of one, as searched from
+    // the entry it searched from last.
+    let first = |prefilter: &Prefilter, next: &mut Option<usize>, from: usize| match *next {
+        Some(i) if i >= from => i,
+        _ => *next.insert(prefilter.find(text, Span::from(from..end)).map_or(NONE, |s| s.start)),
+    };
+    match prefilters {
+        // The usual case, without a loop over the prefilters for each entry.
+        [one] => {
+            let mut next = None;
+            entries_where(spans, entries, |from| first(one, &mut next, from))
+        }
+        _ => {
+            let mut next = vec![None; prefilters.len()];
+            entries_where(spans, entries, |from| {
+                prefilters.iter().zip(next.iter_mut()).map(|(p, next)| first(p, next, from)).min().unwrap_or(NONE)
+            })
+        }
+    }
+}
+
+/// No occurrence left.
+const NONE: usize = usize::MAX;
+
+/// Those of `entries`, in order, at `spans`, in order, in which the first
+/// occurrence at or after their start, `first` says, starts, with where it
+/// does; none after `first` says `NONE`.
+#[inline]
+fn entries_where(spans: &[(u32, u32)], entries: &[u32], mut first: impl FnMut(usize) -> usize) -> Vec<(u32, usize)> {
+    let mut found = Vec::with_capacity(entries.len());
+    for &entry in entries {
+        let (from, to) = (spans[entry as usize].0 as usize, spans[entry as usize].1 as usize);
+        let at = first(from);
+        if at == NONE {
+            break;
+        }
+        if at < to {
+            found.push((entry, at));
+        }
+    }
+    found
+}
+
+/// The entries in `a` or in `b`, each in order, which is ascending:
+/// merged, not looked for among all the entries.
+fn union(a: &[u32], b: &[u32]) -> Vec<u32> {
+    debug_assert!(a.is_sorted() && b.is_sorted());
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => {
+                out.push(a[i]);
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                out.push(b[j]);
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                out.push(a[i]);
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    out.extend_from_slice(&a[i..]);
+    out.extend_from_slice(&b[j..]);
+    out
+}
+
+/// Those of `entries`, in order, at `spans` of `text`, that `finder`'s
+/// needle occurs in: through the text at once among many entries
+/// (`entries_with`, `split` as there), else in each.
+fn literal_entries(text: &str, spans: &[(u32, u32)], finder: &Needle, entries: &[u32], split: usize) -> Vec<u32> {
+    if entries.len() * 16 >= spans.len() {
+        return entries_with(text, spans, finder, entries, split);
+    }
+    entries
+        .iter()
+        .copied()
+        .filter(|&i| {
+            let (from, to) = spans[i as usize];
+            finder.find(&text.as_bytes()[from as usize..to as usize]).is_some()
+        })
+        .collect()
 }
 
 /// Those of `entries`, in order, at `spans` of `text`, that `finder`'s
@@ -764,6 +911,121 @@ mod tests {
         }
     }
 
+    /// Regexps match as each entry searched on its own would, among many
+    /// entries (one prefilter pass) and few: entries joined without a
+    /// separator, and lines; matches across entries, which count for none
+    /// (`abcd|bc`); assertions, and `\b` beyond ASCII, which the DFA leaves
+    /// to the regexp's own search; a part's own text, for `LiteralOrRegexp`.
+    #[test]
+    fn regexps_match_as_each_entry_would() {
+        let words = ["alpha", "Beta", "gamma", "a\u{7}a", "a\\a", "xy", "XY", "é", "Été", "let", "a+b", "[x]"];
+        let mut seed = 7u64;
+        let mut below = |n: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let entries: Vec<String> =
+            (0..3000).map(|_| (0..below(5)).map(|_| words[below(words.len() as u64) as usize]).collect::<Vec<_>>().join(" ")).collect();
+        let patterns = [
+            "a\\a",
+            "|",
+            "()",
+            "a*",
+            "xy\\w",
+            "xy",
+            "^let",
+            "let$",
+            "\\bxy\\b",
+            "be+ta",
+            "[gm]a",
+            "é|É",
+            "^",
+            "$",
+            "a.a",
+            "pha be",
+            "y a",
+            "a.*z",
+            "a.*a",
+            "l.*t",
+            "[^a]+t",
+            "\\w+ \\w+",
+            "\\s",
+            "aa",
+            "ta",
+            "letalpha",
+            "(?s).{12}",
+            "a]",
+            "a.]",
+            "a.].",
+            ".",
+            "..",
+            "aBeta|ph",
+            "aalpha|lph",
+            "\\bé",
+            "\\bÉté\\b",
+            "\\Bta",
+            "a+b",
+            "[x]",
+            "(?m)^a$",
+            "\\d",
+            "zzz",
+            "[éa.].",
+            "[éa.x]",
+            "a0|v",
+            "xy|[éa.]",
+            "[éa]",
+        ];
+        let lines = entries.iter().filter(|e| !e.is_empty()).cloned().collect::<Vec<_>>();
+        for texts in [entries.clone(), lines] {
+            let joined = Matcher::of_lines(&techne_text::ropey::Rope::from_str(&texts.join("\n")));
+            for (pattern, fold) in patterns.iter().flat_map(|&p| [(p, true), (p, false)]) {
+                let re = compile_regexp(pattern, fold).unwrap();
+                let mut cache = re.create_cache();
+                let literal = if fold { pattern.to_lowercase() } else { pattern.to_string() };
+                for kind in [PartKind::Regexp, PartKind::LiteralOrRegexp] {
+                    let expected = |texts: &[String], cache: &mut Cache| -> Vec<u32> {
+                        (0..texts.len() as u32)
+                            .filter(|&i| {
+                                let entry = &texts[i as usize];
+                                let folded = if fold { entry.to_lowercase() } else { entry.clone() };
+                                regexp_is_match_with(&re, cache, entry.as_bytes())
+                                    || (kind == PartKind::LiteralOrRegexp && needs_literal_fallback(pattern) && folded.contains(&literal))
+                            })
+                            .collect()
+                    };
+                    let part = [FilterPart { kind, text: pattern.to_string(), fold }];
+                    let mut m = Matcher::new(texts.clone());
+                    m.filter_parts(&part);
+                    assert_eq!(m.matches(), expected(&texts, &mut cache).as_slice(), "{kind:?} {pattern:?} fold {fold}");
+                    if !texts.iter().any(String::is_empty) {
+                        let mut m = joined.copy();
+                        m.filter_parts(&part);
+                        assert_eq!(m.matches(), expected(&texts, &mut cache).as_slice(), "lines: {kind:?} {pattern:?} fold {fold}");
+                    }
+                    // Few entries, narrowed by literal parts first: each
+                    // searched without the prefilter.
+                    let narrowing = ["let", "gamma"];
+                    let mut m = Matcher::new(texts.clone());
+                    m.filter_parts(&[FilterPart::literal("let", true), FilterPart::literal("gamma", true), part[0].clone()]);
+                    let few: Vec<u32> = expected(&texts, &mut cache)
+                        .into_iter()
+                        .filter(|&i| narrowing.iter().all(|w| texts[i as usize].to_lowercase().contains(w)))
+                        .collect();
+                    let narrowed = texts.iter().filter(|t| narrowing.iter().all(|w| t.to_lowercase().contains(w))).count();
+                    assert!(narrowed > 0 && narrowed * 16 < texts.len(), "{narrowed}");
+                    assert_eq!(m.matches(), few.as_slice(), "few: {kind:?} {pattern:?} fold {fold}");
+                }
+            }
+        }
+        // A match running past an entry is in none of them.
+        let mut m = Matcher::new(["a", "bc", "d"].map(String::from).to_vec());
+        m.filter_parts(&[FilterPart { kind: PartKind::Regexp, text: "abcd|bc".into(), fold: false }]);
+        assert_eq!(m.matches(), &[1]);
+        let mut m = Matcher::of_lines(&techne_text::ropey::Rope::from_str("abc\nd"));
+        m.filter_parts(&[FilterPart { kind: PartKind::Regexp, text: "abc\\nd|bc".into(), fold: false }]);
+        assert_eq!(m.matches(), &[0]);
+    }
+
     #[test]
     fn orderless_parts_and_regexp_broadening() {
         let mut m = Matcher::new(
@@ -808,5 +1070,37 @@ mod tests {
         assert_eq!(greek_flex.matches(), &[] as &[u32]);
         greek_flex.filter_parts(&[FilterPart { kind: PartKind::Flex, text: "ΟΣ".into(), fold: false }]);
         assert_eq!(greek_flex.matches(), &[0]);
+    }
+
+    #[test]
+    fn lazy_dfa_survives_cache_clears_across_entries() {
+        // Pattern with many DFA states so a small cache clears mid-loop,
+        // invalidating `start` unless recomputed.
+        let pattern = "[ab]{6}a[ab]{6}";
+        let mut text = String::new();
+        let mut spans = Vec::new();
+        for i in 0u32..512 {
+            let from = text.len() as u32;
+            for bit in 0..14 {
+                text.push(if (i >> (bit % 9)) & 1 == 0 { 'a' } else { 'b' });
+            }
+            if i % 7 == 0 {
+                text.push_str("zzzz");
+            }
+            spans.push((from, text.len() as u32));
+        }
+        let entries: Vec<u32> = (0..spans.len() as u32).collect();
+        let re = compile_regexp(pattern, false).unwrap();
+        let mut cache = re.create_cache();
+        let expected: Vec<u32> = entries
+            .iter()
+            .copied()
+            .filter(|&i| {
+                regexp_is_match_with(&re, &mut cache, &text.as_bytes()[spans[i as usize].0 as usize..spans[i as usize].1 as usize])
+            })
+            .collect();
+        assert!(!expected.is_empty() && expected.len() < entries.len());
+        let got = entries_matching_with_capacity(pattern, false, &text, &spans, &entries, Some(4096)).unwrap();
+        assert_eq!(got, expected);
     }
 }

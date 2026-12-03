@@ -14,6 +14,8 @@ techne-net = { path = "../techne-net" }
 techne-node = { path = "../techne-node" }
 memchr = "2.8"
 regex-automata = "0.4"
+# The literals every match of a regexp has (matcher.rs).
+regex-syntax = "0.8"
 regex-cursor = "0.1.5"
 serde = { version = "1", features = ["derive", "rc"] }
 rmp-serde = "1.3"
