@@ -5,8 +5,12 @@ input and output. Each frame starts with its byte length as a big-endian
 `u32`. A session relays the same stream to its daemon. This is separate
 from nREPL, which uses bencode and has not changed.
 
-Before any requests, each end sends a framed map `{"version": 2}` and
-checks the other's version. The node's also has `facts`: what it is
+Before any requests, each end sends a framed `Hello` map
+(`{"version": 4, "facts": nil}` from the client, with `facts` populated
+by the node) and checks the other's version (v2 added facts and file
+operations, v3 added PTY probes, v4 added pinned `O_NOFOLLOW` file
+operations, `0600` private writes, and `CanonicalPath`). `facts` says
+what the node is
 (doc/remote.md, "Endpoints report what they are"): machine and boot
 ids, user id, user name, home directory and login shell, mount and
 process namespace ids, architecture, operating system, host name, and

@@ -13,8 +13,9 @@ locations in Dired (names only, no file management). Tested over a pipe
 in CI (`crates/techne-cli/tests/remote.rs`), and over ssh to a real
 machine when `TECHNE_REMOTE_TEST` names one. Not yet: the protocol's
 second version as specified below (its envelope, features, pushed
-streams, structured errors and cancellation: version 2 so far adds the
-facts and file operations to the first), the shared engine with
+streams, structured errors and cancellation: protocol versions 2–4 so far
+add facts, file operations, PTY support, pinned `O_NOFOLLOW` I/O, and
+`CanonicalPath` to the first), the shared engine with
 tramp-rpc, askpass (ssh and sudo must not ask), deploying the node,
 services on endpoints, remote search and Dired file management, documents recognised
 across routes, and narrowed endpoint capabilities. It implements REQUIREMENTS.md,

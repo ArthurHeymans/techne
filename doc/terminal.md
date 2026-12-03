@@ -80,7 +80,7 @@ editor. OSC clipboard access is not supported.
 Unloading or reloading the terminal package stops its children and leaves each
 terminal's last projected text in an ordinary read-only buffer. It does not
 reattach a new terminal to the old buffer. Remote PTY probes and frontend input
-require matching node and attachment protocol versions (version 3).
+require matching node (version 4) and attachment (version 3) protocol versions.
 
 The window frontend draws traditional Kitty inline placements. The direct
 base64 medium accepts chunked PNG and raw RGB/RGBA within fixed storage

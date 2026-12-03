@@ -152,10 +152,11 @@ the pending ones from the work that holds them. Asked for an evicted
 one that has ended, a log says it is forgotten, with its id.
 
 **Transactions name operations.** `Transaction` and the history's
-entries get an operation id beside the actor, journaled with them (the
-journal's version 2; version 1 journals read as none, and are written
-again as version 2 when their document opens, so a binary knowing only
-version 1 refuses them rather than dropping what it cannot read). After a restart a
+entries get an operation id beside the actor, journaled with them (added in
+journal version 2; version 1 journals read as none, and journals are
+written at the current version — now version 3, which adds metadata and
+base-text snapshots — when their document opens, so older binaries
+refuse them rather than dropping what they cannot read). After a restart a
 change still names its operation, whose details are forgotten. An edit
 through a lens keeps its operation across all its sources; an undo is
 an operation of its own.
