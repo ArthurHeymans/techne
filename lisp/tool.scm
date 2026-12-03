@@ -60,6 +60,20 @@
              (sleep 200)
              (loop (+ tries 1)))))))
 (define (written value) (call-with-output-string (lambda (p) (write value p))))
+;; An unbound variable's error, with what NODE defines like it, how to
+;; find a binding by what it does, and why a name an earlier call defined
+;; can be gone: guessed names cost a call each, and a session forgets.
+(define (unbound-hint node message)
+  (let* ((name (substring message (string-length "unbound variable: ") (string-length message)))
+         (like (guard (e (#t '()))
+                 (node-eval node (string-append "(begin (import (techne tools)) (tool-names-like " (written name) "))")))))
+    (string-append message
+                   (if (pair? like)
+                       (string-append "; defined, like it: " (string-join (map symbol->string like) ", "))
+                       "")
+                   "; (tool-help " (written (string-join (string-split name "-") " "))
+                   ") finds bindings by what they do; what an earlier call defined is gone once its session ends"
+                   " (10 minutes without a call) or restarts")))
 ;; Source replies carry disk-snapshot metadata. Do not infer a file from
 ;; any old (path, text) pair, or from a kept process stream's label.
 (define (source-view? value)
@@ -113,11 +127,14 @@
                 ;; FORM runs at the session's top level, `project` and
                 ;; `input` this call's: what it defines stays for later
                 ;; calls, until the session ends or is restarted.
-                (let ((value (node-eval node (string-append
-                                               "(import (techne tools))\n"
-                                               (written `(define project (tool-session-project ,root))) "\n"
-                                               (written `(define input ,input)) "\n"
-                                               (written form)))))
+                (let ((value (guard (e ((and (error-object? e)
+                                             (string-prefix? "unbound variable: " (condition/report-string e)))
+                                        (error (unbound-hint node (condition/report-string e)))))
+                               (node-eval node (string-append
+                                                 "(import (techne tools))\n"
+                                                 (written `(define project (tool-session-project ,root))) "\n"
+                                                 (written `(define input ,input)) "\n"
+                                                 (written form))))))
                   (cond ((eq? value (if #f #f)))
                         ((and text? (string? value)) (display value) (newline))
                         ((and text? (source-result? value)) (display (tool-show value)) (newline))
