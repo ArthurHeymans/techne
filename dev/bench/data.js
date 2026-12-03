@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796307522448,
+  "lastUpdate": 1796307525123,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -72049,6 +72049,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor Lisp loaded",
             "value": 108632,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "12cd91f14265eb63ea1ed7facc5518ae9c7c9c0f",
+          "message": "Merge pull request #451 from ArthurHeymans/garden/rust-safety-and-mutex\n\nvm,node: add safe heap accessor helpers in builtins and poison-tolerant mutex helper in nrepl",
+          "timestamp": "2026-12-03T15:09:30+01:00",
+          "tree_id": "609602cafac327c6413d83c1c5a5ced24f31a4ff",
+          "url": "https://github.com/ArthurHeymans/techne/commit/12cd91f14265eb63ea1ed7facc5518ae9c7c9c0f"
+        },
+        "date": 1796307525025,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 466286453,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 402017027,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 109415,
             "unit": "data"
           }
         ]
