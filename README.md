@@ -38,6 +38,7 @@ other file outside its own.
 | `techne-cli` | the `techne` binary: the editor and the other crates' commands as subcommands (`techne help`) |
 | `techne-vm` | the Lisp: reader, hygienic macros, compiler, interpreter, Cranelift JIT, generational GC, tasks, worlds; `techne run` and `techne repl` |
 | `techne-text` | text documents: changes, revisions, anchors, undo, the edit journal |
+| `techne-syntax` | tree-sitter grammars and query helpers shared by the editor and source tools |
 | `techne-editor` | documents and views for Lisp, and the runtime frontends attach to; the commands and key profiles are in `lisp/editor` |
 | `techne-window` | `techne window`: the editor in a GPU window (winit, wgpu, glyphon) |
 | `techne-term` | `techne term`: the editor in a terminal, in cells, with the kitty keyboard protocol where there is one |
@@ -87,17 +88,17 @@ three binaries need it too: `cargo test -p techne-node` alone skips the
 tests running them, `--features counting-allocator` builds them.
 
 `crates/techne-vm/tests/suites.rs` runs the Scheme suites: our own
-(`tests/suites/lang`), chibi-scheme's R7RS conformance tests and the
+(`crates/techne-vm/tests/suites/lang`), chibi-scheme's R7RS conformance tests and the
 r7rs-benchmarks programs in default, interpreter-only, first-call JIT and
 GC-stress modes, plus explicit unoptimized interpreter/JIT modes. All must
 agree.
-`tests/suites/expected-failures.txt` lists what fails today; any change to
+`crates/techne-vm/tests/suites/expected-failures.txt` lists what fails today; any change to
 that set fails the run. Useful variables:
 
 - `TECHNE_TEST_MODES=default,jit` selects modes; `no-ir-interp,no-ir-jit`
   checks the unoptimized baseline;
 - `TECHNE_BLESS=1` rewrites the expected failures from the run;
-- `TECHNE_FUZZ_SEEDS`, `TECHNE_FUZZ_START` size the JIT fuzzer (`tests/fuzz.rs`).
+- `TECHNE_FUZZ_SEEDS`, `TECHNE_FUZZ_START` size the JIT fuzzer (`crates/techne-vm/tests/fuzz.rs`).
 - `TECHNE_GC_VERIFY=1` checks the heap before and after every collection
   and names the slot of a stale or missing root (with
   `TECHNE_GC_STRESS=1`, at every allocation).
@@ -107,7 +108,7 @@ every built-in, command, mode, option and hook has a docstring following
 the convention in [runtime/TECHNE-VM.md](runtime/TECHNE-VM.md)
 ("Docstrings"). `techne check --all` fails on
 anything missing or wrong, as M-x checkdoc shows it and the language
-server warns while a file is edited; `tests/help.rs` checks that every
+server warns while a file is edited; `crates/techne-editor/tests/help.rs` checks that every
 key and name the manual refers to exists. CI also builds the Rust
 documentation with warnings denied and checks spelling with `typos`.
 

@@ -208,24 +208,6 @@ pub fn wrap(text: &Rope, seg: Segment, cols: usize, shown: Projected<'_>) -> Vec
     lines
 }
 
-#[test]
-fn a_wider_terminal_grid_clips_instead_of_wrapping() {
-    let t = Rope::from_str(&format!("{}\nnext\n", "x".repeat(100)));
-    let lines = frame(&t, 0, 2, 80, Projected { truncate_lines: true, ..Projected::default() });
-    assert_eq!((lines[0].width, lines[0].end, lines[1].start), (80, 100, 101));
-    assert!(!lines[0].continued);
-}
-
-#[test]
-fn conceals_omit_hidden_spans_in_terminal() {
-    let t = Rope::from_str("See [[https://x.y][link]]\n");
-    let conceals = [Conceal { from: 4, to: 19 }, Conceal { from: 23, to: 25 }];
-    let lines = frame(&t, 0, 2, 80, Projected { conceals: &conceals, ..Projected::default() });
-    let shown: String = lines[0].glyphs.iter().map(|g| g.shown.as_str()).collect();
-    assert_eq!(shown, "See link");
-    assert_eq!(lines[0].width, 8);
-}
-
 /// The cells a line of text takes.
 pub fn width(text: &str) -> usize {
     text.graphemes(true).fold(0, |col, g| col + cells(g, col, usize::MAX).1)
@@ -292,6 +274,24 @@ mod tests {
 
     fn shown(lines: &[Line]) -> Vec<String> {
         lines.iter().map(|l| l.glyphs.iter().map(|g| g.shown.as_str()).collect()).collect()
+    }
+
+    #[test]
+    fn a_wider_terminal_grid_clips_instead_of_wrapping() {
+        let t = Rope::from_str(&format!("{}\nnext\n", "x".repeat(100)));
+        let lines = frame(&t, 0, 2, 80, Projected { truncate_lines: true, ..Projected::default() });
+        assert_eq!((lines[0].width, lines[0].end, lines[1].start), (80, 100, 101));
+        assert!(!lines[0].continued);
+    }
+
+    #[test]
+    fn conceals_omit_hidden_spans_in_terminal() {
+        let t = Rope::from_str("See [[https://x.y][link]]\n");
+        let conceals = [Conceal { from: 4, to: 19 }, Conceal { from: 23, to: 25 }];
+        let lines = frame(&t, 0, 2, 80, Projected { conceals: &conceals, ..Projected::default() });
+        let shown: String = lines[0].glyphs.iter().map(|g| g.shown.as_str()).collect();
+        assert_eq!(shown, "See link");
+        assert_eq!(lines[0].width, 8);
     }
 
     #[test]

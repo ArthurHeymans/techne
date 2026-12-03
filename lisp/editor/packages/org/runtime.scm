@@ -34,7 +34,7 @@ When empty, open `org-mode` buffers are queried."
   #:type 'string)
 
 (define-option org-default-agenda-files
-  '("9e_work.org" "cal.org" "aheymans_cal.org" "gedeelde_cal.org")
+  '()
   "Org filenames under `org-directory` always included in the agenda."
   #:type '(list-of string))
 

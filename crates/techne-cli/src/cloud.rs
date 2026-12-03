@@ -151,6 +151,10 @@ const POLL: Duration = Duration::from_millis(250);
 
 pub fn main(args: Vec<String>) -> ExitCode {
     match args.split_first() {
+        Some((help, [])) if matches!(help.as_str(), "help" | "-h" | "--help") => {
+            println!("{USAGE}");
+            ExitCode::SUCCESS
+        }
         // First, before anything makes a thread: it sandboxes itself.
         Some((worker, rest)) if worker == "worker" => {
             let fd = rest.iter().position(|a| a == "--fd").and_then(|i| rest.get(i + 1)).and_then(|f| f.parse().ok());
