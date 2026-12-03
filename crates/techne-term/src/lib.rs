@@ -21,6 +21,8 @@ pub mod layout;
 
 use std::{fmt::Write, ops::Range, time::Instant};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+
 use techne_editor::{
     hints,
     present::{
@@ -392,7 +394,7 @@ impl Term {
             }
             // The terminal puts it on the clipboard (OSC 52).
             Output::Clipboard(text) => {
-                write!(self.replies, "\x1b]52;c;{}\x07", base64(text.as_bytes())).expect("a string");
+                write!(self.replies, "\x1b]52;c;{}\x07", STANDARD.encode(text.as_bytes())).expect("a string");
                 Vec::new()
             }
             Output::Capture { .. } | Output::CancelCapture { .. } | Output::Session(_) | Output::Quit | Output::Refused(_) => Vec::new(),
@@ -515,18 +517,6 @@ impl Term {
         self.painted = Some(grid);
         out
     }
-}
-
-/// Standard base64, for OSC 52.
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    bytes
-        .chunks(3)
-        .flat_map(|c| {
-            let n = c.iter().enumerate().fold(0u32, |n, (i, &b)| n | (b as u32) << (16 - 8 * i));
-            (0..4).map(move |i| if i <= c.len() { ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' })
-        })
-        .collect()
 }
 
 /// How much colour the terminal takes: truecolor, the 256-colour cube,

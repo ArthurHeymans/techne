@@ -20,6 +20,7 @@
 (import (techne editor))
 (require "../../session.scm")
 (require "../../modes.scm")
+(require "log-columns.scm")
 
 (provide vc-transient! vc-transient-args vc-transient-arg? vc-transient-value vc-transient-open?
          vc-read-char-choice!)
@@ -106,10 +107,7 @@ ARGUMENT ends in =, as \"--author=\"."
                                (list (list "]" 'shadow))))
                       (else #f))))
                 (cdr group)))))
-    (cons lines (apply max (map runs-width lines)))))
-
-(define (runs-width runs)
-  (apply + (map (lambda (r) (string-length (if (string? r) r (car r)))) runs)))
+    (cons lines (apply max (map vc-runs-width lines)))))
 
 ;; Groups side by side while they fit in WIDTH, a band; bands one below
 ;; another, a blank line between.
@@ -132,7 +130,7 @@ ARGUMENT ends in =, as \"--author=\"."
                   (row (append-map (lambda (g last?)
                                      (let ((runs (if (< line (length (car g))) (list-ref (car g) line) '())))
                                        (if last? runs
-                                           (append runs (list (make-string (+ 4 (- (cdr g) (runs-width runs))) #\space))))))
+                                           (append runs (list (make-string (+ 4 (- (cdr g) (vc-runs-width runs))) #\space))))))
                                    band (map (lambda (j) (= j (- (length band) 1))) (iota (length band))))
                        #:key (list 'line i line)))
                 (iota height)))))

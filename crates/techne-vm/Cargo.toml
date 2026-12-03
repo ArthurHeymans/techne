@@ -44,7 +44,7 @@ rustyline = { version = "19", default-features = false, features = ["with-file-h
 memchr = { workspace = true }
 regex-cursor = { version = "0.1.5", default-features = false, features = ["perf-inline"] }
 regex-syntax = { version = "0.8", default-features = false, features = ["std", "unicode"] }
-base64 = "0.23"
+base64 = { workspace = true }
 hmac = "0.13"
 sha2 = { workspace = true }
 subtle = "2.6"

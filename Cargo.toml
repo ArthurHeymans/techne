@@ -6,6 +6,7 @@ members = ["crates/techne-syntax", "crates/techne-vm", "crates/techne-vm-macros"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+base64 = "0.23"
 getrandom = "0.4"
 ignore = "0.4.33"
 libc = "0.2"

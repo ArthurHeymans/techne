@@ -4,6 +4,7 @@
 ;;; the markdown, the markup it hides staying as it was.
 
 (import (techne editor))
+(require "../files.scm")
 
 (define (previews) (filter (lambda (b) (and (eq? (buffer-mode b) 'rich-mode) (hash-table? (buffer-state b))
                                             (hash-table-ref/default (buffer-state b) 'markdown #f)))
@@ -11,15 +12,13 @@
 
 (define (preview-of d) (find (lambda (b) (document=? (hash-table-ref (buffer-state b) 'markdown) d)) (previews)))
 
-(define (directory-of-path p)
-  (let loop ((i (- (string-length p) 1)))
-    (cond ((< i 0) #f) ((char=? (string-ref p i) #\/) (substring p 0 (+ i 1))) (else (loop (- i 1))))))
-
 (define (render! b)
-  (let ((d (hash-table-ref (buffer-state b) 'markdown)))
+  (let* ((d (hash-table-ref (buffer-state b) 'markdown))
+         (path (document-path d))
+         (dir (and path (directory-of path))))
     ;; What it follows from: an edit after this is rendered.
     (hash-table-set! (buffer-state b) 'rendered (document-revision d))
-    (markdown-render! b d #:directory (and (document-path d) (directory-of-path (document-path d))))))
+    (markdown-render! b d #:directory (and dir (not (string=? dir "")) dir))))
 
 ;; Render B again whenever its markdown changes, a tenth of a second after
 ;; the change, so a burst of typing is rendered once; until B is killed,
