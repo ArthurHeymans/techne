@@ -743,7 +743,7 @@ fn narrow_viewport_has_one_pane_and_working_read_back_and_paging() {
 
 #[test]
 fn scheme_compose_cases() {
-    let suite = techne_editor::runtime::lisp_dir().join("tests/mail/compose.scm");
+    let suite = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/mail/tests/host/compose.scm"));
     for i in 0.. {
         let (dir, mut rt) = editor();
         rt.eval(&format!("(require {:?})", suite.display().to_string())).unwrap();

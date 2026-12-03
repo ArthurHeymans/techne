@@ -9,4 +9,4 @@ description = "techne-vm as an HTTP server: the server in Lisp, over techne-net"
 [dependencies]
 techne-vm = { path = "../../../../crates/techne-vm" }
 techne-net = { path = "../../../../crates/techne-net" }
-tokio = { version = "1", features = ["rt"] }
+tokio = { workspace = true, features = ["rt"] }

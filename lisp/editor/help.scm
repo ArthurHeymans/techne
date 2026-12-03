@@ -9,6 +9,7 @@
 ;;; Docstrings write keys as \\[command]; help shows the key that runs the
 ;;; command in the user's profile instead (`substitute-command-keys`).
 
+(import (only (techne format) first-line))
 (require "session.scm")
 (require "keymaps.scm")
 (require "dispatch.scm")
@@ -148,8 +149,7 @@ module loaded that defines it."
           ((less? (car b) (car a)) (loop a (cdr b) (cons (car b) acc)))
           (else (loop (cdr a) b (cons (car a) acc))))))
 
-(define (first-line text)
-  (let ((i (string-index text #\newline))) (if i (substring text 0 i) text)))
+
 
 ;; What a name is, in a word or two, and the first line of its
 ;; documentation; E is its entry of `known-names`.

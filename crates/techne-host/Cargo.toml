@@ -9,22 +9,22 @@ description = "Serving deployments of techne Lisp from worlds: instances from sn
 [dependencies]
 techne-vm = { path = "../techne-vm" }
 techne-sandbox = { path = "../techne-sandbox" }
-libc = "0.2"
-tokio = { version = "1", features = ["rt", "sync", "time", "net", "io-util", "process", "macros"] }
+libc = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync", "time", "net", "io-util", "process", "macros"] }
 # Fetching for deployments (`egress`): TLS by rustls on ring, Mozilla's
 # roots, no proxies, no system resolver of its own.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-webpki-roots = "1"
+rustls = { workspace = true }
+webpki-roots = { workspace = true }
 url = "2"
 # A deployment's id, the hash of what it is.
-sha2 = "0.11"
+sha2 = { workspace = true }
 
 [dev-dependencies]
 techne-vm = { path = "../techne-vm", features = ["counting-allocator"] }
 techne-net = { path = "../techne-net" }
-tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
-tempfile = "3"
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+tempfile = { workspace = true }
 
 # A worker for the tests (`techne cloud worker` is the real one), which
 # gives deployments' worlds a native that never returns, with

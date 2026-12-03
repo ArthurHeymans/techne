@@ -27,11 +27,11 @@ usage: techne [SUBCOMMAND] [ARGS...]
   tool ROOT [FORM [SESSION]] bounded tools for callers; tool --help to begin
   node [ARGS]              serve the node protocol, or nREPL with --nrepl PORT
   lsp                      the language server, on stdin/stdout
-  cloud dev FILE           serve a deployment locally, deploying on save
+  cloud [ARGS]             serve, deploy and manage serverless deployments
   help                     this text
 
-`techne window --help`, `techne term --help`, `techne eval --help` and
-`techne node --help` describe their arguments.";
+`techne window --help`, `techne term --help`, `techne eval --help`,
+`techne node --help` and `techne cloud --help` describe their arguments.";
 
 const EVAL_USAGE: &str = "\
 usage: techne eval [--detached] [--module MODULE] [--as NAME] [--timeout SECONDS] FORM

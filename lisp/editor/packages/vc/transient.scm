@@ -24,7 +24,7 @@
 (provide vc-transient! vc-transient-args vc-transient-arg? vc-transient-value vc-transient-open?
          vc-read-char-choice!)
 
-(define (append-map* f . lists) (apply append (apply map f lists)))
+
 
 (define (entry-kind e) (car e))
 (define (entry-key e) (cadr e))
@@ -123,13 +123,13 @@ ARGUMENT ends in =, as \"--author=\"."
                         (else (loop (cdr gs) (cons (car gs) band) (+ used (cdar gs) 4) out))))))
     (append
      (list (row (list (list (car menu) 'prompt) (list "   C-g quit" 'shadow)) #:key 'title))
-     (append-map*
+     (append-map
       (lambda (band i)
         (let ((height (apply max (map (lambda (g) (length (car g))) band))))
           (append
            (if (> i 0) (list (row "" #:key (list 'gap i))) '())
            (map (lambda (line)
-                  (row (append-map* (lambda (g last?)
+                  (row (append-map (lambda (g last?)
                                      (let ((runs (if (< line (length (car g))) (list-ref (car g) line) '())))
                                        (if last? runs
                                            (append runs (list (make-string (+ 4 (- (cdr g) (runs-width runs))) #\space))))))

@@ -3,8 +3,8 @@
 ;;; `file-truename` resolves links and `..`.
 
 (define-library (techne path)
-  (export path-directory path-file-name path-extension path-without-extension
-          path-join path-absolute?)
+  (export path-directory path-parent path-relative-to path-file-name
+          path-extension path-without-extension path-join path-absolute?)
   (import (techne))
   (begin
 
@@ -82,6 +82,28 @@ extension is returned as it is."
     (define (path-absolute? path)
       "Return #t if PATH starts at the root, with a slash."
       (and (positive? (string-length path)) (char=? (string-ref path 0) #\/)))
+
+    (define (path-parent path)
+      "Return the parent directory of PATH, or #f when PATH has none.
+Trailing slashes do not count: \"/a/b/\" gives \"/a\", \"/a\" gives \"/\",
+and \"/\" or a name without slashes gives #f."
+      (let* ((end (%trimmed-end path))
+             (slash (%last-slash path end)))
+        (cond ((or (zero? end) (not slash)) #f)
+              ((and (= end 1) (char=? (string-ref path 0) #\/)) #f)
+              (else
+               (let loop ((i slash))
+                 (cond ((zero? i) "/")
+                       ((char=? (string-ref path (- i 1)) #\/) (loop (- i 1)))
+                       (else (substring path 0 i))))))))
+
+    (define (path-relative-to base path)
+      "Return PATH without a leading BASE directory prefix, or PATH itself.
+BASE matches as a directory prefix whether or not it ends with a slash."
+      (let ((prefix (if (string-suffix? "/" base) base (string-append base "/"))))
+        (if (string-prefix? prefix path)
+            (substring path (string-length prefix) (string-length path))
+            path)))
 
     (define (path-join base . parts)
       "Return BASE with PARTS after it, one slash between each two.

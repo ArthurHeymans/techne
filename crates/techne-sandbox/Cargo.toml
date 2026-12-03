@@ -7,14 +7,14 @@ publish = false
 description = "A worker process sandboxing itself before it reads tenant code: namespaces, Landlock, seccomp; cgroups for its supervisor"
 
 [dependencies]
-libc = "0.2"
+libc = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4"
 seccompiler = "0.5"
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = { workspace = true }
 
 [[bin]]
 name = "techne-sandbox-probe"

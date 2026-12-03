@@ -3,7 +3,7 @@
 ;;; Invoked by `crates/techne-cli/src/main.rs` as:
 ;;;   (command-line) => (runner-path executable arg1 arg2 ...)
 
-(import (techne) (techne package) (techne path) (techne crypto))
+(import (techne) (techne package) (techne path) (techne crypto) (techne workspace))
 
 (define usage-text
   (string-append
@@ -22,54 +22,14 @@
     "      --format FORMAT     Output format: human (default) or sexp\n"
     "  -h, --help              Show this help\n"))
 
-(define (string-suffix? suffix s)
-  (let ((slen (string-length s)) (suflen (string-length suffix)))
-    (and (>= slen suflen)
-         (string=? (substring s (- slen suflen) slen) suffix))))
-
-(define (dir-exists? p)
-  (let ((real (guard (e (#t #f)) (file-truename p))))
-    (and real
-         (let ((a (guard (e (#t #f)) (file-attributes real))))
-           (and a (eq? (car a) 'directory))))))
-
-(define (regular-file? p)
-  (let ((real (guard (e (#t #f)) (file-truename p))))
-    (and real
-         (let ((a (guard (e (#t #f)) (file-attributes real))))
-           (and a (eq? (car a) 'file))))))
-
-(define (parent-dir p)
-  (let ((n (string-length p)))
-    (if (<= n 1) #f
-        (let loop ((i (- n 1)))
-          (cond ((< i 0) #f)
-                ((char=? (string-ref p i) #\/)
-                 (if (= i 0) "/" (substring p 0 i)))
-                (else (loop (- i 1))))))))
-
 (define (nth-parent dir n)
   (let loop ((d dir) (k n))
     (if (or (<= k 0) (not d))
         d
-        (loop (parent-dir d) (- k 1)))))
-
-(define (relative-to base path)
-  (let ((prefix (if (string-suffix? "/" base) base (string-append base "/"))))
-    (if (string-prefix? prefix path)
-        (substring path (string-length prefix) (string-length path))
-        path)))
-
-(define (find-upward start filename)
-  (let loop ((dir (file-truename start)))
-    (let ((candidate (path-join dir filename)))
-      (cond ((regular-file? candidate) dir)
-            (else
-             (let ((up (parent-dir dir)))
-               (if (or (not up) (string=? up dir)) #f (loop up))))))))
+        (loop (path-parent d) (- k 1)))))
 
 (define (collect-files root ext)
-  (if (not (dir-exists? root))
+  (if (not (directory-exists? root))
       '()
       (let walk ((dir root))
         (let ((entries (directory-list dir)))
@@ -90,7 +50,7 @@
                  entries))))))
 
 (define (sld-path->library-name lib-root sld-path)
-  (let* ((rel (relative-to lib-root sld-path))
+  (let* ((rel (path-relative-to lib-root sld-path))
          (stem (substring rel 0 (- (string-length rel) 4))))
     (map string->symbol (string-split stem "/"))))
 
@@ -123,21 +83,10 @@
                    (list #f #t))
                   (else (scan (read p)))))))))))
 
-(define (make-short-temp-dir)
-  (let* ((env-tmp (get-environment-variable "TMPDIR"))
-         (base (if (and env-tmp (< (string-length env-tmp) 48)) env-tmp "/tmp")))
-    (let make ((tries 32))
-      (let ((dir (string-append base "/tc-" (hex-encode (random-bytes 5)))))
-        (if (guard (e (#t #f)) (create-directory dir #o700) #t)
-            dir
-            (if (<= tries 1)
-                (error "techne check: could not create temp dir" dir)
-                (make (- tries 1))))))))
-
 ;; Run a Scheme check snippet in a fresh isolated worker (`host` or `editor`)
 ;; with a bounded timeout. Returns (ok? . problem-strings).
 (define (run-check-script executable world cwd timeout extra-env forms)
-  (let ((tmp (make-short-temp-dir))
+  (let ((tmp (make-short-temp-dir "tc"))
         (nonce (string-append ";;C" (hex-encode (random-bytes 6)))))
     (dynamic-wind
       (lambda () #f)
@@ -269,27 +218,18 @@
                       (set! results (cons (list (string-append "package:" name " (editor)") (car ed-res) (cdr ed-res)) results)))))
                 (reverse results)))))))
 
-(define (read-workspace-packages ws-dir)
-  (let* ((file (path-join ws-dir "techne-workspace.scm"))
-         (datum (call-with-input-file file (lambda (p) (read p)))))
-    (unless (and (pair? datum) (eq? (car datum) 'workspace))
-      (error "techne-workspace.scm: expected (workspace ...)" file))
-    (apply append
-      (filter-map (lambda (c) (and (pair? c) (eq? (car c) 'packages) (cdr c)))
-                  (cdr datum)))))
-
 (define (workspace-package-dirs ws-dir)
   (apply append
     (map (lambda (rel)
            (let* ((base (path-join ws-dir rel))
-                  (entries (if (dir-exists? base) (directory-list base) '())))
+                  (entries (if (directory-exists? base) (directory-list base) '())))
              (filter-map
                (lambda (entry)
                  (and (string-suffix? "/" entry)
                       (let ((d (path-join base (substring entry 0 (- (string-length entry) 1)))))
                         (and (regular-file? (path-join d "techne-package.scm")) d))))
                entries)))
-         (read-workspace-packages ws-dir))))
+         (car (read-workspace-manifest ws-dir)))))
 
 (define (safe-manifest-name pdir)
   (guard (e (#t #f))
@@ -297,7 +237,7 @@
 
 (define (techne-source-workspace? ws-dir)
   (and (regular-file? (path-join ws-dir "lisp/editor/main.scm"))
-       (dir-exists? (path-join ws-dir "lisp/techne"))))
+       (directory-exists? (path-join ws-dir "lisp/techne"))))
 
 (define (check-workspace-core executable ws-dir no-editor? timeout)
   (let* ((canon (file-truename ws-dir))
@@ -322,7 +262,8 @@
                (collect-files (path-join lisp-dir "cloud") ".scm"))))
          (runtime-pkgs
            (filter (lambda (pair) (regular-file? (cdr pair)))
-             (list (cons 'compile-runtime (path-join lisp-dir "editor/compile/runtime.scm"))
+             (list (cons 'compile-runtime (path-join lisp-dir "editor/packages/compile/runtime.scm"))
+                   (cons 'ibuffer-runtime (path-join lisp-dir "editor/packages/ibuffer/runtime.scm"))
                    (cons 'vc-runtime (path-join lisp-dir "editor/packages/vc/runtime.scm"))
                    (cons 'direnv-runtime (path-join lisp-dir "editor/direnv/runtime.scm"))
                    (cons 'dired-runtime (path-join lisp-dir "editor/packages/dired/runtime.scm"))
@@ -383,11 +324,11 @@
                                (or force-editor?
                                    (cadr info)
                                    (and (string-contains canon "/lisp/editor/") #t))))
-           (pkg-dir (find-upward (parent-dir canon) "techne-package.scm"))
-           (cwd (or pkg-dir (parent-dir canon)))
+           (pkg-dir (find-upward (path-parent canon) "techne-package.scm"))
+           (cwd (or pkg-dir (path-parent canon)))
            (strip (string-append "\"" cwd "/"))
            (lib-root (if (and sld? declared-lib)
-                         (nth-parent (parent-dir canon) (- (length declared-lib) 1))
+                         (nth-parent (path-parent canon) (- (length declared-lib) 1))
                          #f))
            (extra-env (if (and lib-root (not pkg-dir))
                           (list (cons "TECHNE_LIBRARY_PATH" lib-root))
@@ -514,7 +455,7 @@
                       (cond
                         ((regular-file? canon)
                          (check-single-file executable t force-editor? no-editor? timeout))
-                        ((dir-exists? canon)
+                        ((directory-exists? canon)
                          (let* ((ws-dir (find-upward canon "techne-workspace.scm"))
                                 (enclosing-pkg (and (not all?) (find-upward canon "techne-package.scm")))
                                 (pkg-dir (if (and (pair? selected) ws-dir) #f enclosing-pkg)))

@@ -73,9 +73,9 @@ reaches. It is read and printed in TRAMP's syntax, which is its only
 string form:
 
 ```
-/home/arthur/src/techne/README.md                 ; local: the empty route
+/home/user/src/techne/README.md                   ; local: the empty route
 /ssh:build:/src/coreboot/Makefile
-/ssh:arthur@build#2222|sudo:root@build:/etc/nixos/configuration.nix
+/ssh:user@build#2222|sudo:root@build:/etc/nixos/configuration.nix
 /ssh:build|podman:dev:/work/src/main.rs
 ```
 

@@ -133,16 +133,8 @@ trust."
                      (else (string-append norm "/")))))))
 
     (define (parent-dir dir)
-      (let* ((d (ensure-trailing-slash dir))
-             (n (string-length d)))
-        (if (<= n 1)
-            #f
-            (let ((trimmed (substring d 0 (- n 1))))
-              (let loop ((i (- (string-length trimmed) 1)))
-                (cond ((< i 0) "/")
-                      ((char=? (string-ref trimmed i) #\/)
-                       (substring trimmed 0 (+ i 1)))
-                      (else (loop (- i 1)))))))))
+      (let ((p (path-parent (ensure-trailing-slash dir))))
+        (and p (ensure-trailing-slash p))))
 
     (define (project-settings-canonical-dir dir)
       "Return the canonical local directory path for DIR with trailing `/`.

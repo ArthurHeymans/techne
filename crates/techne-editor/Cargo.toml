@@ -12,33 +12,32 @@ techne-text = { path = "../techne-text" }
 techne-process = { path = "../techne-process" }
 techne-net = { path = "../techne-net" }
 techne-node = { path = "../techne-node" }
-memchr = "2.8"
+memchr = { workspace = true }
 regex-automata = "0.4"
 # The literals every match of a regexp has (matcher.rs).
 regex-syntax = "0.8"
 regex-cursor = "0.1.5"
-serde = { version = "1", features = ["derive", "rc"] }
-rmp-serde = "1.3"
-serde_bytes = "0.11"
-tokio = { version = "1", features = ["sync"] }
-ignore = "0.4.33"
-rustix = { version = "1", features = ["fs"] }
+serde = { workspace = true, features = ["rc"] }
+rmp-serde = { workspace = true }
+serde_bytes = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+ignore = { workspace = true }
+rustix = { workspace = true, features = ["fs"] }
 techne-syntax = { path = "../techne-syntax" }
-tree-sitter = "0.27"
-tree-sitter-md = "0.5.4"
+tree-sitter = { workspace = true }
 # Images decoded for frontends to draw (images.rs): the raster formats
 # documents and screenshots use, and SVG.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 
 [dev-dependencies]
-tree-sitter-rust = "0.24.2"
+tree-sitter-rust = { workspace = true }
 # Tests and examples charge Rust allocations to worlds, as the `techne`
 # binary does.
 techne-vm = { path = "../techne-vm", features = ["counting-allocator"] }
-tempfile = "3"
-wait-timeout = "0.2"
-serde_json = "1"
+tempfile = { workspace = true }
+wait-timeout = { workspace = true }
+serde_json = { workspace = true }
 
 [[example]]
 name = "keyfuzz"

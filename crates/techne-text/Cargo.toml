@@ -8,15 +8,15 @@ description = "Text documents for techne: changes, revisions, anchors, undo and 
 
 [dependencies]
 ropey = { version = "1.6", default-features = false, features = ["simd"] }
-unicode-segmentation = "1"
-memchr = "2.8"
+unicode-segmentation = { workspace = true }
+memchr = { workspace = true }
 blake3 = "1"
 crc32fast = "1"
 zerocopy = { version = "0.8", features = ["derive"] }
-tempfile = "3"
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 
 [dev-dependencies]
+tempfile = { workspace = true }
 proptest = "1"
 
 [lints.rust]

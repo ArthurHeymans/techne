@@ -1,4 +1,5 @@
-//! Presentations (EDITOR.md, section 2): text made of keyed logical rows,
+//! Presentations (EDITOR.md, section 2): text made of keyed logical rows
+//! (distinct from the frontend wire protocol in `crate::present`),
 //! for buffers whose content is not a document of their own: structured
 //! views (the inspector, a list of TODOs, a status), lenses of excerpts of
 //! documents, a REPL's transcript.

@@ -2,6 +2,7 @@
 ;;; built-in features, and the keys of both profiles. The runtime
 ;;; (techne-editor) calls what host.scm provides, through here.
 
+(import (only (techne format) first-line))
 (require "session.scm")
 (require "keymaps.scm")
 (require "dispatch.scm")
@@ -174,8 +175,7 @@ instead, without saving it, and kill its buffer."
                                                 (not (named? x))))))))
          (hash-table-keys by-command))))
 
-(define (first-line text)
-  (let ((i (string-index text #\newline))) (if i (substring text 0 i) text)))
+
 
 (define-command (execute-extended-command s n)
   "Run a command by its name, with the prefix argument given before."

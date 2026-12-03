@@ -135,13 +135,9 @@ impl Lang {
                     last_wins,
                 }
             }
-            Grammar::Markdown => {
-                let block: Language = tree_sitter_md::LANGUAGE.into();
-                let inline: Language = tree_sitter_md::INLINE_LANGUAGE.into();
-                let sources = vec![
-                    (block.clone(), highlights.unwrap_or(tree_sitter_md::HIGHLIGHT_QUERY_BLOCK).to_string()),
-                    (inline, tree_sitter_md::HIGHLIGHT_QUERY_INLINE.to_string()),
-                ];
+            Grammar::Markdown { block, inline, block_highlights, inline_highlights } => {
+                let sources =
+                    vec![(block.clone(), highlights.unwrap_or(block_highlights).to_string()), (inline, inline_highlights.to_string())];
                 Lang { generation: 0, parser: block, sources, queries: None, faces: None, markdown: true, last_wins }
             }
         })
@@ -745,7 +741,7 @@ fn collect(lang: &mut Lang, faces: &mut Faces, entry: &Entry, from: usize, to: u
         // The inline grammar over the window's inline nodes, each parsed
         // alone: one parse over every range would read unrelated
         // paragraphs as one stream.
-        let inline: Language = tree_sitter_md::INLINE_LANGUAGE.into();
+        let inline: Language = techne_syntax::markdown_inline_language();
         for range in inline_ranges(root, from, to, deadline)? {
             let tree = parse(&inline, rope, None, &[range], &|| Instant::now() >= deadline)?;
             if !captures(&queries[1], &capture_faces[1], last_wins, tree.root_node(), rope, from, to, deadline, &mut won) {
@@ -1556,7 +1552,7 @@ mod tests {
     fn inline_ranges_match_a_brute_force_walk() {
         let source = "A *emph* and **strong** paragraph, with a [link](https://x.y).\n\n".repeat(4_000);
         let rope = Rope::from_str(&source);
-        let block: Language = tree_sitter_md::LANGUAGE.into();
+        let block: Language = techne_syntax::markdown_block_language();
         let tree = parse(&block, &rope, None, &[], &|| false).expect("the block parse");
         let deadline = Instant::now() + Duration::from_secs(30);
         let brute = |from: usize, to: usize| {
