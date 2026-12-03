@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796331680337,
+  "lastUpdate": 1796331681998,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -72745,6 +72745,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor Lisp loaded",
             "value": 109415,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "802729d8135773a2e3063aab952a60881b69b2c7",
+          "message": "Merge pull request #460 from ArthurHeymans/garden/declarative-package-manifests\n\npackages: declarative manifests for options, modes, actions, and keys",
+          "timestamp": "2026-12-03T21:54:21+01:00",
+          "tree_id": "d4fbb17d3bae94337f6b30e6cd5ded601fe69160",
+          "url": "https://github.com/ArthurHeymans/techne/commit/802729d8135773a2e3063aab952a60881b69b2c7"
+        },
+        "date": 1796331681939,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 473029524,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 405766910,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 109333,
             "unit": "data"
           }
         ]
