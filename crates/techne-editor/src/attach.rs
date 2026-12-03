@@ -61,6 +61,54 @@ use crate::{
 /// speaks another, as a techne of another build on another machine may.
 pub const VERSION: u32 = 3;
 
+/// Common CLI flags shared by editor frontends (`techne window` and `techne term`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrontendArgs {
+    /// Without one, the editor starts on an empty *scratch* buffer.
+    pub path: Option<PathBuf>,
+    pub profile: String,
+    /// Show the file in the editor running, if there is one (`server`).
+    pub open: bool,
+    /// Return once the file opened is done with.
+    pub wait: bool,
+    /// Be a frontend of the editor running, not an editor.
+    pub attach: bool,
+    /// The editor's machine, through ssh, when it is not this one.
+    pub ssh: Option<String>,
+    /// Start an editor to attach to when none runs.
+    pub start: bool,
+}
+
+impl Default for FrontendArgs {
+    fn default() -> Self {
+        Self { path: None, profile: "emacs".into(), open: false, wait: false, attach: false, ssh: None, start: false }
+    }
+}
+
+impl FrontendArgs {
+    /// Try to parse one shared frontend flag, returning `Ok(true)` if consumed.
+    pub fn parse_flag(&mut self, arg: &str, it: &mut impl Iterator<Item = String>, usage: &str) -> Result<bool, String> {
+        match arg {
+            "--modal" => self.profile = "modal".into(),
+            "--open" => self.open = true,
+            "--wait" => (self.open, self.wait) = (true, true),
+            "--attach" => self.attach = true,
+            "--ssh" => (self.attach, self.ssh) = (true, Some(it.next().ok_or(usage)?)),
+            "--start" => self.start = true,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// Validate the shared flag combinations.
+    pub fn validate(&self, usage: &str) -> Result<(), String> {
+        if (self.open && self.path.is_none()) || (self.open && self.attach) || (self.start && !self.attach) {
+            return Err(usage.into());
+        }
+        Ok(())
+    }
+}
+
 /// Largest frame of an attachment: an image's pixels and a captured frame
 /// cross it whole. The peer runs as the same user, as the socket's
 /// directory is private: this bounds mistakes, not an adversary.

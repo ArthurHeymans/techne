@@ -50,7 +50,7 @@ use std::{
 
 use glyphon::Buffer;
 use techne_editor::{
-    attach::{Link, Target},
+    attach::{FrontendArgs, Link, Target},
     host::{Event, File, Host},
     present::{Color, CursorShape, Input, Output, Slant, Style, StyleId, Underline, Weight},
     server,
@@ -71,23 +71,11 @@ use crate::{
 };
 
 struct Args {
-    /// Without one, the editor starts on an empty *scratch* buffer.
-    path: Option<PathBuf>,
-    profile: String,
+    common: FrontendArgs,
     bench: Option<usize>,
     load: bool,
     font: String,
     size: f32,
-    /// Show the file in the editor running, if there is one (`server`).
-    open: bool,
-    /// Return once the file opened is done with.
-    wait: bool,
-    /// Be a window on the editor running, not an editor.
-    attach: bool,
-    /// The editor's machine, through ssh, when it is not this one.
-    ssh: Option<String>,
-    /// Start an editor to attach to when none runs.
-    start: bool,
     screenshot: Option<PathBuf>,
     record: Option<PathBuf>,
     stop_recording: bool,
@@ -105,17 +93,11 @@ Recording saves timestamped PNG frames plus recording.scm (default: 100 frames, 
 
 fn args(args: Vec<String>) -> Result<Args, String> {
     let mut a = Args {
-        path: None,
-        profile: "emacs".into(),
+        common: FrontendArgs::default(),
         bench: None,
         load: false,
         font: "monospace".into(),
         size: 15.0,
-        open: false,
-        wait: false,
-        attach: false,
-        ssh: None,
-        start: false,
         screenshot: None,
         record: None,
         stop_recording: false,
@@ -124,40 +106,35 @@ fn args(args: Vec<String>) -> Result<Args, String> {
     };
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
+        if a.common.parse_flag(&arg, &mut it, USAGE)? {
+            continue;
+        }
         match arg.as_str() {
             "--screenshot" => a.screenshot = Some(PathBuf::from(it.next().ok_or(USAGE)?)),
             "--record" => a.record = Some(PathBuf::from(it.next().ok_or(USAGE)?)),
             "--stop-recording" => a.stop_recording = true,
             "--record-frames" => a.record_frames = it.next().and_then(|n| n.parse().ok()).ok_or(USAGE)?,
             "--record-interval" => a.record_interval = it.next().and_then(|n| n.parse().ok()).ok_or(USAGE)?,
-            "--modal" => a.profile = "modal".into(),
             "--load" => a.load = true,
-            "--open" => a.open = true,
-            "--wait" => (a.open, a.wait) = (true, true),
-            "--attach" => a.attach = true,
-            "--ssh" => (a.attach, a.ssh) = (true, Some(it.next().ok_or(USAGE)?)),
-            "--start" => a.start = true,
             "--bench" => a.bench = Some(it.next().and_then(|n| n.parse().ok()).ok_or(USAGE)?),
             "--font" => a.font = it.next().ok_or(USAGE)?,
             "--size" => a.size = it.next().and_then(|n| n.parse().ok()).ok_or(USAGE)?,
             "-h" | "--help" => return Err(USAGE.into()),
-            _ if a.path.is_none() && !arg.starts_with("--") => a.path = Some(PathBuf::from(arg)),
+            _ if a.common.path.is_none() && !arg.starts_with("--") => a.common.path = Some(PathBuf::from(arg)),
             _ => return Err(USAGE.into()),
         }
     }
+    a.common.validate(USAGE)?;
     let controls = a.screenshot.is_some() as u8 + a.record.is_some() as u8 + a.stop_recording as u8;
     if controls > 1
-        || (controls > 0 && (a.path.is_some() || a.open || a.bench.is_some() || a.load))
+        || (controls > 0 && (a.common.path.is_some() || a.common.open || a.bench.is_some() || a.load))
         || !(1..=300).contains(&a.record_frames)
         || !(50..=10000).contains(&a.record_interval)
         || (a.record.is_none() && (a.record_frames != 100 || a.record_interval != 100))
     {
         return Err(USAGE.into());
     }
-    if a.open && a.path.is_none() {
-        return Err(USAGE.into());
-    }
-    if (a.attach && (controls > 0 || a.open || a.bench.is_some() || a.load)) || (a.start && !a.attach) {
+    if a.common.attach && (controls > 0 || a.bench.is_some() || a.load) {
         return Err(USAGE.into());
     }
     Ok(a)
@@ -940,7 +917,7 @@ impl ApplicationHandler<Wake> for App {
         if self.renderer.is_some() {
             return;
         }
-        let title = format!("techne — {}", self.args.path.as_ref().map_or("*scratch*".into(), |p| p.display().to_string()));
+        let title = format!("techne — {}", self.args.common.path.as_ref().map_or("*scratch*".into(), |p| p.display().to_string()));
         let attrs = Window::default_attributes().with_title(title).with_inner_size(winit::dpi::LogicalSize::new(900.0, 700.0));
         let window = Arc::new(event_loop.create_window(attrs).expect("a window"));
         let scale = window.scale_factor() as f32;
@@ -1118,7 +1095,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
             }
         };
     }
-    if let Some(opened) = args.path.as_deref().filter(|_| args.open).and_then(|p| server::open_running(p, args.wait)) {
+    if let Some(opened) = args.common.path.as_deref().filter(|_| args.common.open).and_then(|p| server::open_running(p, args.common.wait)) {
         if let Err(e) = opened {
             eprintln!("techne: {e}");
             return ExitCode::FAILURE;
@@ -1128,7 +1105,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
     // A benchmark's edits are journaled in a temporary file, so they never
     // turn up as unsaved edits of the real one.
     // Only the runtime owner resolves the file and touches its journal.
-    let file = args.path.clone().filter(|_| !args.attach).map(|path| {
+    let file = args.common.path.clone().filter(|_| !args.common.attach).map(|path| {
         let journal = if args.bench.is_some() {
             std::env::temp_dir().join(format!("techne-bench-{}.journal", std::process::id()))
         } else {
@@ -1161,9 +1138,9 @@ pub fn main(args: Vec<String>) -> ExitCode {
         let _ = tx.send(e);
         let _ = proxy.send_event(Wake::Runtime);
     };
-    let (host, _listener) = if args.attach {
-        let target = args.ssh.clone().map_or(Target::Here, Target::Ssh);
-        match techne_editor::attach::attach_to(&target, args.start, &args.profile, args.path.as_deref(), deliver) {
+    let (host, _listener) = if args.common.attach {
+        let target = args.common.ssh.clone().map_or(Target::Here, Target::Ssh);
+        match techne_editor::attach::attach_to(&target, args.common.start, &args.common.profile, args.common.path.as_deref(), deliver) {
             Ok(remote) => (Link::Remote(remote), None),
             Err(server::OpenError::NotRunning) => {
                 eprintln!("techne: no editor is running to attach to (--start starts one)");
@@ -1175,7 +1152,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
             }
         }
     } else {
-        let host = Host::start(file.clone(), args.profile.clone(), setup, deliver);
+        let host = Host::start(file.clone(), args.common.profile.clone(), setup, deliver);
         // A benchmark's window opens no files for others.
         let listener = args.bench.is_none().then(|| server::listen_for(&host)).flatten();
         (Link::Local(host), listener)

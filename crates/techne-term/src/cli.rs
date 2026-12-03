@@ -27,7 +27,7 @@ use std::{
 
 use crate::{RESTORE, SETUP, Term};
 use techne_editor::{
-    attach::{Link, Target},
+    attach::{FrontendArgs, Link, Target},
     host::{Event, File, Host},
     present::{Input, Output},
     runtime::Runtime,
@@ -56,39 +56,20 @@ enum Msg {
 /// when leaving the terminal.
 static PANICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-struct Args {
-    path: Option<PathBuf>,
-    profile: String,
-    /// Show the file in the editor running, if there is one (`server`).
-    open: bool,
-    /// Return once the file opened is done with.
-    wait: bool,
-    /// Be a frontend of the editor running, not an editor.
-    attach: bool,
-    /// The editor's machine, through ssh, when it is not this one.
-    ssh: Option<String>,
-    /// Start an editor to attach to when none runs.
-    start: bool,
-}
-
-fn args(args: Vec<String>) -> Result<Args, String> {
-    let mut a = Args { path: None, profile: "emacs".into(), open: false, wait: false, attach: false, ssh: None, start: false };
+fn args(args: Vec<String>) -> Result<FrontendArgs, String> {
+    let mut a = FrontendArgs::default();
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "--modal" => a.profile = "modal".into(),
-            "--open" => a.open = true,
-            "--wait" => (a.open, a.wait) = (true, true),
-            "--attach" => a.attach = true,
-            "--ssh" => (a.attach, a.ssh) = (true, Some(it.next().ok_or(USAGE)?)),
-            "--start" => a.start = true,
-            _ if a.path.is_none() && !arg.starts_with('-') => a.path = Some(PathBuf::from(arg)),
-            _ => return Err(USAGE.into()),
+        if a.parse_flag(&arg, &mut it, USAGE)? {
+            continue;
+        }
+        if a.path.is_none() && !arg.starts_with('-') {
+            a.path = Some(PathBuf::from(arg));
+        } else {
+            return Err(USAGE.into());
         }
     }
-    if (a.open && a.path.is_none()) || (a.open && a.attach) || (a.start && !a.attach) {
-        return Err(USAGE.into());
-    }
+    a.validate(USAGE)?;
     Ok(a)
 }
 
@@ -117,7 +98,7 @@ fn restore() {
 /// Run the editor in this terminal, with the command line's arguments after
 /// the command's name.
 pub fn main(args: Vec<String>) -> ExitCode {
-    let Args { path, profile, open, wait, attach, ssh, start } = match self::args(args) {
+    let FrontendArgs { path, profile, open, wait, attach, ssh, start } = match self::args(args) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");

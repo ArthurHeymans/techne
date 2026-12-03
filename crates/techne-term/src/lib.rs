@@ -357,31 +357,11 @@ impl Term {
                     self.cursor_color = Some(rgb);
                 }
                 let old = self.snap.take();
-                let moved = |i: usize, p: &Pane| {
-                    let before = old.as_ref().and_then(|o| Some((o, o.panes.iter().find(|q| q.view == p.view)?)));
-                    before.is_none_or(|(o, q)| {
-                        o.panes.len() != s.panes.len() || (i == s.focus && (q.head() != p.head() || q.revision != p.revision))
-                    })
-                };
-                // Inlays arriving (a server's hints, late) move the lines:
-                // the focused pane's caret is kept on the screen through them.
-                let reflowed = |i: usize, p: &Pane| {
-                    i == s.focus
-                        && old.as_ref().and_then(|o| o.panes.iter().find(|q| q.view == p.view)).is_some_and(|q| q.inlays != p.inlays)
-                };
-                let scroll: Vec<usize> = s
-                    .panes
-                    .iter()
-                    .enumerate()
-                    .filter(|&(i, p)| (!s.answers.is_empty() && moved(i, p)) || reflowed(i, p))
-                    .map(|(i, _)| i)
-                    .collect();
-                let requests: Vec<(usize, ViewRequest)> = s.panes.iter().enumerate().filter_map(|(i, p)| Some((i, p.request?))).collect();
+                let plan = techne_editor::present::snapshot_plan(old.as_ref(), &s, |_, _, _| false);
                 self.anchors = s.panes.iter().map(|p| p.scroll).collect();
                 self.snap = Some(*s);
-                let asked = |i: &usize| requests.iter().any(|(j, _)| j == i);
-                let mut inputs: Vec<Input> = scroll.into_iter().filter(|i| !asked(i)).filter_map(|i| self.keep_caret_visible(i)).collect();
-                inputs.extend(requests.into_iter().filter_map(|(i, r)| self.resolve(i, r)));
+                let mut inputs: Vec<Input> = plan.scroll.into_iter().filter_map(|i| self.keep_caret_visible(i)).collect();
+                inputs.extend(plan.requests.into_iter().filter_map(|(i, r)| self.resolve(i, r)));
                 if self.reported_viewport != Some((self.cols, self.rows)) {
                     self.reported_viewport = Some((self.cols, self.rows));
                     inputs.push(Input::Viewport { columns: self.cols, rows: self.rows, split_gap: 1 });
