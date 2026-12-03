@@ -18,8 +18,8 @@
 ;;; the arguments set with (vc-transient-args s).
 
 (import (techne editor))
-(require "../../session.scm")
-(require "../../modes.scm")
+(require "../../lisp/editor/session.scm")
+(require "../../lisp/editor/modes.scm")
 (require "log-columns.scm")
 
 (provide vc-transient! vc-transient-args vc-transient-arg? vc-transient-value vc-transient-open?

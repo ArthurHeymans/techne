@@ -119,6 +119,7 @@
 (define (manifest root)
   (let ((m (read-package-manifest root)))
     (unless (manifest-editor m) (error "Package declares nothing for the editor" (manifest-name m)))
+    (when (manifest-bootstrap m) (error "Bootstrap files are reserved for shipped packages" (manifest-name m)))
     m))
 (define (commands m) (cadr (manifest-editor m)))
 (define (options m) (caddr (manifest-editor m)))

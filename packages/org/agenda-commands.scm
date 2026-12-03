@@ -63,11 +63,11 @@
   (agenda-visit! s (agenda-entry-at s) #t #t #f))
 
 (define-command (org-agenda-show-and-scroll-up s n)
-  "Show the source in another pane without leaving the agenda; repeat to scroll down."
+  "Show the source in another pane; repeat to scroll down."
   (agenda-visit! s (agenda-entry-at s) #t #f 1.0))
 
 (define-command (org-agenda-show-and-scroll-down s n)
-  "Show the source in another pane without leaving the agenda; repeat to scroll up."
+  "Show the source in another pane; repeat to scroll up."
   (agenda-visit! s (agenda-entry-at s) #t #f -1.0))
 
 (define (agenda-spans b)
@@ -397,7 +397,7 @@
                (iota 4)))))
 
 (define-command (org-agenda-habit-history s n)
-  "Show the agenda row's habit progress, four-week chart and completion details."
+  "Show habit progress, four-week chart, and completion details."
   (let* ((ep (agenda-entry-at s)) (spec (and ep (agenda-habit-spec (car ep)))))
     (cond
      ((not ep) (message! s "No agenda item on this line"))
@@ -590,8 +590,8 @@
   (run-command s 'kill-current-buffer 1))
 
 (define-command (org-agenda-todo s n)
-  "Change the TODO state of the agenda row. Use the source's fast keys
-if configured, otherwise cycle its TODO sequence."
+  "Change the TODO state of the agenda row.
+Uses the source's fast keys if configured, else cycles its sequence."
   (agenda-change-todo! s #f))
 
 (define-command (org-agenda-set-todo s n)
@@ -606,7 +606,8 @@ if configured, otherwise cycle its TODO sequence."
         (else (open-external-url! s (car links)))))
 
 (define-command (org-agenda-open-meeting-link s n)
-  "Open a meeting link in the agenda row's entry. With a prefix, choose the link."
+  "Open a meeting link in the agenda row's entry.
+With a prefix argument, choose which link to open."
   (let ((ep (agenda-entry-at s)))
     (if (not ep) (message! s "No agenda item on this line")
         (let-values (((_d _opened text _ol h) (resolve-agenda-target ep)))
@@ -828,7 +829,8 @@ if configured, otherwise cycle its TODO sequence."
       (lambda (s state) (agenda-bulk-edit! s b marks (agenda-todo-edit state))))))
 
 (define-command (org-agenda-bulk-action s n)
-  "Run an action on all marked headings, including marks from filtered rows."
+  "Run an action on all marked headings.
+Includes marks from filtered rows."
   (let* ((b (current-buffer s)) (marks (hash-table-ref/default (buffer-state b) 'marks '())))
     (if (null? marks) (message! s "No marked agenda items")
         (org-read-choice s "Bulk action: "
@@ -1044,7 +1046,7 @@ if configured, otherwise cycle its TODO sequence."
       (agenda-refresh-buffer! b))))
 
 (define-command (org-agenda-log-mode s n)
-  "Toggle state changes, CLOSED timestamps, habit completions and clocks in the current span."
+  "Toggle logged state changes, completions, and clocks in the span."
   (agenda-toggle-extra! s 'show-logs))
 
 (define-command (org-agenda-clockreport-mode s n)
@@ -1259,7 +1261,8 @@ and \\[org-agenda-log-habit] records a habit completion."
        (option #f 'org-agenda-custom-commands)))
 
 (define-command (org-agenda s n)
-  "Dispatch to the calendar, TODO list, tag queries, text search, or a custom view."
+  "Dispatch to an Org agenda view.
+Offers calendar, TODO list, tag queries, text search, or custom views."
   (org-read-choice
    s "Org agenda: "
    (append '(("a" "Calendar" calendar) ("t" "All TODOs" todo) ("T" "TODO keyword" keyword)

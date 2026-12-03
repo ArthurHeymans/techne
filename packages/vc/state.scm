@@ -1,7 +1,7 @@
 ;;; Repository state independent of the status buffers and VC package generation.
 
 (import (techne crypto) (techne sqlite))
-(require "../../files.scm")
+(require "../../lisp/editor/files.scm")
 
 (provide vc-recovery-state vc-recovery-begin! vc-recovery-complete! vc-recovery-acknowledge!
          call-with-vc-write-lease)

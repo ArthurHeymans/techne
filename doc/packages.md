@@ -93,16 +93,23 @@ mail/
   loaded until something imports it.
 - **In the editor.** The options of the manifest's `editor` clause are
   declared and its commands offered, without loading the entry
-  (`advertise-package!`). Installed packages and the built-in mail
-  (`packages/mail`) are advertised this way. The entry and the files it
-  requires from its directory, other than `lib/`, load as a generation and
-  reload with the package. The packages Techne ships are advertised at
-  start without `(techne package)`, to keep startup in its budget: its
-  tests check their manifests and that they depend on nothing.
+  (`advertise-package!`). Installed packages and every built-in package
+  under `packages/` (`compile`, `dired`, `ibuffer`, `mail`,
+  `markdown-preview`, `org`, `terminal`, `vc`) are advertised this way;
+  shipped packages that need early global keys, mode stubs, or actions
+  declare an optional `(bootstrap "bootstrap.scm")` clause in `editor`
+  (reserved for shipped packages and rejected by `package-install!`),
+  loaded under `<name>-bootstrap` while the package itself is named
+  `<name>` (replacing the older `*-runtime` names).
+  The entry and the files it requires from its directory, other than `lib/`,
+  load as a generation and reload with the package. The packages Techne
+  ships are advertised at start without `(techne package)`, to keep startup
+  in its budget: its tests check their manifests and that they depend on
+  nothing.
 
-For a built-in without a directory of its own, `register-command-package!`
-registers the same command offers from a local path. Ibuffer, Compile and
-Markdown preview use this mechanism. Keep
+For core editor subsystems under `lisp/editor/` (`lsp`, `direnv`,
+`project-settings`), `register-command-package!` registers lazy runtime
+commands from a local path. Keep
 options and global bindings available early; package-private modes and hooks
 needed only after opening a view can live with its implementation. An agent,
 check-only or staged invocation cannot activate an unloaded package. A user's

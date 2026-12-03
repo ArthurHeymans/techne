@@ -1,12 +1,12 @@
 ;;; A local PTY and a screen per buffer. The existing process primitives
 ;;; own the child; all policy, parsing, projection and input live here.
 (import (techne editor) (techne terminal))
-(require "../session.scm")
-(require "../remote.scm")
-(require "../operations.scm")
-(require "../terminal-render.scm")
-(require "../terminal-integration.scm")
-(require "../terminal-graphics.scm")
+(require "../../lisp/editor/session.scm")
+(require "../../lisp/editor/remote.scm")
+(require "../../lisp/editor/operations.scm")
+(require "../../lisp/editor/terminal-render.scm")
+(require "../../lisp/editor/terminal-integration.scm")
+(require "../../lisp/editor/terminal-graphics.scm")
 
 (define-record-type terminal-session
   (%terminal screen projection directory process reader drawer dirty writer pending size status input pane-size graphics password-probe)

@@ -1,33 +1,13 @@
-;;; Early Org options, lazy `org-mode` entry, and global keys; the
-;;; full Org runtime (`org/runtime.scm` and `lisp/org/*.scm`) loads on demand.
-(require "../keymaps.scm")
-(require "../emacs.scm")
-(require "../modal.scm")
-(require "../modes.scm")
-(require "../dispatch.scm")
-(require "../files.scm")
-
-;; ----- Lazy runtime activation -----
-
-(register-command-package! 'org-runtime
-  (string-append (directory-of (current-module)) "org/runtime.scm")
-  '((org-agenda "Choose an Org agenda view.")
-    (org-agenda-open "Open `*Org Agenda*` directly.")
-    (org-agenda-list-todos "List open Org TODOs.")
-    (org-agenda-tags "Match an Org tags query.")
-    (org-agenda-text-search "Search Org entries by text.")
-    (org-capture "Capture an Org entry, daily note, or meeting note.")
-    (org-node-find "Find and visit an Org node.")
-    (org-node-insert-link "Insert an `id:` link to an Org node.")
-    (org-node-backlinks "Show Org backlinks to the current node.")
-    (org-node-visit-random "Visit a random Org node.")
-    (org-node-grep "Search full text across indexed Org files.")
-    (org-search "Search Org headings.")
-    (org-open-meeting-link "Open a meeting link at point.")))
+;;; Lazy `org-mode` entry and global keys; `editor.scm` loads on first use.
+(require "../../lisp/editor/keymaps.scm")
+(require "../../lisp/editor/emacs.scm")
+(require "../../lisp/editor/modal.scm")
+(require "../../lisp/editor/modes.scm")
+(require "../../lisp/editor/dispatch.scm")
 
 (define (ensure-org-runtime!)
-  (unless (find-package 'org-runtime)
-    (activate-command-package! 'org-runtime)))
+  (unless (find-package 'org)
+    (activate-command-package! 'org)))
 
 (define-mode org-mode
   "Outline-based notes management and organizer."

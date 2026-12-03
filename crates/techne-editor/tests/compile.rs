@@ -1,4 +1,4 @@
-//! Compiling (`lisp/editor/packages/compile.scm`): a command run in the
+//! Compiling (`packages/compile/`): a command run in the
 //! project's root, its output in *compilation*, and the places it names
 //! gone to from there and from anywhere.
 

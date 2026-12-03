@@ -90,7 +90,7 @@
 Matches Emacs Org: cycles a subtree only on its headline, toggles
 drawers on their opening line and blocks on their delimiter lines,
 aligns tables, and indents plain body / drawer-body / block-body lines.
-With \\[universal-argument] cycles global visibility; with two resets to
+With a prefix argument cycles global visibility; with two resets to
 startup visibility; with three unfolds everything including drawers."
   (let* ((raw (current-prefix s))
          (v (session-view s))
@@ -211,7 +211,8 @@ startup visibility; with three unfolds everything including drawers."
              (else #f))))))
 
 (define-command (org-shifttab s n)
-  "Cycle global visibility of all headings: OVERVIEW -> CONTENTS -> SHOW ALL.
+  "Cycle global visibility of all headings.
+Cycles OVERVIEW -> CONTENTS -> SHOW ALL.
 With a numeric prefix N, show headings up to level N. Drawers keep their
 folded state across global cycling, matching Emacs Org."
   (let* ((raw (current-prefix s))
@@ -520,7 +521,7 @@ folded state across global cycling, matching Emacs Org."
 When its keywords have fast-selection keys, as \"TODO(t)\", ask for the
 state with one key, SPC for none; otherwise cycle to the next state of
 the heading's sequence. With a number N set the Nth keyword; with
-\\[universal-argument] \\[universal-argument] start the next sequence, as
+a double prefix argument start the next sequence, as
 Org does."
   (let-values (((text ol h) (org-current-heading s)))
     (let ((raw (current-prefix s)) (cur (org-heading-keyword h)) (all (org-outline-all-keywords ol)))
@@ -740,7 +741,7 @@ The keywords are all the file's, in order, then none."
         (org-todo-step! s 1))))
 
 (define-command (org-shift-left s n)
-  "Shift timestamp at point -1 day, or set the heading's previous TODO keyword.
+  "Shift timestamp at point -1 day, or step to the previous TODO keyword.
 The keywords are all the file's, in order, then none."
   (let* ((d (doc s))
          (pair (org-doc-outline d))
@@ -905,7 +906,7 @@ The keywords are all the file's, in order, then none."
     (message! s "Aborted Org source edit")))
 
 (define-minor-mode org-src-edit-mode
-  "Minor mode for editing an Org source block body in its native major mode."
+  "Edit an Org source block body in its native major mode."
   #:keys '(("C-c C-c" org-edit-src-exit)
            ("C-c '" org-edit-src-exit)
            ("C-c C-k" org-edit-src-abort))
@@ -913,7 +914,7 @@ The keywords are all the file's, in order, then none."
              ("SPC m k" org-edit-src-abort)))
 
 (define-command (org-edit-special s n)
-  "Edit the Org source block at point in a dedicated native major-mode buffer."
+  "Edit the Org source block at point in a native major-mode buffer."
   (let* ((d (doc s))
          (rev (document-revision d))
          (pair (org-doc-outline d))
@@ -935,7 +936,7 @@ The keywords are all the file's, in order, then none."
           (message! s "Edit block: C-c C-c to commit, C-c C-k to abort")))))
 
 (define-command (org-export s n)
-  "Export the current Org buffer to Markdown (`md`), HTML (`html`), or Hugo (`hugo`)."
+  "Export the current Org buffer to Markdown, HTML, or Hugo."
   (let* ((d (doc s))
          (pair (org-doc-outline d)))
     (completing-read
@@ -1220,7 +1221,8 @@ updates headline statistics cookies."
     (else (message! s (string-append "Unsupported link: " raw)))))
 
 (define-command (org-open-meeting-link s n)
-  "Open a meeting link in the current Org entry. With a prefix, choose the link."
+  "Open a meeting link in the current Org entry.
+With a prefix argument, choose which link to open."
   (if (not (eq? (buffer-mode (session-buffer s)) 'org-mode))
       (message! s "Not in an Org buffer")
       (let* ((pair (org-doc-outline (doc s)))

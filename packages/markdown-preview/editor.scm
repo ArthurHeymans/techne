@@ -4,7 +4,7 @@
 ;;; the markdown, the markup it hides staying as it was.
 
 (import (techne editor))
-(require "../files.scm")
+(require "../../lisp/editor/files.scm")
 
 (define (previews) (filter (lambda (b) (and (eq? (buffer-mode b) 'rich-mode) (hash-table? (buffer-state b))
                                             (hash-table-ref/default (buffer-state b) 'markdown #f)))

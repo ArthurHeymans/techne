@@ -21,7 +21,7 @@
 
 (define-library (techne package)
   (export package-manifest-file read-package-manifest package-manifest? manifest-name manifest-directory
-          manifest-dependencies manifest-editor use-package-directory! package-closure package-directories)
+          manifest-dependencies manifest-editor manifest-bootstrap use-package-directory! package-closure package-directories)
   (import (techne) (techne path) (techne schema))
   (begin
 
@@ -29,12 +29,13 @@
       "The name of the file in a package's directory holding its manifest.")
 
     (define-record-type manifest
-      (%manifest name directory dependencies editor)
+      (%manifest name directory dependencies editor bootstrap)
       package-manifest?
       (name manifest-name)
       (directory manifest-directory)
       (dependencies manifest-dependencies)
-      (editor manifest-editor))
+      (editor manifest-editor)
+      (bootstrap manifest-bootstrap))
 
     (define (bad what . irritants)
       (apply error (string-append package-manifest-file ": " what) irritants))
@@ -80,16 +81,20 @@
            clause))
 
     (define (editor root clause)
-      (unless (and (pair? clause) (string? (car clause))) (bad "expected (editor \"entry.scm\" (commands ...) [(options ...)])"))
+      (unless (and (pair? clause) (string? (car clause))) (bad "expected (editor \"entry.scm\" [(bootstrap \"file.scm\")] (commands ...) [(options ...)])"))
       (let* ((parts (cdr clause))
              (part (lambda (head)
                      (let ((found (filter (lambda (p) (and (pair? p) (eq? (car p) head))) parts)))
                        (when (pair? (if (pair? found) (cdr found) '())) (bad "given twice" head))
                        (and (pair? found) (cdar found)))))
+             (bootstrap (part 'bootstrap))
              (commands (part 'commands))
              (options (or (part 'options) '())))
-        (unless (every (lambda (p) (and (pair? p) (memq (car p) '(commands options)))) parts)
-          (bad "expected (commands ...) and (options ...) after the editor's entry"))
+        (unless (every (lambda (p) (and (list? p) (pair? p) (memq (car p) '(bootstrap commands options)))) parts)
+          (bad "expected (bootstrap ...), (commands ...) and (options ...) after the editor's entry"))
+        (when bootstrap
+          (unless (and (list? bootstrap) (= 1 (length bootstrap)) (string? (car bootstrap)))
+            (bad "expected (bootstrap \"file.scm\")" bootstrap)))
         (unless (and (list? commands) (pair? commands)
                      (every (lambda (c) (and (list? c) (= 2 (length c)) (symbol? (car c)) (string? (cadr c)))) commands))
           (bad "expected commands, each (NAME \"documentation\"), at least one"))
@@ -100,7 +105,8 @@
           (bad "expected options, each (NAME DEFAULT SCHEMA \"documentation\")"))
         (distinct! "command declared twice" (map car commands))
         (distinct! "option declared twice" (map car options))
-        (list (contained root (car clause)) commands options)))
+        (cons (list (contained root (car clause)) commands options)
+              (and bootstrap (contained root (car bootstrap))))))
 
     (define (read-package-manifest directory)
       "Return the manifest of the package in DIRECTORY, read as data.
@@ -127,7 +133,8 @@ is an error if the manifest is missing or is not one."
           (distinct! "clause given twice" (map car clauses))
           (let ((depends (dependencies root name (or (clause 'depends) '()))))
             (distinct! "dependency declared twice" (map car depends))
-            (%manifest name root depends (and (clause 'editor) (editor root (clause 'editor))))))))
+            (let ((ed (and (clause 'editor) (editor root (clause 'editor)))))
+              (%manifest name root depends (and ed (car ed)) (and ed (cdr ed))))))))
 
     ;; The manifest of each directory used.
     (define used (make-hash-table equal?))

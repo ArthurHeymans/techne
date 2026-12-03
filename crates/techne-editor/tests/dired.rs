@@ -1,4 +1,4 @@
-//! Directories' listings (`lisp/editor/packages/dired.scm`) and the buffer
+//! Directories' listings (`packages/dired/`) and the buffer
 //! list (`packages/ibuffer.scm`): rows marked and acted on together
 //! (`lisp/editor/listings.scm`).
 

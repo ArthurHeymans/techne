@@ -9,7 +9,7 @@
 (require "../targets.scm")
 (require "../buffers.scm")
 (require "../api.scm")
-(require "../packages/dired.scm")
+(require "../builtins.scm")
 
 (define-test "single-key file & directory actions in find-file"
   (call-with-temporary-directory
