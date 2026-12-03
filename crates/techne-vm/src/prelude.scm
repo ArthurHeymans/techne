@@ -487,6 +487,12 @@ With MORE lists, F takes an element of each, as `map` calls it."
   "Return the first tail of L whose car P holds for, or #f."
   (let loop ((l l))
     (cond ((null? l) #f) ((p (car l)) l) (else (loop (cdr l))))))
+(define (take-while p l)
+  "Return the longest prefix of L whose elements satisfy P."
+  (let loop ((l l) (acc '()))
+    (if (and (pair? l) (p (car l)))
+        (loop (cdr l) (cons (car l) acc))
+        (reverse acc))))
 (define (any p l)
   "Return the first true value of P on the elements of L, or #f."
   (let loop ((l l))

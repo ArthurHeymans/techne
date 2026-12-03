@@ -1951,6 +1951,11 @@ fn string_prefix(vm: &mut Vm, args: usize, _: usize) -> R {
     Ok(Value::bool(s.starts_with(p)))
 }
 
+fn string_suffix(vm: &mut Vm, args: usize, _: usize) -> R {
+    let (suf, s) = (string_arg(vm, arg(vm, args, 0), "string-suffix?")?, string_arg(vm, arg(vm, args, 1), "string-suffix?")?);
+    Ok(Value::bool(s.ends_with(suf)))
+}
+
 fn char_pred(vm: &mut Vm, args: usize, who: &str, f: fn(char) -> bool) -> R {
     Ok(Value::bool(f(char_arg(arg(vm, args, 0), who)?)))
 }
@@ -2551,6 +2556,8 @@ pub(crate) fn install(vm: &mut Vm) {
         "(symbol->string symbol)" => symbol_to_string;
         /// Return #t if STRING starts with PREFIX.
         "(string-prefix? prefix string)" => string_prefix;
+        /// Return #t if STRING ends with SUFFIX.
+        "(string-suffix? suffix string)" => string_suffix;
         /// Return #t if CHAR and CHARS are all the same.
         "(char=? char . chars)" => |vm: &mut Vm, a, n| char_chain(vm, a, n, "char=?", false, |o| o.is_eq());
         /// Return #t if CHAR and CHARS are in increasing order.

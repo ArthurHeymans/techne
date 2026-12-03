@@ -99,7 +99,7 @@
                   (row (list (list "Newest last · q quit" 'vc.hint)) #:key 'keys))
             (let ((entries (hash-table-ref/default %process-log (cadr repo) '())))
               (if (null? entries) (list (row (list (list "No commands run yet" 'shadow)) #:key 'empty))
-                  (append-map* (lambda (e i)
+                  (append-map (lambda (e i)
                                 (cons (row (list (list (if (eq? (caddr e) 'ok) "  ok  " " fail ") (if (eq? (caddr e) 'ok) 'success 'error))
                                                  (list (car e) 'heading) "  "
                                                  (list (label (string-join (cadr e) " ")) 'shadow))
@@ -128,7 +128,7 @@
 (define (chomp s) (if (string-suffix? "\n" s) (substring s 0 (- (string-length s) 1)) s))
 
 ;; append-map over several lists at once.
-(define (append-map* f . lists) (apply append (apply map f lists)))
+
 
 ;; The repository DIR is in: Jujutsu's when there is one, else Git's. Its
 ;; root is a location on the machine DIR is on; the tools run there, in
@@ -1063,7 +1063,7 @@ marked with \\[vc-jj-mark]. \\[vc-jj-undo] undoes the last operation;
                (if (memq 'log closed) '()
                    (append
                     (if (null? graph) (list (row "No changes match this revset" #:key 'empty)) '())
-                    (append-map*
+                    (append-map
                      (lambda (fields i)
                        (if (not (jj-entry? fields))
                            (list (row (list (list (car fields) 'vc.graph)) #:key (list 'connector i)))

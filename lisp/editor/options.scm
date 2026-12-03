@@ -4,6 +4,7 @@
 ;;; with who made it; set-option sets one in the focused buffer, or
 ;;; globally with C-u.
 
+(import (only (techne format) value->string first-line))
 (require "session.scm")
 (require "keymaps.scm")
 (require "dispatch.scm")
@@ -16,10 +17,7 @@
 
 (provide describe-option set-option option-rows)
 
-(define (written v) (call-with-output-string (lambda (p) (write v p))))
 
-(define (first-line text)
-  (let ((i (string-index text #\newline))) (if i (substring text 0 i) text)))
 
 ;; Read an option's name, then (ACCEPT session name).
 (define (read-option s prompt accept)
@@ -32,7 +30,7 @@
 (define (label-text v)
   (cond ((symbol? v) (symbol->string v))
         ((string? v) v)
-        (else (written v))))
+        (else (value->string v))))
 
 (define (option-rows b name)
   "Return rows describing the option NAME in buffer B, for a view.
@@ -40,12 +38,12 @@ They are its documentation, type and value, and the settings that apply
 in B, the one that wins first."
   (let ((o (find-option name)))
     (append (list (row "option" (symbol->string name))
-                  (row "value" (written (option b name)))
-                  (row "type" (written (option-type o))))
+                  (row "value" (value->string (option b name)))
+                  (row "type" (value->string (option-type o))))
             (map (lambda (l) (row "doc" l)) (string-split (option-doc o) "\n"))
             (map (lambda (e)
                    (row (label-text (car e))
-                        (string-append (written (cadr e))
+                        (string-append (value->string (cadr e))
                                        (if (eq? (car e) 'default) "" (string-append "  set by " (label-text (caddr e)))))))
                  (explain-option b name)))))
 
@@ -90,4 +88,4 @@ argument makes it GLOBAL."
   (cond (global (set-option! name value))
         (buffer (set-option! name value #:buffer buffer))
         (else (error "Give the buffer it is set in, or set it globally")))
-  (message! s (string-append (symbol->string name) " is " (written value))))
+  (message! s (string-append (symbol->string name) " is " (value->string value))))

@@ -3,7 +3,7 @@
 ;;; Invoked by `crates/techne-cli/src/main.rs` as:
 ;;;   (command-line) => (runner-path executable arg1 arg2 ...)
 
-(import (techne) (techne package) (techne path) (techne crypto))
+(import (techne) (techne package) (techne path) (techne crypto) (techne workspace))
 
 (define usage-text
   (string-append
@@ -35,34 +35,6 @@
 ;;; Small utilities
 ;;; ---------------------------------------------------------------------------
 
-(define (string-suffix? suffix s)
-  (let ((slen (string-length s)) (suflen (string-length suffix)))
-    (and (>= slen suflen)
-         (string=? (substring s (- slen suflen) slen) suffix))))
-
-(define (dir-exists? p)
-  (let ((a (guard (e (#t #f)) (file-attributes p))))
-    (and a (eq? (car a) 'directory))))
-
-(define (regular-file? p)
-  (let ((a (guard (e (#t #f)) (file-attributes p))))
-    (and a (eq? (car a) 'file))))
-
-(define (parent-dir p)
-  (let ((n (string-length p)))
-    (if (<= n 1) #f
-        (let loop ((i (- n 1)))
-          (cond ((< i 0) #f)
-                ((char=? (string-ref p i) #\/)
-                 (if (= i 0) "/" (substring p 0 i)))
-                (else (loop (- i 1))))))))
-
-(define (relative-to base path)
-  (let ((prefix (if (string-suffix? "/" base) base (string-append base "/"))))
-    (if (string-prefix? prefix path)
-        (substring path (string-length prefix) (string-length path))
-        path)))
-
 (define (elapsed-ms start)
   (let ((now (current-jiffy)) (jps (jiffies-per-second)))
     (if (<= now start) 0 (quotient (* (- now start) 1000) jps))))
@@ -74,14 +46,6 @@
     (string-append (number->string whole) "."
                    (if (< frac 10) "0" "")
                    (number->string frac) "s")))
-
-(define (find-upward start filename)
-  (let loop ((dir (file-truename start)))
-    (let ((candidate (path-join dir filename)))
-      (cond ((regular-file? candidate) dir)
-            (else
-             (let ((up (parent-dir dir)))
-               (if (or (not up) (string=? up dir)) #f (loop up))))))))
 
 (define (program-in-path? name)
   (define (usable-file? p)
@@ -233,7 +197,7 @@
   (meta spec-meta))
 
 (define (collect-scm-files root)
-  (if (not (dir-exists? root))
+  (if (not (directory-exists? root))
       '()
       (let walk ((dir root))
         (let ((entries (guard (e (#t '())) (directory-list dir))))
@@ -261,25 +225,9 @@
     (filter (lambda (s) (not (meta-ref (spec-meta s) 'ignore)))
       (map (lambda (f)
              (make-test-spec
-               (string-append name ":" (relative-to canon f))
+               (string-append name ":" (path-relative-to canon f))
                f name canon ws-root (read-test-file-meta f)))
            files))))
-
-(define (read-workspace-manifest ws-dir)
-  (let* ((file (path-join ws-dir "techne-workspace.scm"))
-         (datum (call-with-input-file file (lambda (p) (read p)))))
-    (unless (and (pair? datum) (eq? (car datum) 'workspace))
-      (error "techne-workspace.scm: expected (workspace ...)" file))
-    (let ((pkgs '()) (tests '()))
-      (for-each
-        (lambda (clause)
-          (cond
-            ((and (pair? clause) (eq? (car clause) 'packages))
-             (set! pkgs (append pkgs (cdr clause))))
-            ((and (pair? clause) (eq? (car clause) 'tests))
-             (set! tests (append tests (cdr clause))))))
-        (cdr datum))
-      (cons pkgs tests))))
 
 (define (discover-workspace ws-dir selected-packages)
   (let* ((canon (file-truename ws-dir))
@@ -290,7 +238,7 @@
            (apply append
              (map (lambda (rel)
                     (let* ((base (path-join canon rel))
-                           (entries (if (dir-exists? base) (directory-list base) '())))
+                           (entries (if (directory-exists? base) (directory-list base) '())))
                       (apply append
                         (map (lambda (entry)
                                (if (string-suffix? "/" entry)
@@ -311,7 +259,7 @@
                           (filter (lambda (s) (not (meta-ref (spec-meta s) 'ignore)))
                             (map (lambda (f)
                                    (make-test-spec
-                                     (relative-to canon f)
+                                     (path-relative-to canon f)
                                      f #f #f canon (read-test-file-meta f)))
                                  files))))
                       test-dirs)))))
@@ -323,15 +271,15 @@
   (let ((canon (file-truename target)))
     (cond
       ((regular-file? canon)
-       (let* ((pkg-dir (find-upward (parent-dir canon) "techne-package.scm"))
-              (ws-dir (find-upward (parent-dir canon) "techne-workspace.scm"))
+       (let* ((pkg-dir (find-upward (path-parent canon) "techne-package.scm"))
+              (ws-dir (find-upward (path-parent canon) "techne-workspace.scm"))
               (pkg-name (and pkg-dir (symbol->string (manifest-name (read-package-manifest pkg-dir)))))
               (id (cond
-                    (pkg-dir (string-append pkg-name ":" (relative-to pkg-dir canon)))
-                    (ws-dir (relative-to ws-dir canon))
+                    (pkg-dir (string-append pkg-name ":" (path-relative-to pkg-dir canon)))
+                    (ws-dir (path-relative-to ws-dir canon))
                     (else target))))
          (list (make-test-spec id canon pkg-name pkg-dir ws-dir (read-test-file-meta canon)))))
-      ((dir-exists? canon)
+      ((directory-exists? canon)
        (let* ((ws-dir (find-upward canon "techne-workspace.scm"))
               (enclosing-pkg (and (not all?) (find-upward canon "techne-package.scm")))
               (pkg-dir (if (and (pair? selected-packages) ws-dir) #f enclosing-pkg))
@@ -353,7 +301,7 @@
                        (let ((files (collect-scm-files canon)))
                          (filter (lambda (s) (not (meta-ref (spec-meta s) 'ignore)))
                            (map (lambda (f)
-                                  (make-test-spec (relative-to canon f) f #f #f canon (read-test-file-meta f)))
+                                  (make-test-spec (path-relative-to canon f) f #f #f canon (read-test-file-meta f)))
                                 files))))))))
          (if (or all? (pair? selected-packages)
                  (and pkg-dir (string=? canon pkg-dir))
@@ -366,26 +314,15 @@
 ;;; Worker execution
 ;;; ---------------------------------------------------------------------------
 
-(define (make-short-temp-dir)
-  (let* ((env-tmp (get-environment-variable "TMPDIR"))
-         (base (if (and env-tmp (< (string-length env-tmp) 48)) env-tmp "/tmp")))
-    (let make ((tries 32))
-      (let ((dir (string-append base "/tr-" (hex-encode (random-bytes 5)))))
-        (if (guard (e (#t #f)) (create-directory dir #o700) #t)
-            dir
-            (if (<= tries 1)
-                (error "test-runner: could not create temp dir" dir)
-                (make (- tries 1))))))))
-
 (define (resolve-cwd spec)
   (let ((cwd (meta-ref (spec-meta spec) 'cwd)))
     (cond
-      ((eq? cwd 'file) (parent-dir (spec-path spec)))
-      ((eq? cwd 'package) (or (spec-pkg-root spec) (spec-ws-root spec) (parent-dir (spec-path spec))))
-      ((eq? cwd 'workspace) (or (spec-ws-root spec) (spec-pkg-root spec) (parent-dir (spec-path spec))))
+      ((eq? cwd 'file) (path-parent (spec-path spec)))
+      ((eq? cwd 'package) (or (spec-pkg-root spec) (spec-ws-root spec) (path-parent (spec-path spec))))
+      ((eq? cwd 'workspace) (or (spec-ws-root spec) (spec-pkg-root spec) (path-parent (spec-path spec))))
       ((spec-pkg-root spec) (spec-pkg-root spec))
       ((spec-ws-root spec) (spec-ws-root spec))
-      (else (parent-dir (spec-path spec))))))
+      (else (path-parent (spec-path spec))))))
 
 ;; Keep the wire format at the worker boundary. Everything downstream uses keys.
 (define (result-ref result key) (cadr (assq key result)))
@@ -467,7 +404,7 @@
                                  (list "--without" (string-join (map symbol->string without) ","))
                                  '())
                              (list (spec-path spec))))
-               (tmp (make-short-temp-dir)))
+               (tmp (make-short-temp-dir "tr")))
           (dynamic-wind
             (lambda () #f)
             (lambda ()
@@ -650,7 +587,7 @@
              (set! paths (append paths (list a)))
              (loop (cdr xs)))))))
     (for-each (lambda (path)
-                (unless (or (regular-file? path) (dir-exists? path) (file-exists? path))
+                (unless (or (regular-file? path) (directory-exists? path) (file-exists? path))
                   (bad (string-append "path not found: " path))))
               paths)
     (list (cons 'packages packages)

@@ -3,6 +3,7 @@
 ;;; Opening a form captures context, not intent to execute. Old records
 ;;; supply only complete, non-sensitive data; every value is checked anew.
 
+(import (only (techne format) value->string))
 (require "session.scm")
 (require "dispatch.scm")
 (require "contracts.scm")
@@ -36,7 +37,7 @@
   (last form-last set-form-last!)
   (version form-version set-form-version!))
 
-(define (written v) (call-with-output-string (lambda (p) (write v p))))
+
 (define (entries f)
   (contract-entries (or (command-contract (form-command f)) (error "The command no longer has a contract"))))
 
@@ -121,7 +122,7 @@ when the form was opened by `again-operation`."
                    (secret (memq #:sensitive (cddr e)))
                    (shown (cond ((not (dict-contains? raw key)) (if (memq #:optional (cddr e)) "<omitted>" "<missing>"))
                                 (secret "<sensitive>")
-                                (else (written (->data (dict-ref raw key))))))
+                                (else (value->string (->data (dict-ref raw key))))))
                    (doc (memq #:doc (cddr e))))
               (row (string-append "[" (argument-key i) "] " (symbol->string key) "  ")
                    (list (list shown (if problem 'warning 'string)))

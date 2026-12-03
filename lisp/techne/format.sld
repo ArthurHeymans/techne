@@ -2,9 +2,18 @@
 ;;; printf's "%.Nf" writes them, for reports and tables.
 
 (define-library (techne format)
-  (export number->decimal)
+  (export number->decimal value->string first-line)
   (import (techne))
   (begin
+
+    (define (value->string value)
+      "Return VALUE written as a string using `write`."
+      (call-with-output-string (lambda (p) (write value p))))
+
+    (define (first-line text)
+      "Return the first line of TEXT, up to the first newline."
+      (let ((i (string-index text #\newline)))
+        (if i (substring text 0 i) text)))
 
     (define (number->decimal x places)
       "Return the real X written with PLACES digits after the point.

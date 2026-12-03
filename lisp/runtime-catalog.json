@@ -45,7 +45,7 @@
       "is_macro": false
     },
     "argument-form?": {
-      "description": "(argument-form? obj)  procedure, @lisp@/editor/forms.scm:25\n\nReturn #t if OBJ is a `argument-form` record.",
+      "description": "(argument-form? obj)  procedure, @lisp@/editor/forms.scm:26\n\nReturn #t if OBJ is a `argument-form` record.",
       "is_macro": false
     },
     "async-source": {
@@ -693,7 +693,7 @@
       "is_macro": false
     },
     "eval-region!": {
-      "description": "(eval-region! s from to)  procedure, @lisp@/editor/live.scm:88\n\nEvaluate the text from FROM to TO of S's focused document; show it.\nIt is evaluated in the document's module, as part of its file; the\nfirst time, that module is loaded from the document's text.",
+      "description": "(eval-region! s from to)  procedure, @lisp@/editor/live.scm:89\n\nEvaluate the text from FROM to TO of S's focused document; show it.\nIt is evaluated in the document's module, as part of its file; the\nfirst time, that module is loaded from the document's text.",
       "is_macro": false
     },
     "event-ring-count": {
@@ -841,27 +841,27 @@
       "is_macro": false
     },
     "form-arguments": {
-      "description": "(form-arguments record)  procedure, @lisp@/editor/forms.scm:29\n\nReturn the `arguments` field of RECORD, a `argument-form` record.",
+      "description": "(form-arguments record)  procedure, @lisp@/editor/forms.scm:30\n\nReturn the `arguments` field of RECORD, a `argument-form` record.",
       "is_macro": false
     },
     "form-clear-argument!": {
-      "description": "(form-clear-argument! f key)  procedure, @lisp@/editor/forms.scm:73\n\nClear argument KEY in form F, returning its validation problems.\nAn optional argument is then omitted; a required one needs input.",
+      "description": "(form-clear-argument! f key)  procedure, @lisp@/editor/forms.scm:74\n\nClear argument KEY in form F, returning its validation problems.\nAn optional argument is then omitted; a required one needs input.",
       "is_macro": false
     },
     "form-command": {
-      "description": "(form-command record)  procedure, @lisp@/editor/forms.scm:28\n\nReturn the `command` field of RECORD, a `argument-form` record.",
+      "description": "(form-command record)  procedure, @lisp@/editor/forms.scm:29\n\nReturn the `command` field of RECORD, a `argument-form` record.",
       "is_macro": false
     },
     "form-invoke!": {
-      "description": "(form-invoke! s f #:mode (mode (quote apply)))  procedure, @lisp@/editor/forms.scm:90\n\nInvoke form F's command in S, in MODE apply or stage.\nRevalidate all arguments in its original pane, then use `invoke`.\nA changed body or contract is shown for review before it can run.\nReturn the command's result; its operation is linked to the old one\nwhen the form was opened by `again-operation`.",
+      "description": "(form-invoke! s f #:mode (mode (quote apply)))  procedure, @lisp@/editor/forms.scm:91\n\nInvoke form F's command in S, in MODE apply or stage.\nRevalidate all arguments in its original pane, then use `invoke`.\nA changed body or contract is shown for review before it can run.\nReturn the command's result; its operation is linked to the old one\nwhen the form was opened by `again-operation`.",
       "is_macro": false
     },
     "form-problems": {
-      "description": "(form-problems f)  procedure, @lisp@/editor/forms.scm:59\n\nReturn (argument . explanation) for every invalid argument of form F.\nDependent schemas see only valid preceding arguments. Nothing runs.",
+      "description": "(form-problems f)  procedure, @lisp@/editor/forms.scm:60\n\nReturn (argument . explanation) for every invalid argument of form F.\nDependent schemas see only valid preceding arguments. Nothing runs.",
       "is_macro": false
     },
     "form-set-argument!": {
-      "description": "(form-set-argument! f key value)  procedure, @lisp@/editor/forms.scm:64\n\nSet argument KEY of form F to VALUE; return its validation problems.\nThe value stays editable even when invalid; all later, dependent\narguments are checked again. No command or effect is executed.",
+      "description": "(form-set-argument! f key value)  procedure, @lisp@/editor/forms.scm:65\n\nSet argument KEY of form F to VALUE; return its validation problems.\nThe value stays editable even when invalid; all later, dependent\narguments are checked again. No command or effect is executed.",
       "is_macro": false
     },
     "goto-next!": {
@@ -1453,7 +1453,7 @@
       "is_macro": false
     },
     "open-command-form!": {
-      "description": "(open-command-form! s name #:record (r #f))  procedure, @lisp@/editor/forms.scm:156\n\nShow command NAME's argument form in S; return the form.\nWithout record R capture the source's context and declared defaults.\nWith a completed operation's R, fill only its complete,\nnon-sensitive arguments, noting changed code or contract. Nothing runs.",
+      "description": "(open-command-form! s name #:record (r #f))  procedure, @lisp@/editor/forms.scm:157\n\nShow command NAME's argument form in S; return the form.\nWithout record R capture the source's context and declared defaults.\nWith a completed operation's R, fill only its complete,\nnon-sensitive arguments, noting changed code or contract. Nothing runs.",
       "is_macro": false
     },
     "open-document": {

@@ -2,6 +2,7 @@
 ;;; result, inspect it, jump to definitions and back. Scheme buffers have
 ;;; Geiser's keys.
 
+(import (only (techne format) value->string))
 (require "session.scm")
 (require "keymaps.scm")
 (require "dispatch.scm")
@@ -19,7 +20,7 @@
 (provide eval-region! eval-expression eval-defun eval-last-sexp eval-buffer eval-buffer-or-region inspect-at-point indent-sexp
          find-definition describe-at-point symbol-at-point)
 
-(define (written v) (call-with-output-string (lambda (p) (write v p))))
+
 
 (define (user-value s thunk)
   "Return (VALUE), VALUE what THUNK returns, or #f after showing in
@@ -38,7 +39,7 @@ one, the name it defines is shown instead, as Emacs shows it."
   (when found
     (sset! s 'last-result (car found))
     (message! s (let ((name (and source (eq? (car found) (if #f #f)) (defined-name source))))
-                  (if name (symbol->string name) (written (car found)))))))
+                  (if name (symbol->string name) (value->string (car found)))))))
 
 ;; The name the last form of SOURCE defines, if it is a definition.
 (define (defined-name source)

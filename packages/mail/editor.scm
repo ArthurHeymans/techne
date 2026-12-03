@@ -36,9 +36,7 @@
 (define %last-change #f)
 (define %last-before '())
 
-(define (take-while pred xs)
-  (let loop ((xs xs) (out '()))
-    (if (and (pair? xs) (pred (car xs))) (loop (cdr xs) (cons (car xs) out)) (reverse out))))
+
 (define (mail-append-map proc . lists) (apply append (apply map proc lists)))
 
 (define (get st key . default) (hash-table-ref/default st key (if (pair? default) (car default) #f)))
