@@ -13,6 +13,7 @@
 (require "files.scm")
 (require "dispatch.scm")
 (require "modes.scm")
+(require "targets.scm")
 (require "secrets-options.scm")
 
 (define builtin-packages (quote (compile dired ibuffer vc markdown-preview mail terminal org))
@@ -29,15 +30,14 @@
                     (error "No package shipped as" name)))
          (root (car found))
          (editor (cdr (assq (quote editor) (cddr (read (open-input-string (cadr found)))))))
-         (bootstrap (assq (quote bootstrap) (cdr editor)))
-         (options (assq (quote options) (cdr editor))))
+         (part (lambda (k) (let ((p (assq k (cdr editor)))) (if p (cdr p) (quote ()))))))
     (%provide-libraries! (symbol->string name) (string-append root "/lib"))
     ;; It depends on nothing: its files import its own libraries only.
     (%package-imports! root (symbol->string name) (list (symbol->string name)))
     (advertise-package! name (string-append root "/" (car editor))
-                        (cdr (assq (quote commands) (cdr editor))) (if options (cdr options) (quote ())))
-    (when bootstrap
-      (load-package (string->symbol (string-append (symbol->string name) "-bootstrap"))
-                    (string-append root "/" (cadr bootstrap))))))
+                        (part (quote commands)) (part (quote options))
+                        #:modes (part (quote modes))
+                        #:actions (part (quote actions))
+                        #:keys (part (quote keys)))))
 
 (for-each advertise-shipped-package! builtin-packages)

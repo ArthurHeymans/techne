@@ -18,7 +18,7 @@
 (require "../schema.scm")
 
 (provide press press-keys type-text command-doc
-         define-command register-command! register-command-package! activate-command-package!
+         define-command register-command! register-command-package! activate-command-package! note-offered! cold-activation-allowed?
          command command-names run-command command-joins! message!
          invoke make-contract command-contract command-code contract? contract-params contract-entries contract-read
          contract-effects contract-expose contract-available contract-stageable contract-result contract-hash
@@ -166,12 +166,26 @@ Records of its runs keep the number of theirs (`record-code`)."
 (define %offers (make-registry 'command-offers))
 (define %package-activators (make-registry 'command-package-activators))
 (define %offered-generation (make-parameter #f))
+(define %cold-activation-allowed (make-parameter #t))
 
-(define (register-command-package! package path commands)
-  "Advertise COMMANDS of PACKAGE without loading PATH.
-COMMANDS is a list of (name documentation) pairs. The current scope owns
-the declarations. A failed load can be retried."
-  (unless (and (symbol? package) (string? path) (list? commands) (pair? commands)
+(define (cold-activation-allowed?)
+  "Return #t if the current invocation may activate a cold package."
+  (%cold-activation-allowed))
+
+(define (note-offered! key [val #t])
+  "Record KEY with VAL in the staging offered package generation."
+  (let ((og (%offered-generation)))
+    (when (and og (eq? (current-scope) (car og)))
+      (hash-table-set! (cdr og) key val))))
+
+(define (register-command-package! package path commands #:modes [modes '()] #:actions [actions '()])
+  "Advertise COMMANDS, MODES, and ACTIONS of PACKAGE without loading PATH.
+COMMANDS is a list of (name documentation) pairs; MODES a list of
+(name parent files) lists; ACTIONS a list of
+(kind name key default? interactive?) lists. The current scope owns the
+declarations. A failed load can be retried."
+  (unless (and (symbol? package) (string? path) (list? commands) (list? modes) (list? actions)
+               (or (pair? commands) (pair? modes) (pair? actions))
                (every (lambda (c) (and (list? c) (= (length c) 2) (symbol? (car c)) (string? (cadr c)))) commands))
     (error "Invalid command package" package))
   (let ((names (map car commands)) (predecessor (%scope-predecessor (current-scope))))
@@ -190,11 +204,25 @@ the declarations. A failed load can be retried."
                       (lambda () (set! loading? #f)))))
     (reserve-package! package path
       (lambda (load)
-        (let ((seen (make-hash-table eq?)))
+        (let ((seen (make-hash-table equal?)))
           (parameterize ((%offered-generation (cons (current-scope) seen)))
             (let ((generation (load)))
               (for-each (lambda (c) (unless (hash-table-ref/default seen (car c) #f)
                                       (error "Package did not define advertised command" package (car c)))) commands)
+              (for-each (lambda (m)
+                          (let ((got (hash-table-ref/default seen (cons 'mode (car m)) #f)))
+                            (unless got
+                              (error "Package did not define advertised mode" package (car m)))
+                            (unless (equal? got (cdr m))
+                              (error "Package mode metadata disagrees with manifest" package (car m) got (cdr m)))))
+                        modes)
+              (for-each (lambda (a)
+                          (let ((got (hash-table-ref/default seen (list 'action (car a) (cadr a)) #f)))
+                            (unless got
+                              (error "Package did not define advertised action" package (car a) (cadr a)))
+                            (unless (equal? got (cddr a))
+                              (error "Package action metadata disagrees with manifest" package (car a) (cadr a) got (cddr a)))))
+                        actions)
               generation)))))
     (registry-add! %package-activators package activate)
     (for-each (lambda (c)
@@ -506,7 +534,8 @@ Errors are raised to the caller, sensitive irritants redacted.
 The operation is a child of PARENT when given (the failed one a recovery
 choice is of), and
 STARTED, if given, is called with its record before the command runs."
-  (let* ((c (resolve-command name (and (equal? principal "user") (eq? mode (quote apply)))))
+  (parameterize ((%cold-activation-allowed (and (equal? principal "user") (eq? mode (quote apply)))))
+  (let* ((c (resolve-command name (%cold-activation-allowed)))
          (contract (or (list-ref c 4) (error "This command takes no arguments as data: it has no contract" name))))
     (unless (or (equal? principal "user") (memq 'agents (contract-expose contract)))
       (error "This command is not exposed to agents" name))
@@ -576,7 +605,7 @@ STARTED, if given, is called with its record before the command runs."
                                                            (problems->string ps))))))
                                result))))))
            result))
-        (else (error "Not a mode of invocation:" mode))))))
+        (else (error "Not a mode of invocation:" mode)))))))
 
 (define (message! s text)
   "Show TEXT in the echo area of session S; #f clears it.

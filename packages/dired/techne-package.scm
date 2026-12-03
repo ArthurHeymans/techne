@@ -1,10 +1,9 @@
 ;;; Directory listings, wdired, and dirvish three-pane browser.
 (package dired
   (editor "editor.scm"
-    (bootstrap "bootstrap.scm")
     (commands
-      (dired "Show the listing of a directory.")
-      (dired-jump "Show the listing of this buffer's directory, at its file.")
+      (dired "Show a directory's listing, reading its name.")
+      (dired-jump "Show the listing of this buffer's directory, at its file's entry.")
       (dirvish "Show this buffer's directory as dirvish does, in three panes."))
     (options
       (dired-details #t boolean
@@ -18,4 +17,22 @@
 By `name`, by `time` (the newest first) or by `size` (the largest
 first); \\[dired-cycle-sort] goes to the next in one listing.")
       (dired-preview-bytes 65536 natural
-        "The most bytes of a file the preview of dirvish shows."))))
+        "The most bytes of a file the preview of dirvish shows."))
+    (actions
+      (directory
+        (visit-directory "List the directory." #:key "f" #:default #t)
+        (visit-directory-other-pane "List the directory in a new pane below." #:key "o"))
+      (file
+        (list-file-directory "List the file's directory, at the file." #:key "j")))
+    (keys
+      (emacs
+        (prefix "C-c o" "open")
+        ("C-x d" dired)
+        ("C-x C-j" dired-jump)
+        ("C-c o -" dired-jump)
+        ("C-c o v" dirvish))
+      (modal
+        (prefix "SPC o" "open")
+        ("SPC o -" dired-jump)
+        ("SPC o v" dirvish)
+        ("SPC f d" dired)))))

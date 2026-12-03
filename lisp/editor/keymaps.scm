@@ -52,7 +52,7 @@ STATE is `chord` or `normal`."
 ;;; Keymaps: key -> command name or keymap.
 
 (define-record-type keymap
-  (%make-keymap table name bindings prefix)
+  (%make-keymap table name bindings prefix prefix-names)
   keymap?
   (table keymap-table)
   ;; What a prefix map is for, as which-key shows it ("+file").
@@ -61,7 +61,9 @@ STATE is `chord` or `normal`."
   ;; effect `table` holds.
   (bindings keymap-bindings)
   ;; Made by %define-key! for the keys under a prefix, not bound by anyone.
-  (prefix %keymap-prefix? %set-keymap-prefix!))
+  (prefix %keymap-prefix? %set-keymap-prefix!)
+  ;; Scope-owned prefix labels, allocated on first `name-prefix!` call.
+  (prefix-names %keymap-prefix-names %set-keymap-prefix-names!))
 
 (define (make-keymap)
   "Return a new keymap, without bindings."
@@ -71,19 +73,26 @@ STATE is `chord` or `normal`."
                                                         (if binding
                                                             (%define-key! km keys binding)
                                                             (%undefine-key! km (kbd keys)))))
-                             #f)))
+                             #f #f)))
     km))
+
+(define (%ensure-prefix-names! km)
+  (or (%keymap-prefix-names km)
+      (let ((r (make-registry 'prefix-names
+                              #:changed (lambda (keys name)
+                                          (let ((m (lookup-key km (kbd keys))))
+                                            (when (keymap? m) (set-keymap-name! m name)))))))
+        (%set-keymap-prefix-names! km r)
+        r)))
 
 (define (%prefix-map? b) (and (keymap? b) (%keymap-prefix? b)))
 
 (define (name-prefix! map keys name)
   "Call the prefix KEYS of MAP NAME, as which-key shows it.
 KEYS is a key description; it is an error if it is no prefix."
-  (let ((s (current-scope)))
-    (if (%scope-pending s)
-        (%set-scope-pending! s (cons (lambda () (name-prefix! map keys name)) (%scope-pending s)))
-        (let ((m (lookup-key map (kbd keys))))
-          (if (keymap? m) (set-keymap-name! m name) (error "not a prefix" keys))))))
+  (unless (or (%scope-pending (current-scope)) (keymap? (lookup-key map (kbd keys))))
+    (error "not a prefix" keys))
+  (registry-add! (%ensure-prefix-names! map) keys name))
 
 (define (prefix-bindings maps keys)
   "Return the bindings directly under the prefix KEYS in MAPS.
@@ -116,19 +125,25 @@ the prefix of longer bindings stays a prefix while they last."
 ;; itself, whichever came first; when the last longer binding goes, that is
 ;; bound again.
 
-(define (%define-key! map keys binding)
-  (let loop ((map map) (keys (kbd keys)))
-    (let ((here (hash-table-ref/default (keymap-table map) (car keys) #f)))
+(define (%define-key! km keys binding)
+  (let loop ((map km) (keys (kbd keys)) (seen '()))
+    (let* ((key (car keys))
+           (next-seen (append seen (list key)))
+           (here (hash-table-ref/default (keymap-table map) key #f)))
       (cond ((pair? (cdr keys))
              (if (keymap? here)
-                 (loop here (cdr keys))
-                 (let ((m (make-keymap)))
+                 (loop here (cdr keys) next-seen)
+                 (let ((m (make-keymap))
+                       (names (%keymap-prefix-names km)))
                    (%set-keymap-prefix! m #t)
-                   (hash-table-set! (keymap-table map) (car keys) m)
-                   (loop m (cdr keys)))))
+                   (when names
+                     (let ((label (registry-ref names (string-join next-seen " "))))
+                       (when label (set-keymap-name! m label))))
+                   (hash-table-set! (keymap-table map) key m)
+                   (loop m (cdr keys) next-seen))))
             ;; Still the prefix of longer bindings: this one waits for them.
             ((%prefix-map? here) #f)
-            (else (hash-table-set! (keymap-table map) (car keys) binding))))))
+            (else (hash-table-set! (keymap-table map) key binding))))))
 
 ;; KEYS, a list of keys, lost its binding in KM: a prefix map left empty
 ;; goes, uncovering what is registered for its own key.

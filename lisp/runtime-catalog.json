@@ -16,8 +16,16 @@
       "description": "(act-on! s t name #:minibuffer-context (mb-ctx #f))  procedure, @lisp@/editor/minibuffer.scm:787\n\nChoose an action on target T, named NAME, in session S.\nOptional MB-CTX enables batch/meta keys (E, S, A).",
       "is_macro": false
     },
+    "action-default?": {
+      "description": "(action-default? a)  procedure, @lisp@/editor/targets.scm:52\n\nReturn #t if action A was registered as explicit default.",
+      "is_macro": false
+    },
+    "action-name": {
+      "description": "(action-name record)  procedure, @lisp@/editor/targets.scm:37\n\nReturn the `name` field of RECORD, a `action` record.",
+      "is_macro": false
+    },
     "actions-for": {
-      "description": "(actions-for kind)  procedure, @lisp@/editor/targets.scm:101\n\nReturn the actions on targets of KIND, the default first.",
+      "description": "(actions-for kind)  procedure, @lisp@/editor/targets.scm:135\n\nReturn the actions on targets of KIND, the default first.",
       "is_macro": false
     },
     "add-buffer!": {
@@ -29,7 +37,7 @@
       "is_macro": false
     },
     "add-option-changed-hook!": {
-      "description": "(add-option-changed-hook! name proc)  procedure, @lisp@/editor/modes.scm:293\n\nRegister PROC under NAME to run when an option changes.\nPROC is called as `(PROC option-name)` whenever an option is set, unset,\nor its defining scope shuts down.",
+      "description": "(add-option-changed-hook! name proc)  procedure, @lisp@/editor/modes.scm:324\n\nRegister PROC under NAME to run when an option changes.\nPROC is called as `(PROC option-name)` whenever an option is set, unset,\nor its defining scope shuts down.",
       "is_macro": false
     },
     "add-project-settings-changed-hook!": {
@@ -37,7 +45,7 @@
       "is_macro": false
     },
     "advertise-package!": {
-      "description": "(advertise-package! name entry commands options)  procedure, @lisp@/editor/modes.scm:452\n\nAdvertise the package NAME without loading the file ENTRY; return NAME.\nWhat a package's manifest declares for the editor (doc/packages.md) is\nthere from now on: OPTIONS, each (name default schema documentation),\nare declared, and COMMANDS, each (name documentation), offered, the\nfirst use of one loading ENTRY as the package\n(`register-command-package!`). A scope of the package's name owns the\ndeclarations: if one of them fails, none is left.",
+      "description": "(advertise-package! name entry commands options #:modes (modes (quote ())) #:actions (actions (quote ())) #:keys (keys (quote ())))  procedure, @lisp@/editor/modes.scm:543\n\nAdvertise the package NAME without loading the file ENTRY; return NAME.\nWhat a package's manifest declares for the editor (doc/packages.md) is\nthere from now on: OPTIONS are declared, COMMANDS, MODES, and ACTIONS\nare offered (first use loading ENTRY as the package), and KEYS are bound\nin `package-emacs-map` or `package-modal-map` beneath user bindings.\nA scope of the package's name owns the declarations: if one of them\nfails, none is left.",
       "is_macro": false
     },
     "append-bounded-output!": {
@@ -53,7 +61,7 @@
       "is_macro": false
     },
     "buffer-document": {
-      "description": "(buffer-document record)  procedure, @lisp@/editor/modes.scm:55\n\nReturn the `document` field of RECORD, a `buffer` record.",
+      "description": "(buffer-document record)  procedure, @lisp@/editor/modes.scm:56\n\nReturn the `document` field of RECORD, a `buffer` record.",
       "is_macro": false
     },
     "buffer-language": {
@@ -61,15 +69,15 @@
       "is_macro": false
     },
     "buffer-list": {
-      "description": "(buffer-list)  procedure, @lisp@/editor/modes.scm:78\n\nReturn the buffers, the most recently shown first.",
+      "description": "(buffer-list)  procedure, @lisp@/editor/modes.scm:89\n\nReturn the buffers, the most recently shown first.",
       "is_macro": false
     },
     "buffer-mode": {
-      "description": "(buffer-mode record)  procedure, @lisp@/editor/modes.scm:59\n\nReturn the `mode` field of RECORD, a `buffer` record.",
+      "description": "(buffer-mode record)  procedure, @lisp@/editor/modes.scm:60\n\nReturn the `mode` field of RECORD, a `buffer` record.",
       "is_macro": false
     },
     "buffer-name": {
-      "description": "(buffer-name record)  procedure, @lisp@/editor/modes.scm:56\n\nReturn the `name` field of RECORD, a `buffer` record.",
+      "description": "(buffer-name record)  procedure, @lisp@/editor/modes.scm:57\n\nReturn the `name` field of RECORD, a `buffer` record.",
       "is_macro": false
     },
     "buffer-named": {
@@ -85,15 +93,15 @@
       "is_macro": false
     },
     "buffer-projections": {
-      "description": "(buffer-projections doc from to)  procedure, @lisp@/editor/modes.scm:931\n\nReturn how the modes of DOC's buffer lay out its text from FROM to TO.\nEach is (hang LINE AT), the line starting at LINE wrapping under the\ncharacter at AT, its wrapped lines starting where that character does\n(a list item's under its text, not its bullet); or (block AT IMAGE),\nIMAGE (`image-load') shown as a block of its own above the line AT is\non, fitted to the pane's width. A frontend that cannot draw one\nignores it: a terminal shows no images.",
+      "description": "(buffer-projections doc from to)  procedure, @lisp@/editor/modes.scm:1051\n\nReturn how the modes of DOC's buffer lay out its text from FROM to TO.\nEach is (hang LINE AT), the line starting at LINE wrapping under the\ncharacter at AT, its wrapped lines starting where that character does\n(a list item's under its text, not its bullet); or (block AT IMAGE),\nIMAGE (`image-load') shown as a block of its own above the line AT is\non, fitted to the pane's width. A frontend that cannot draw one\nignores it: a terminal shows no images.",
       "is_macro": false
     },
     "buffer-state": {
-      "description": "(buffer-state record)  procedure, @lisp@/editor/modes.scm:60\n\nReturn the `state` field of RECORD, a `buffer` record.",
+      "description": "(buffer-state record)  procedure, @lisp@/editor/modes.scm:61\n\nReturn the `state` field of RECORD, a `buffer` record.",
       "is_macro": false
     },
     "buffer?": {
-      "description": "(buffer? obj)  procedure, @lisp@/editor/modes.scm:52\n\nReturn #t if OBJ is a `buffer` record.",
+      "description": "(buffer? obj)  procedure, @lisp@/editor/modes.scm:53\n\nReturn #t if OBJ is a `buffer` record.",
       "is_macro": false
     },
     "call-in-operation": {
@@ -273,7 +281,7 @@
       "is_macro": false
     },
     "command": {
-      "description": "(command name)  procedure, @lisp@/editor/dispatch.scm:241\n\nReturn the procedure of the command NAME; it is an error if none.",
+      "description": "(command name)  procedure, @lisp@/editor/dispatch.scm:269\n\nReturn the procedure of the command NAME; it is an error if none.",
       "is_macro": false
     },
     "command-available": {
@@ -281,15 +289,15 @@
       "is_macro": false
     },
     "command-contract": {
-      "description": "(command-contract name)  procedure, @lisp@/editor/dispatch.scm:235\n\nReturn the contract of the command NAME, or #f: run by a count only.",
+      "description": "(command-contract name)  procedure, @lisp@/editor/dispatch.scm:263\n\nReturn the contract of the command NAME, or #f: run by a count only.",
       "is_macro": false
     },
     "command-joins!": {
-      "description": "(command-joins! name join)  procedure, @lisp@/editor/dispatch.scm:684\n\nLet runs of the command NAME join one operation when JOIN says so.\nJOIN is #t, or a procedure (session record) saying whether this run\njoins the last, whose record is RECORD.",
+      "description": "(command-joins! name join)  procedure, @lisp@/editor/dispatch.scm:713\n\nLet runs of the command NAME join one operation when JOIN says so.\nJOIN is #t, or a procedure (session record) saying whether this run\njoins the last, whose record is RECORD.",
       "is_macro": false
     },
     "command-names": {
-      "description": "(command-names)  procedure, @lisp@/editor/dispatch.scm:246\n\nReturn the names of the commands defined.",
+      "description": "(command-names)  procedure, @lisp@/editor/dispatch.scm:274\n\nReturn the names of the commands defined.",
       "is_macro": false
     },
     "command-schema": {
@@ -305,31 +313,31 @@
       "is_macro": false
     },
     "contract-effects": {
-      "description": "(contract-effects record)  procedure, @lisp@/editor/dispatch.scm:314\n\nReturn the `effects` field of RECORD, a `contract` record.",
+      "description": "(contract-effects record)  procedure, @lisp@/editor/dispatch.scm:342\n\nReturn the `effects` field of RECORD, a `contract` record.",
       "is_macro": false
     },
     "contract-entries": {
-      "description": "(contract-entries record)  procedure, @lisp@/editor/dispatch.scm:309\n\nReturn the `entries` field of RECORD, a `contract` record.",
+      "description": "(contract-entries record)  procedure, @lisp@/editor/dispatch.scm:337\n\nReturn the `entries` field of RECORD, a `contract` record.",
       "is_macro": false
     },
     "contract-expose": {
-      "description": "(contract-expose record)  procedure, @lisp@/editor/dispatch.scm:316\n\nReturn the `expose` field of RECORD, a `contract` record.",
+      "description": "(contract-expose record)  procedure, @lisp@/editor/dispatch.scm:344\n\nReturn the `expose` field of RECORD, a `contract` record.",
       "is_macro": false
     },
     "contract-params": {
-      "description": "(contract-params record)  procedure, @lisp@/editor/dispatch.scm:305\n\nReturn the `params` field of RECORD, a `contract` record.",
+      "description": "(contract-params record)  procedure, @lisp@/editor/dispatch.scm:333\n\nReturn the `params` field of RECORD, a `contract` record.",
       "is_macro": false
     },
     "contract-stageable": {
-      "description": "(contract-stageable record)  procedure, @lisp@/editor/dispatch.scm:322\n\nReturn the `stageable` field of RECORD, a `contract` record.",
+      "description": "(contract-stageable record)  procedure, @lisp@/editor/dispatch.scm:350\n\nReturn the `stageable` field of RECORD, a `contract` record.",
       "is_macro": false
     },
     "contract?": {
-      "description": "(contract? obj)  procedure, @lisp@/editor/dispatch.scm:302\n\nReturn #t if OBJ is a `contract` record.",
+      "description": "(contract? obj)  procedure, @lisp@/editor/dispatch.scm:330\n\nReturn #t if OBJ is a `contract` record.",
       "is_macro": false
     },
     "current-buffer": {
-      "description": "(current-buffer s)  procedure, @lisp@/editor/modes.scm:96\n\nReturn the buffer of the focused pane of S, whatever has the keys.",
+      "description": "(current-buffer s)  procedure, @lisp@/editor/modes.scm:107\n\nReturn the buffer of the focused pane of S, whatever has the keys.",
       "is_macro": false
     },
     "current-operation": {
@@ -429,7 +437,7 @@
       "is_macro": false
     },
     "define-action": {
-      "description": "define-action: macro, @lisp@/editor/targets.scm:78\n\nDefine action NAME on KIND of session S and value V.\nDOC documents the action; supports #:key, #:default, #:interactive.",
+      "description": "define-action: macro, @lisp@/editor/targets.scm:111\n\nDefine action NAME on KIND of session S and value V.\nDOC documents the action; supports #:key, #:default, #:interactive.",
       "is_macro": true
     },
     "define-codec": {
@@ -437,7 +445,7 @@
       "is_macro": true
     },
     "define-command": {
-      "description": "define-command: macro, @lisp@/editor/dispatch.scm:263\n\nDefine the command NAME, a procedure of the session S and the count N.\nDOC documents both the procedure and the command; BODY runs when it is\ninvoked. With #:arguments after DOC, it is a command with a contract,\na procedure of the session and its arguments, in order: (define-command\n(name s arg ...) doc #:arguments '((arg schema option ...) ...) ...\nbody ...), with #:read, #:effects, #:expose, #:available, #:stageable\nand #:result after #:arguments as `make-contract` takes them.",
+      "description": "define-command: macro, @lisp@/editor/dispatch.scm:291\n\nDefine the command NAME, a procedure of the session S and the count N.\nDOC documents both the procedure and the command; BODY runs when it is\ninvoked. With #:arguments after DOC, it is a command with a contract,\na procedure of the session and its arguments, in order: (define-command\n(name s arg ...) doc #:arguments '((arg schema option ...) ...) ...\nbody ...), with #:read, #:effects, #:expose, #:available, #:stageable\nand #:result after #:arguments as `make-contract` takes them.",
       "is_macro": true
     },
     "define-face": {
@@ -449,7 +457,7 @@
       "is_macro": true
     },
     "define-key!": {
-      "description": "(define-key! map keys binding)  procedure, @lisp@/editor/keymaps.scm:102\n\nBind KEYS, a key description, to BINDING in MAP.\nA binding made in a scope other than the root is owned by it: shutting\nthe scope removes it, unless it has been rebound since. While a package\nloads, the binding waits until the package is published. KEYS bound as\nthe prefix of longer bindings stays a prefix while they last.",
+      "description": "(define-key! map keys binding)  procedure, @lisp@/editor/keymaps.scm:111\n\nBind KEYS, a key description, to BINDING in MAP.\nA binding made in a scope other than the root is owned by it: shutting\nthe scope removes it, unless it has been rebound since. While a package\nloads, the binding waits until the package is published. KEYS bound as\nthe prefix of longer bindings stays a prefix while they last.",
       "is_macro": false
     },
     "define-language": {
@@ -465,15 +473,15 @@
       "is_macro": false
     },
     "define-minor-mode": {
-      "description": "define-minor-mode: macro, @lisp@/editor/modes.scm:248\n\nDefine the minor mode NAME, documented by DOC.\nThe other arguments are keywords, as `register-minor-mode!` takes them.",
+      "description": "define-minor-mode: macro, @lisp@/editor/modes.scm:274\n\nDefine the minor mode NAME, documented by DOC.\nThe other arguments are keywords, as `register-minor-mode!` takes them.",
       "is_macro": true
     },
     "define-mode": {
-      "description": "define-mode: macro, @lisp@/editor/modes.scm:222\n\nDefine the major mode NAME, documented by DOC.\nThe other arguments are keywords, as `register-mode!` takes them.",
+      "description": "define-mode: macro, @lisp@/editor/modes.scm:248\n\nDefine the major mode NAME, documented by DOC.\nThe other arguments are keywords, as `register-mode!` takes them.",
       "is_macro": true
     },
     "define-option": {
-      "description": "define-option: macro, @lisp@/editor/modes.scm:447\n\nDeclare the option NAME, its DEFAULT and documentation DOC.\nThe other arguments are keywords, as `register-option!` takes them.",
+      "description": "define-option: macro, @lisp@/editor/modes.scm:478\n\nDeclare the option NAME, its DEFAULT and documentation DOC.\nThe other arguments are keywords, as `register-option!` takes them.",
       "is_macro": true
     },
     "define-reader!": {
@@ -489,7 +497,7 @@
       "is_macro": false
     },
     "derived-mode?": {
-      "description": "(derived-mode? name ancestor)  procedure, @lisp@/editor/modes.scm:260\n\nReturn #t if the mode NAME is ANCESTOR or extends it.",
+      "description": "(derived-mode? name ancestor)  procedure, @lisp@/editor/modes.scm:286\n\nReturn #t if the mode NAME is ANCESTOR or extends it.",
       "is_macro": false
     },
     "directory-entries": {
@@ -513,7 +521,7 @@
       "is_macro": false
     },
     "document-buffer": {
-      "description": "(document-buffer d)  procedure, @lisp@/editor/modes.scm:82\n\nReturn the buffer of the document D, or #f.\nIts identity is the document's: the list holds the document, so the\naddress is not reused while it is there.",
+      "description": "(document-buffer d)  procedure, @lisp@/editor/modes.scm:93\n\nReturn the buffer of the document D, or #f.\nIts identity is the document's: the list holds the document, so the\naddress is not reused while it is there.",
       "is_macro": false
     },
     "document-change-at": {
@@ -677,7 +685,7 @@
       "is_macro": false
     },
     "emacs-map": {
-      "description": "emacs-map = #<keymap #<hash-table> #f #<registry bindings #<hash-table> #<procedure> #f> #f>\n\nThe keys of the Emacs profile, after the modes'.",
+      "description": "emacs-map = #<keymap #<hash-table> #f #<registry bindings #<hash-table> #<procedure> #f> #f #f>\n\nThe keys of the Emacs profile, after the modes'.",
       "is_macro": false
     },
     "env-snapshot-status": {
@@ -685,7 +693,7 @@
       "is_macro": false
     },
     "error-text": {
-      "description": "(error-text e)  procedure, @lisp@/editor/dispatch.scm:625\n\nReturn what the error E says, for the echo area.\nThe VM's prefix naming a view native (view-edit! ...) is left out, as\nEmacs says \"Text is read-only\".",
+      "description": "(error-text e)  procedure, @lisp@/editor/dispatch.scm:654\n\nReturn what the error E says, for the echo area.\nThe VM's prefix naming a view native (view-edit! ...) is left out, as\nEmacs says \"Text is read-only\".",
       "is_macro": false
     },
     "error-with-choices": {
@@ -761,11 +769,11 @@
       "is_macro": false
     },
     "explain-key": {
-      "description": "(explain-key s keys state)  procedure, @lisp@/editor/modes.scm:873\n\nReturn what binds KEYS in session S and input STATE, the winner first.\nKEYS is a list of keys. Each is (source binding): BINDING a command's\nname or a keymap, a prefix; SOURCE where it is bound, as\n`keymap-sources` names it. The first is what KEYS do; the others are\nshadowed by it.",
+      "description": "(explain-key s keys state)  procedure, @lisp@/editor/modes.scm:989\n\nReturn what binds KEYS in session S and input STATE, the winner first.\nKEYS is a list of keys. Each is (source binding): BINDING a command's\nname or a keymap, a prefix; SOURCE where it is bound, as\n`keymap-sources` names it. The first is what KEYS do; the others are\nshadowed by it.",
       "is_macro": false
     },
     "explain-option": {
-      "description": "(explain-option where name)  procedure, @lisp@/editor/modes.scm:630\n\nReturn the settings of the option NAME that apply at WHERE.\nWHERE may be a buffer, a `settings-context`, an `execution-site`, a\ndirectory string, or `#f` for global settings only. Performs no I/O. Each\nrow is `(cell value by)`, the highest-precedence setting first: CELL is\n`buffer`, `directory`, a mode's name, `global` or `default`; BY is who\nmade it (a package, `root`, a mode, or a `.techne.scm` / `.editorconfig`\nfile path).",
+      "description": "(explain-option where name)  procedure, @lisp@/editor/modes.scm:745\n\nReturn the settings of the option NAME that apply at WHERE.\nWHERE may be a buffer, a `settings-context`, an `execution-site`, a\ndirectory string, or `#f` for global settings only. Performs no I/O. Each\nrow is `(cell value by)`, the highest-precedence setting first: CELL is\n`buffer`, `directory`, a mode's name, `global` or `default`; BY is who\nmade it (a package, `root`, a mode, or a `.techne.scm` / `.editorconfig`\nfile path).",
       "is_macro": false
     },
     "exposed-command-schemas": {
@@ -789,7 +797,7 @@
       "is_macro": false
     },
     "file-location": {
-      "description": "(file-location path line #:column (column 1))  procedure, @lisp@/editor/targets.scm:140\n\nReturn the location of line LINE of the file at PATH, at COLUMN.\nBoth count from 1.",
+      "description": "(file-location path line #:column (column 1))  procedure, @lisp@/editor/targets.scm:174\n\nReturn the location of line LINE of the file at PATH, at COLUMN.\nBoth count from 1.",
       "is_macro": false
     },
     "file-name": {
@@ -797,7 +805,7 @@
       "is_macro": false
     },
     "file-name-map": {
-      "description": "file-name-map = #<keymap #<hash-table> #f #<registry bindings #<hash-table> #<procedure> #f> #f>\n\nThe keys of a file name being read, over the minibuffer's own.",
+      "description": "file-name-map = #<keymap #<hash-table> #f #<registry bindings #<hash-table> #<procedure> #f> #f #f>\n\nThe keys of a file name being read, over the minibuffer's own.",
       "is_macro": false
     },
     "file-text": {
@@ -825,7 +833,7 @@
       "is_macro": false
     },
     "find-mode": {
-      "description": "(find-mode name)  procedure, @lisp@/editor/modes.scm:150\n\nReturn the mode NAME, or #f if there is none.",
+      "description": "(find-mode name)  procedure, @lisp@/editor/modes.scm:162\n\nReturn the mode NAME, or #f if there is none.",
       "is_macro": false
     },
     "find-operation-record": {
@@ -833,7 +841,7 @@
       "is_macro": false
     },
     "find-option": {
-      "description": "(find-option name)  procedure, @lisp@/editor/modes.scm:411\n\nReturn the declaration of the option NAME, or #f.",
+      "description": "(find-option name)  procedure, @lisp@/editor/modes.scm:442\n\nReturn the declaration of the option NAME, or #f.",
       "is_macro": false
     },
     "forget-operation!": {
@@ -937,7 +945,7 @@
       "is_macro": false
     },
     "invoke": {
-      "description": "(invoke s name args #:principal (principal \"user\") #:mode (mode (quote apply)) #:parent (parent #f) #:started (started #f))  procedure, @lisp@/editor/dispatch.scm:493\n\nRun the command NAME in session S with ARGS, a dict of its arguments.\nKeys are the arguments' names, symbols or strings (JSON's). The command\nmust have a contract; it checks that PRINCIPAL (\"user\", or an agent's\nname) may invoke it, that it is available, and conforms and validates\nARGS, refusing with what is wrong, values of sensitive arguments left\nout. It runs as an operation, a child of the current one, recording the\narguments as data. MODE `check` stops there and returns #t; `apply`\nruns it and returns what it returns. `stage` runs reads and queries,\nbut edits become revision-checked proposals; settings and external\neffects are refused, as are edits through presentations and undo, and\nthe `edit` effect of a command that does not declare #:stageable.\nErrors are raised to the caller, sensitive irritants redacted.\nThe operation is a child of PARENT when given (the failed one a recovery\nchoice is of), and\nSTARTED, if given, is called with its record before the command runs.",
+      "description": "(invoke s name args #:principal (principal \"user\") #:mode (mode (quote apply)) #:parent (parent #f) #:started (started #f))  procedure, @lisp@/editor/dispatch.scm:521\n\nRun the command NAME in session S with ARGS, a dict of its arguments.\nKeys are the arguments' names, symbols or strings (JSON's). The command\nmust have a contract; it checks that PRINCIPAL (\"user\", or an agent's\nname) may invoke it, that it is available, and conforms and validates\nARGS, refusing with what is wrong, values of sensitive arguments left\nout. It runs as an operation, a child of the current one, recording the\narguments as data. MODE `check` stops there and returns #t; `apply`\nruns it and returns what it returns. `stage` runs reads and queries,\nbut edits become revision-checked proposals; settings and external\neffects are refused, as are edits through presentations and undo, and\nthe `edit` effect of a command that does not declare #:stageable.\nErrors are raised to the caller, sensitive irritants redacted.\nThe operation is a child of PARENT when given (the failed one a recovery\nchoice is of), and\nSTARTED, if given, is called with its record before the command runs.",
       "is_macro": false
     },
     "json-object-compose-overlays": {
@@ -964,12 +972,20 @@
       "description": "(kept-operation-records)  procedure, @lisp@/editor/operations.scm:685\n\nReturn the records of the operations kept, newest first.\nThey are those that made a change or failed, as far back as their\nbounds (`operations-kept-max`) let them be kept.",
       "is_macro": false
     },
+    "keymap-name": {
+      "description": "(keymap-name record)  procedure, @lisp@/editor/keymaps.scm:59\n\nReturn the `name` field of RECORD, a `keymap` record.",
+      "is_macro": false
+    },
     "keymap-sequences": {
-      "description": "(keymap-sequences km)  procedure, @lisp@/editor/keymaps.scm:157\n\nReturn every key sequence bound in the keymap KM.\nEach is a string as `kbd` reads it.",
+      "description": "(keymap-sequences km)  procedure, @lisp@/editor/keymaps.scm:172\n\nReturn every key sequence bound in the keymap KM.\nEach is a string as `kbd` reads it.",
       "is_macro": false
     },
     "keymap-sources": {
-      "description": "(keymap-sources s state)  procedure, @lisp@/editor/modes.scm:855\n\nReturn the keymaps keys are looked up in, in session S and STATE.\nSTATE is `chord` or `normal`; see the comment above for the order.",
+      "description": "(keymap-sources s state)  procedure, @lisp@/editor/modes.scm:970\n\nReturn the keymaps keys are looked up in, in session S and STATE.\nSTATE is `chord` or `normal`; see the comment above for the order.",
+      "is_macro": false
+    },
+    "keymap?": {
+      "description": "(keymap? obj)  procedure, @lisp@/editor/keymaps.scm:55\n\nReturn #t if OBJ is a `keymap` record.",
       "is_macro": false
     },
     "kill-ring": {
@@ -1085,7 +1101,7 @@
       "is_macro": false
     },
     "location": {
-      "description": "(location d pos #:revision (revision (document-revision d)))  procedure, @lisp@/editor/targets.scm:135\n\nReturn the location of POS in document D, as of REVISION.\nREVISION is the document's revision now unless given.",
+      "description": "(location d pos #:revision (revision (document-revision d)))  procedure, @lisp@/editor/targets.scm:169\n\nReturn the location of POS in document D, as of REVISION.\nREVISION is the document's revision now unless given.",
       "is_macro": false
     },
     "location-at": {
@@ -1093,7 +1109,7 @@
       "is_macro": false
     },
     "location-document": {
-      "description": "(location-document l)  procedure, @lisp@/editor/targets.scm:145\n\nReturn the document of the location L, opening its file if needed.",
+      "description": "(location-document l)  procedure, @lisp@/editor/targets.scm:179\n\nReturn the document of the location L, opening its file if needed.",
       "is_macro": false
     },
     "location-endpoint": {
@@ -1105,7 +1121,7 @@
       "is_macro": false
     },
     "location-position": {
-      "description": "(location-position l)  procedure, @lisp@/editor/targets.scm:155\n\nReturn where the location L is now, mapped past the edits since.",
+      "description": "(location-position l)  procedure, @lisp@/editor/targets.scm:189\n\nReturn where the location L is now, mapped past the edits since.",
       "is_macro": false
     },
     "location-prefix": {
@@ -1117,7 +1133,7 @@
       "is_macro": false
     },
     "location?": {
-      "description": "(location? obj)  procedure, @lisp@/editor/targets.scm:125\n\nReturn #t if OBJ is a `location` record.",
+      "description": "(location? obj)  procedure, @lisp@/editor/targets.scm:159\n\nReturn #t if OBJ is a `location` record.",
       "is_macro": false
     },
     "log-history": {
@@ -1125,7 +1141,7 @@
       "is_macro": false
     },
     "lookup-key": {
-      "description": "(lookup-key map keys)  procedure, @lisp@/editor/keymaps.scm:177\n\nReturn the binding of KEYS, a list of keys, in MAP.\nThat is a command's name, a keymap (KEYS is a prefix), or #f.",
+      "description": "(lookup-key map keys)  procedure, @lisp@/editor/keymaps.scm:192\n\nReturn the binding of KEYS, a list of keys, in MAP.\nThat is a command's name, a keymap (KEYS is a prefix), or #f.",
       "is_macro": false
     },
     "lsp-attach!": {
@@ -1165,7 +1181,7 @@
       "is_macro": false
     },
     "make-contract": {
-      "description": "(make-contract entries #:read (read (quote ())) #:effects (effects (quote ())) #:expose (expose (quote ())) #:available (available #f) #:stageable (stageable #f) #:result (result #f))  procedure, @lisp@/editor/dispatch.scm:327\n\nReturn the contract of a command taking the arguments ENTRIES.\nENTRIES are (name schema option ...), as a dict schema's, SCHEMA a\nprocedure of the arguments before when it depends on them; options\n#:doc, #:default, #:optional and #:sensitive (redacted wherever it would\nbe recorded or written). READ says how to ask the user for each: (name\nhow option ...). EFFECTS is what it may do, a list of `read`, `query`,\n`edit`, `settings`, `external`, or a procedure of the arguments giving\nit. EXPOSE lists who else may invoke it (`agents`). AVAILABLE is a\nprocedure of the session giving #t or why not. STAGEABLE, #t, says the\nbody does not read its own edits back nor assume another effect of its\nlanded, so its `edit` effect may run in `stage` mode. RESULT is the\nschema of what it returns.",
+      "description": "(make-contract entries #:read (read (quote ())) #:effects (effects (quote ())) #:expose (expose (quote ())) #:available (available #f) #:stageable (stageable #f) #:result (result #f))  procedure, @lisp@/editor/dispatch.scm:355\n\nReturn the contract of a command taking the arguments ENTRIES.\nENTRIES are (name schema option ...), as a dict schema's, SCHEMA a\nprocedure of the arguments before when it depends on them; options\n#:doc, #:default, #:optional and #:sensitive (redacted wherever it would\nbe recorded or written). READ says how to ask the user for each: (name\nhow option ...). EFFECTS is what it may do, a list of `read`, `query`,\n`edit`, `settings`, `external`, or a procedure of the arguments giving\nit. EXPOSE lists who else may invoke it (`agents`). AVAILABLE is a\nprocedure of the session giving #t or why not. STAGEABLE, #t, says the\nbody does not read its own edits back nor assume another effect of its\nlanded, so its `edit` effect may run in `stage` mode. RESULT is the\nschema of what it returns.",
       "is_macro": false
     },
     "make-document": {
@@ -1185,7 +1201,7 @@
       "is_macro": false
     },
     "make-keymap": {
-      "description": "(make-keymap)  procedure, @lisp@/editor/keymaps.scm:66\n\nReturn a new keymap, without bindings.",
+      "description": "(make-keymap)  procedure, @lisp@/editor/keymaps.scm:68\n\nReturn a new keymap, without bindings.",
       "is_macro": false
     },
     "make-listing-buffer!": {
@@ -1269,7 +1285,7 @@
       "is_macro": false
     },
     "message!": {
-      "description": "(message! s text)  procedure, @lisp@/editor/dispatch.scm:581\n\nShow TEXT in the echo area of session S; #f clears it.\nThe message is kept in *Messages*.",
+      "description": "(message! s text)  procedure, @lisp@/editor/dispatch.scm:610\n\nShow TEXT in the echo area of session S; #f clears it.\nThe message is kept in *Messages*.",
       "is_macro": false
     },
     "method-names": {
@@ -1281,43 +1297,51 @@
       "is_macro": false
     },
     "minibuffer-map": {
-      "description": "minibuffer-map = #<keymap #<hash-table> #f #<registry bindings #<hash-table> #<procedure> #f> #f>\n\nThe keys of the minibuffer, in either profile.",
+      "description": "minibuffer-map = #<keymap #<hash-table> #f #<registry bindings #<hash-table> #<procedure> #f> #f #f>\n\nThe keys of the minibuffer, in either profile.",
       "is_macro": false
     },
     "modal-map": {
-      "description": "modal-map = #<keymap #<hash-table> #f #<registry bindings #<hash-table> #<procedure> #f> #f>\n\nThe keys of normal state beyond Vim's, after the modes' normal keys.\nThe leader key, SPC, is bound in main.scm.",
+      "description": "modal-map = #<keymap #<hash-table> #f #<registry bindings #<hash-table> #<procedure> #f> #f #f>\n\nThe keys of normal state beyond Vim's, after the modes' normal keys.\nThe leader key, SPC, is bound in main.scm.",
       "is_macro": false
     },
     "mode-chain": {
-      "description": "(mode-chain name)  procedure, @lisp@/editor/modes.scm:253\n\nReturn the mode NAME and its parents, nearest first.\nModes no longer defined end the chain.",
+      "description": "(mode-chain name)  procedure, @lisp@/editor/modes.scm:279\n\nReturn the mode NAME and its parents, nearest first.\nModes no longer defined end the chain.",
+      "is_macro": false
+    },
+    "mode-core?": {
+      "description": "(mode-core? name)  procedure, @lisp@/editor/modes.scm:166\n\nReturn #t if mode NAME is owned by the root (core) scope.",
       "is_macro": false
     },
     "mode-doc": {
-      "description": "(mode-doc record)  procedure, @lisp@/editor/modes.scm:112\n\nReturn the `doc` field of RECORD, a `mode` record.",
+      "description": "(mode-doc record)  procedure, @lisp@/editor/modes.scm:123\n\nReturn the `doc` field of RECORD, a `mode` record.",
+      "is_macro": false
+    },
+    "mode-files": {
+      "description": "(mode-files record)  procedure, @lisp@/editor/modes.scm:146\n\nReturn the `files` field of RECORD, a `mode` record.",
       "is_macro": false
     },
     "mode-for-file": {
-      "description": "(mode-for-file path)  procedure, @lisp@/editor/modes.scm:264\n\nReturn the major mode for a file at PATH.\nThat is the one with the longest suffix of PATH, else\n`fundamental-mode`.",
+      "description": "(mode-for-file path)  procedure, @lisp@/editor/modes.scm:290\n\nReturn the major mode for a file at PATH.\nThat is the one with the longest suffix of PATH, a package mode\nbeating a core mode on the same suffix, else `fundamental-mode`.",
       "is_macro": false
     },
     "mode-map": {
-      "description": "(mode-map name #:state (state (quote chord)))  procedure, @lisp@/editor/modes.scm:157\n\nReturn the keymap of the mode NAME for STATE, to bind keys in.\nSTATE is `chord` (the default) or `normal`.",
+      "description": "(mode-map name #:state (state (quote chord)))  procedure, @lisp@/editor/modes.scm:182\n\nReturn the keymap of the mode NAME for STATE, to bind keys in.\nSTATE is `chord` (the default) or `normal`.",
       "is_macro": false
     },
     "mode-name": {
-      "description": "(mode-name record)  procedure, @lisp@/editor/modes.scm:111\n\nReturn the `name` field of RECORD, a `mode` record.",
+      "description": "(mode-name record)  procedure, @lisp@/editor/modes.scm:122\n\nReturn the `name` field of RECORD, a `mode` record.",
       "is_macro": false
     },
     "mode-names": {
-      "description": "(mode-names)  procedure, @lisp@/editor/modes.scm:153\n\nReturn the names of the modes defined.",
+      "description": "(mode-names)  procedure, @lisp@/editor/modes.scm:178\n\nReturn the names of the modes defined.",
       "is_macro": false
     },
     "mode-on?": {
-      "description": "(mode-on? s name)  procedure, @lisp@/editor/modes.scm:824\n\nReturn #t if the minor mode NAME is on in the focused buffer of S.",
+      "description": "(mode-on? s name)  procedure, @lisp@/editor/modes.scm:939\n\nReturn #t if the minor mode NAME is on in the focused buffer of S.",
       "is_macro": false
     },
     "mode-parent": {
-      "description": "(mode-parent record)  procedure, @lisp@/editor/modes.scm:114\n\nReturn the `parent` field of RECORD, a `mode` record.",
+      "description": "(mode-parent record)  procedure, @lisp@/editor/modes.scm:125\n\nReturn the `parent` field of RECORD, a `mode` record.",
       "is_macro": false
     },
     "move!": {
@@ -1329,7 +1353,7 @@
       "is_macro": false
     },
     "name-prefix!": {
-      "description": "(name-prefix! map keys name)  procedure, @lisp@/editor/keymaps.scm:79\n\nCall the prefix KEYS of MAP NAME, as which-key shows it.\nKEYS is a key description; it is an error if it is no prefix.",
+      "description": "(name-prefix! map keys name)  procedure, @lisp@/editor/keymaps.scm:90\n\nCall the prefix KEYS of MAP NAME, as which-key shows it.\nKEYS is a key description; it is an error if it is no prefix.",
       "is_macro": false
     },
     "next-grapheme": {
@@ -1577,23 +1601,31 @@
       "is_macro": false
     },
     "option": {
-      "description": "(option where name)  procedure, @lisp@/editor/modes.scm:750\n\nReturn the value of the option NAME at WHERE, performing no I/O.\nWHERE may be a buffer, a `settings-context`, an `execution-site`, a\ndirectory string, or `#f` for global settings only.",
+      "description": "(option where name)  procedure, @lisp@/editor/modes.scm:865\n\nReturn the value of the option NAME at WHERE, performing no I/O.\nWHERE may be a buffer, a `settings-context`, an `execution-site`, a\ndirectory string, or `#f` for global settings only.",
       "is_macro": false
     },
     "option-directory-safe": {
-      "description": "(option-directory-safe record)  procedure, @lisp@/editor/modes.scm:288\n\nReturn the `safe` field of RECORD, a `option-declaration` record.",
+      "description": "(option-directory-safe record)  procedure, @lisp@/editor/modes.scm:319\n\nReturn the `safe` field of RECORD, a `option-declaration` record.",
       "is_macro": false
     },
     "option-json-overlay": {
-      "description": "(option-json-overlay where name)  procedure, @lisp@/editor/modes.scm:716\n\nReturn the composed JSON-object overlay for option NAME at WHERE.\nPreserves `json-unset` tombstones so callers such as LSP configuration can\noverlay the result onto a server base dict via `json-object-overlay`.\nPerforms no I/O.",
+      "description": "(option-json-overlay where name)  procedure, @lisp@/editor/modes.scm:831\n\nReturn the composed JSON-object overlay for option NAME at WHERE.\nPreserves `json-unset` tombstones so callers such as LSP configuration can\noverlay the result onto a server base dict via `json-object-overlay`.\nPerforms no I/O.",
       "is_macro": false
     },
     "option-merge": {
-      "description": "(option-merge record)  procedure, @lisp@/editor/modes.scm:289\n\nReturn the `merge` field of RECORD, a `option-declaration` record.",
+      "description": "(option-merge record)  procedure, @lisp@/editor/modes.scm:320\n\nReturn the `merge` field of RECORD, a `option-declaration` record.",
       "is_macro": false
     },
     "option-user-only?": {
-      "description": "(option-user-only? record)  procedure, @lisp@/editor/modes.scm:287\n\nReturn the `user-only` field of RECORD, a `option-declaration` record.",
+      "description": "(option-user-only? record)  procedure, @lisp@/editor/modes.scm:318\n\nReturn the `user-only` field of RECORD, a `option-declaration` record.",
+      "is_macro": false
+    },
+    "package-emacs-map": {
+      "description": "package-emacs-map = #<keymap #<hash-table> #f #<registry bindings #<hash-table> #<procedure> #f> #f #f>\n\nGlobal Emacs-profile bindings declared by packages, beneath `emacs-map`.",
+      "is_macro": false
+    },
+    "package-modal-map": {
+      "description": "package-modal-map = #<keymap #<hash-table> #f #<registry bindings #<hash-table> #<procedure> #f> #f #f>\n\nGlobal modal bindings declared by packages, beneath `modal-map`.",
       "is_macro": false
     },
     "palette-color": {
@@ -1933,7 +1965,7 @@
       "is_macro": false
     },
     "register-command-package!": {
-      "description": "(register-command-package! package path commands)  procedure, @lisp@/editor/dispatch.scm:170\n\nAdvertise COMMANDS of PACKAGE without loading PATH.\nCOMMANDS is a list of (name documentation) pairs. The current scope owns\nthe declarations. A failed load can be retried.",
+      "description": "(register-command-package! package path commands #:modes (modes (quote ())) #:actions (actions (quote ())))  procedure, @lisp@/editor/dispatch.scm:181\n\nAdvertise COMMANDS, MODES, and ACTIONS of PACKAGE without loading PATH.\nCOMMANDS is a list of (name documentation) pairs; MODES a list of\n(name parent files) lists; ACTIONS a list of\n(kind name key default? interactive?) lists. The current scope owns the\ndeclarations. A failed load can be retried.",
       "is_macro": false
     },
     "register-face!": {
@@ -1949,19 +1981,23 @@
       "is_macro": false
     },
     "register-minor-mode!": {
-      "description": "(register-minor-mode! name doc #:keys (keys (quote ())) #:normal (normal (quote ())) #:layer (layer #f) #:inlays (inlays #f) #:projections (projections #f) #:folds (folds #f))  procedure, @lisp@/editor/modes.scm:227\n\nDefine the minor mode NAME, documented by DOC.\nIt is on where the boolean option NAME is. KEYS and NORMAL are\n(key-description command) bindings for chords and for modal normal\nstate, LAYER a procedure (document from to) giving highlights (from to\nface), INLAYS one (document from to) giving text shown in the line and\nnot in the document (position text face): a type after a name,\nPROJECTIONS one (document from to) giving how the text is laid out\n(`buffer-projections'), FOLDS one (view) returning hidden line ranges\n(from to) (`buffer-folds'). It defines the command NAME, which turns the\nmode on and off in the focused buffer.",
+      "description": "(register-minor-mode! name doc #:keys (keys (quote ())) #:normal (normal (quote ())) #:layer (layer #f) #:inlays (inlays #f) #:projections (projections #f) #:folds (folds #f))  procedure, @lisp@/editor/modes.scm:253\n\nDefine the minor mode NAME, documented by DOC.\nIt is on where the boolean option NAME is. KEYS and NORMAL are\n(key-description command) bindings for chords and for modal normal\nstate, LAYER a procedure (document from to) giving highlights (from to\nface), INLAYS one (document from to) giving text shown in the line and\nnot in the document (position text face): a type after a name,\nPROJECTIONS one (document from to) giving how the text is laid out\n(`buffer-projections'), FOLDS one (view) returning hidden line ranges\n(from to) (`buffer-folds'). It defines the command NAME, which turns the\nmode on and off in the focused buffer.",
       "is_macro": false
     },
     "register-mode!": {
-      "description": "(register-mode! name doc #:parent (parent (quote fundamental-mode)) #:files (files (quote ())) #:keys (keys (quote ())) #:normal (normal (quote ())) #:layer (layer #f) #:target-at (target-at #f) #:complete (complete #f) #:indent (indent #f) #:directory (directory #f) #:options (options (quote ())) #:projections (projections #f) #:folds (folds #f) #:input (input #f))  procedure, @lisp@/editor/modes.scm:188\n\nDefine the major mode NAME, documented by DOC, extending PARENT.\nIt has PARENT's keys, layers and options, and its own: KEYS and NORMAL\nare (key-description command) bindings for chords and for modal normal\nstate, a string in place of the command naming a prefix, LAYER a\nprocedure (document from to) giving highlights (from to face),\nTARGET-AT a procedure (buffer position) giving the target there,\nCOMPLETE a procedure (buffer position) giving what completes the text\nbefore it, (start . candidates), INDENT a procedure (document starts)\ngiving the edits (from to text) that indent the lines at STARTS,\nDIRECTORY a procedure (buffer) giving the directory the buffer is in,\nwith its slash, for a buffer of no file (a directory's listing); OPTIONS\nan alist of (option . value) set in the mode, FILES the file name\nsuffixes it is for, PROJECTIONS a procedure (document from to) giving\nhow the text is laid out (`buffer-projections'), FOLDS a procedure\n(view) returning hidden line ranges (from to) (`buffer-folds'). It\ndefines the command NAME, which gives the focused buffer this mode.\nINPUT is a procedure (session key) returning true if it handled the key\nbefore the profile.",
+      "description": "(register-mode! name doc #:parent (parent (quote fundamental-mode)) #:files (files (quote ())) #:keys (keys (quote ())) #:normal (normal (quote ())) #:layer (layer #f) #:target-at (target-at #f) #:complete (complete #f) #:indent (indent #f) #:directory (directory #f) #:options (options (quote ())) #:projections (projections #f) #:folds (folds #f) #:input (input #f))  procedure, @lisp@/editor/modes.scm:213\n\nDefine the major mode NAME, documented by DOC, extending PARENT.\nIt has PARENT's keys, layers and options, and its own: KEYS and NORMAL\nare (key-description command) bindings for chords and for modal normal\nstate, a string in place of the command naming a prefix, LAYER a\nprocedure (document from to) giving highlights (from to face),\nTARGET-AT a procedure (buffer position) giving the target there,\nCOMPLETE a procedure (buffer position) giving what completes the text\nbefore it, (start . candidates), INDENT a procedure (document starts)\ngiving the edits (from to text) that indent the lines at STARTS,\nDIRECTORY a procedure (buffer) giving the directory the buffer is in,\nwith its slash, for a buffer of no file (a directory's listing); OPTIONS\nan alist of (option . value) set in the mode, FILES the file name\nsuffixes it is for, PROJECTIONS a procedure (document from to) giving\nhow the text is laid out (`buffer-projections'), FOLDS a procedure\n(view) returning hidden line ranges (from to) (`buffer-folds'). It\ndefines the command NAME, which gives the focused buffer this mode.\nINPUT is a procedure (session key) returning true if it handled the key\nbefore the profile.",
       "is_macro": false
     },
     "register-mode-line-segment!": {
-      "description": "(register-mode-line-segment! name proc)  procedure, @lisp@/editor/modes.scm:786\n\nShow (PROC buffer) in the mode line of the buffer's panes, as NAME.\nPROC returns a string, or #f for nothing. Segments are shown in the\norder of their names; one that fails shows nothing.",
+      "description": "(register-mode-line-segment! name proc)  procedure, @lisp@/editor/modes.scm:901\n\nShow (PROC buffer) in the mode line of the buffer's panes, as NAME.\nPROC returns a string, or #f for nothing. Segments are shown in the\norder of their names; one that fails shows nothing.",
       "is_macro": false
     },
     "register-option!": {
-      "description": "(register-option! name default doc #:type (type (quote any)) #:user-only (user-only #f) #:directory-safe (directory-safe #f) #:merge (merge (quote replace)))  procedure, @lisp@/editor/modes.scm:418\n\nDeclare the option NAME, its DEFAULT and its documentation DOC.\nTYPE is the schema of its values, as `valid?` takes it: boolean, natural,\n(one-of value ...), (or schema ...) and so on. When USER-ONLY is true,\nNAME may only be set globally by the user (not per-buffer, per-mode, from\nproject settings, or by external agent principals). DIRECTORY-SAFE controls\nwhether project `.techne.scm` files may set NAME without explicit user\ntrust: `#f` (the default) requires value-based trust, `#t` allows any\nvalid value, or a predicate `(VALUE) -> boolean` checks safety per value.\nMERGE is `'replace` (the default) or `'json-object` for deep dict\noverlays.",
+      "description": "(register-option! name default doc #:type (type (quote any)) #:user-only (user-only #f) #:directory-safe (directory-safe #f) #:merge (merge (quote replace)))  procedure, @lisp@/editor/modes.scm:449\n\nDeclare the option NAME, its DEFAULT and its documentation DOC.\nTYPE is the schema of its values, as `valid?` takes it: boolean, natural,\n(one-of value ...), (or schema ...) and so on. When USER-ONLY is true,\nNAME may only be set globally by the user (not per-buffer, per-mode, from\nproject settings, or by external agent principals). DIRECTORY-SAFE controls\nwhether project `.techne.scm` files may set NAME without explicit user\ntrust: `#f` (the default) requires value-based trust, `#t` allows any\nvalid value, or a predicate `(VALUE) -> boolean` checks safety per value.\nMERGE is `'replace` (the default) or `'json-object` for deep dict\noverlays.",
+      "is_macro": false
+    },
+    "registered-actions-for": {
+      "description": "(registered-actions-for kind)  procedure, @lisp@/editor/targets.scm:130\n\nReturn currently registered actions on KIND without triggering loaders.",
       "is_macro": false
     },
     "reload-document!": {
@@ -1993,7 +2029,7 @@
       "is_macro": false
     },
     "remove-option-changed-hook!": {
-      "description": "(remove-option-changed-hook! name)  procedure, @lisp@/editor/modes.scm:300\n\nRemove the option-changed hook registered under NAME.",
+      "description": "(remove-option-changed-hook! name)  procedure, @lisp@/editor/modes.scm:331\n\nRemove the option-changed hook registered under NAME.",
       "is_macro": false
     },
     "remove-project-settings-changed-hook!": {
@@ -2113,7 +2149,7 @@
       "is_macro": false
     },
     "run-command": {
-      "description": "(run-command s name n #:operation (operation #t))  procedure, @lisp@/editor/dispatch.scm:708\n\nRun the command NAME in session S with the count N.\nThe run is an operation, a child of the current one, unless OPERATION\nis #f: a key of the minibuffer, which only reads, runs in none.\nWhat commands record for the next one (a kill to append to, a goal\ncolumn) moves from now to last here; an error becomes the message.\nReturn #t when the command finished, #f when it raised an error.",
+      "description": "(run-command s name n #:operation (operation #t))  procedure, @lisp@/editor/dispatch.scm:737\n\nRun the command NAME in session S with the count N.\nThe run is an operation, a child of the current one, unless OPERATION\nis #f: a key of the minibuffer, which only reads, runs in none.\nWhat commands record for the next one (a kill to append to, a goal\ncolumn) moves from now to last here; an error becomes the message.\nReturn #t when the command finished, #f when it raised an error.",
       "is_macro": false
     },
     "run-hook!": {
@@ -2193,7 +2229,7 @@
       "is_macro": false
     },
     "session-buffer": {
-      "description": "(session-buffer s)  procedure, @lisp@/editor/modes.scm:100\n\nReturn the buffer the commands of S act on.\nThat is the focused pane's, or #f while they edit the minibuffer's\ninput.",
+      "description": "(session-buffer s)  procedure, @lisp@/editor/modes.scm:111\n\nReturn the buffer the commands of S act on.\nThat is the focused pane's, or #f while they edit the minibuffer's\ninput.",
       "is_macro": false
     },
     "session-document": {
@@ -2217,15 +2253,15 @@
       "is_macro": false
     },
     "set-buffer-mode!": {
-      "description": "(set-buffer-mode! record value)  procedure, @lisp@/editor/modes.scm:59\n\nSet the `mode` field of RECORD, a `buffer` record, to VALUE.",
+      "description": "(set-buffer-mode! b mode)  procedure, @lisp@/editor/modes.scm:71\n\nSet buffer B's major mode to MODE, activating its package if needed.",
       "is_macro": false
     },
     "set-buffer-name!": {
-      "description": "(set-buffer-name! record value)  procedure, @lisp@/editor/modes.scm:56\n\nSet the `name` field of RECORD, a `buffer` record, to VALUE.",
+      "description": "(set-buffer-name! record value)  procedure, @lisp@/editor/modes.scm:57\n\nSet the `name` field of RECORD, a `buffer` record, to VALUE.",
       "is_macro": false
     },
     "set-buffer-state!": {
-      "description": "(set-buffer-state! record value)  procedure, @lisp@/editor/modes.scm:60\n\nSet the `state` field of RECORD, a `buffer` record, to VALUE.",
+      "description": "(set-buffer-state! record value)  procedure, @lisp@/editor/modes.scm:61\n\nSet the `state` field of RECORD, a `buffer` record, to VALUE.",
       "is_macro": false
     },
     "set-face!": {
@@ -2237,7 +2273,7 @@
       "is_macro": false
     },
     "set-option!": {
-      "description": "(set-option! name value #:buffer (b #f) #:mode (mode #f) #:directory (dir #f))  procedure, @lisp@/editor/modes.scm:488\n\nSet the option NAME to VALUE in buffer B, directory DIR, or mode MODE.\nWithout any target, it is set globally. B cannot be combined with MODE or\nDIR; DIR and MODE together set a user directory override for that mode.",
+      "description": "(set-option! name value #:buffer (b #f) #:mode (mode #f) #:directory (dir #f))  procedure, @lisp@/editor/modes.scm:603\n\nSet the option NAME to VALUE in buffer B, directory DIR, or mode MODE.\nWithout any target, it is set globally. B cannot be combined with MODE or\nDIR; DIR and MODE together set a user directory override for that mode.",
       "is_macro": false
     },
     "set-palette!": {
@@ -2397,7 +2433,7 @@
       "is_macro": false
     },
     "take-violations!": {
-      "description": "(take-violations! s)  procedure, @lisp@/editor/dispatch.scm:669\n\nReturn and forget the violations raised in session S since last asked.\nThey are those of commands and hooks, oldest first, each as \"who: what\nit says\".",
+      "description": "(take-violations! s)  procedure, @lisp@/editor/dispatch.scm:698\n\nReturn and forget the violations raised in session S since last asked.\nThey are those of commands and hooks, oldest first, each as \"who: what\nit says\".",
       "is_macro": false
     },
     "target": {
@@ -2405,7 +2441,7 @@
       "is_macro": false
     },
     "target-at": {
-      "description": "(target-at d pos)  procedure, @lisp@/editor/targets.scm:173\n\nReturn the target at POS in document D, or #f.\nIt is found by D's buffer's mode, or falls back to a URL or existing\nfile path at POS.",
+      "description": "(target-at d pos)  procedure, @lisp@/editor/targets.scm:207\n\nReturn the target at POS in document D, or #f.\nIt is found by D's buffer's mode, or falls back to a URL or existing\nfile path at POS.",
       "is_macro": false
     },
     "target-kind": {
@@ -2513,7 +2549,7 @@
       "is_macro": false
     },
     "toggle-mode!": {
-      "description": "(toggle-mode! s name)  procedure, @lisp@/editor/modes.scm:829\n\nTurn the minor mode NAME on or off in the focused buffer of S.",
+      "description": "(toggle-mode! s name)  procedure, @lisp@/editor/modes.scm:944\n\nTurn the minor mode NAME on or off in the focused buffer of S.",
       "is_macro": false
     },
     "traced-operation-records": {
@@ -2537,7 +2573,7 @@
       "is_macro": false
     },
     "unset-option!": {
-      "description": "(unset-option! name #:buffer (b #f) #:mode (mode #f) #:directory (dir #f))  procedure, @lisp@/editor/modes.scm:508\n\nTake back the setting of NAME in buffer B, directory DIR, or mode MODE.\nWithout any target, the global setting is taken back.",
+      "description": "(unset-option! name #:buffer (b #f) #:mode (mode #f) #:directory (dir #f))  procedure, @lisp@/editor/modes.scm:623\n\nTake back the setting of NAME in buffer B, directory DIR, or mode MODE.\nWithout any target, the global setting is taken back.",
       "is_macro": false
     },
     "view-document": {

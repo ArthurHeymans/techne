@@ -2,7 +2,7 @@
 (package terminal
   (editor "editor.scm"
     (commands
-      (terminal "Open a new terminal running the user’s shell.")
+      (terminal "Open a new terminal running the user's shell.")
       (terminal-command "Read a shell command and run it on a new terminal.")
       (terminal-serial "Open a local serial console using socat at the configured baud rate."))
     (options

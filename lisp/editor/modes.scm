@@ -34,10 +34,11 @@
          buffer-state set-buffer-state! buffer-view set-buffer-view!
          buffer-list document-buffer remember-buffer! forget-buffer! current-buffer session-buffer
          define-mode register-mode! define-minor-mode register-minor-mode!
-         find-mode mode-names mode? mode-name mode-doc mode-parent mode-minor? mode-map
+         find-mode mode-names mode? mode-name mode-doc mode-parent mode-minor? mode-map mode-files mode-core?
          mode-chain derived-mode? mode-for-file mode-on? toggle-mode! buffer-minor-modes
          register-mode-line-segment! mode-line-segments
-         define-option register-option! advertise-package!
+         define-option register-option! advertise-package! set-action-offer-registrar!
+         package-emacs-map package-modal-map
          find-option option-names option-name option-default option-doc option-type
          option-user-only? option-directory-safe option-merge
          set-option! unset-option! option option-json-overlay explain-option
@@ -56,7 +57,7 @@
   (name buffer-name set-buffer-name!)
   ;; A mode's name: modes are found when used, so redefining one changes
   ;; the buffers that have it.
-  (mode buffer-mode set-buffer-mode!)
+  (mode buffer-mode %set-buffer-mode!)
   (state buffer-state set-buffer-state!)
   (view buffer-view set-buffer-view!)
   ;; Options set in this buffer: an alist of (name . value).
@@ -67,11 +68,21 @@
   (%set-buffer-settings! b settings)
   (set-buffer-display-cache! b #f))
 
+(define (set-buffer-mode! b mode)
+  "Set buffer B's major mode to MODE, activating its package if needed."
+  (unless (ensure-mode-activated! mode)
+    (error "Mode package not activated by the user" mode))
+  (%set-buffer-mode! b mode))
+
 (define (make-buffer document name mode #:state [state #f])
   "Return a new buffer of DOCUMENT called NAME, in the major mode MODE.
 LENS is the lens whose document it is, if any; STATE is what its mode
 keeps in it."
-  (%make-buffer document name mode state #f '() #f))
+  (let* ((ok (guard (e (#t #f)) (ensure-mode-activated! mode)))
+         (effective (if ok mode
+                        (let ((m (find-mode mode)))
+                          (or (and m (mode-parent m)) 'fundamental-mode)))))
+    (%make-buffer document name effective state #f '() #f)))
 
 (define %buffers '())
 
@@ -146,10 +157,24 @@ input."
                                                  (set! %minor-names #f)
                                                  (display-changed! key value)
                                                  (notify-option-changed! 'lsp-settings))))
+(define %mode-offers (make-registry 'mode-offers))
 
 (define (find-mode name)
   "Return the mode NAME, or #f if there is none."
   (registry-ref %modes name))
+
+(define (mode-core? name)
+  "Return #t if mode NAME is owned by the root (core) scope."
+  (eq? (registry-owner %modes name) %root-scope))
+
+(define (ensure-mode-activated! name)
+  (let ((offer (registry-ref %mode-offers name)))
+    (if (and offer
+             (eq? (registry-owner %modes name) (registry-owner %mode-offers name)))
+        (if (cold-activation-allowed?)
+            (begin ((cdr offer)) #t)
+            #f)
+        #t)))
 (define (mode-names)
   "Return the names of the modes defined."
   (registry-keys %modes))
@@ -213,6 +238,7 @@ before the profile."
   (folds! name folds)
   ;; INPUT gets (session key) and returns true if it consumed the key.
   (registry-add! %mode-inputs name (and input (scope-procedure input)))
+  (note-offered! (cons 'mode name) (list (and (not (eq? name 'fundamental-mode)) parent) files))
   (register-command! name doc (lambda (s n)
                                 (set-buffer-mode! (or (current-buffer s) (error "No buffer")) name)
                                 (message! s (symbol->string name))))
@@ -263,14 +289,19 @@ Modes no longer defined end the chain."
 
 (define (mode-for-file path)
   "Return the major mode for a file at PATH.
-That is the one with the longest suffix of PATH, else
-`fundamental-mode`."
+That is the one with the longest suffix of PATH, a package mode
+beating a core mode on the same suffix, else `fundamental-mode`."
   (let ((best (fold (lambda (name best)
-                      (let ((m (find-mode name)))
+                      (let ((m (find-mode name))
+                            (pkg? (not (mode-core? name))))
                         (fold (lambda (suffix best)
-                                (if (and (string-suffix? suffix path) (or (not best) (> (string-length suffix) (cdr best))))
-                                    (cons name (string-length suffix))
-                                    best))
+                                (let ((len (string-length suffix)))
+                                  (if (and (string-suffix? suffix path)
+                                           (or (not best)
+                                               (> len (cadr best))
+                                               (and (= len (cadr best)) pkg? (not (cddr best)))))
+                                      (cons name (cons len pkg?))
+                                      best)))
                               best (if (mode-minor? m) '() (mode-files m)))))
                     #f (mode-names))))
     (if best (car best) 'fundamental-mode)))
@@ -449,19 +480,103 @@ overlays."
 The other arguments are keywords, as `register-option!` takes them."
     ((_ name default doc arg ...) (register-option! 'name default doc arg ...))))
 
-(define (advertise-package! name entry commands options)
+(define package-emacs-map (make-keymap)
+  "Global Emacs-profile bindings declared by packages, beneath `emacs-map`.")
+
+(define package-modal-map (make-keymap)
+  "Global modal bindings declared by packages, beneath `modal-map`.")
+
+(define %action-offer-registrar #f)
+
+(define (set-action-offer-registrar! proc)
+  "Install PROC as the registrar for declarative package action offers."
+  (set! %action-offer-registrar proc))
+
+(define (%register-manifest-option! o)
+  (if (and (= (length o) 4) (string? (cadddr o)) (not (string? (caddr o))))
+      (register-option! (car o) (cadr o) (cadddr o) #:type (caddr o))
+      (let loop ((rest (cdddr o)) (type 'any) (dir-safe #f) (user-only #f) (merge 'replace))
+        (cond ((null? rest)
+               (register-option! (car o) (cadr o) (caddr o)
+                                 #:type type #:directory-safe dir-safe
+                                 #:user-only user-only #:merge merge))
+              ((eq? (car rest) #:type) (loop (cddr rest) (cadr rest) dir-safe user-only merge))
+              ((eq? (car rest) #:directory-safe) (loop (cddr rest) type (cadr rest) user-only merge))
+              ((eq? (car rest) #:user-only) (loop (cddr rest) type dir-safe (cadr rest) merge))
+              ((eq? (car rest) #:merge) (loop (cddr rest) type dir-safe user-only (cadr rest)))
+              (else (error "Unknown option keyword in manifest" (car rest)))))))
+
+(define (%parse-manifest-mode m)
+  (let ((name (car m)) (doc (cadr m)))
+    (let loop ((rest (cddr m)) (parent 'fundamental-mode) (files '()))
+      (cond ((null? rest)
+             (list name doc (and (not (eq? name 'fundamental-mode)) parent) files))
+            ((eq? (car rest) #:parent) (loop (cddr rest) (cadr rest) files))
+            ((eq? (car rest) #:files) (loop (cddr rest) parent (cadr rest)))
+            (else (error "Unknown mode keyword in manifest" (car rest)))))))
+
+(define (%parse-manifest-action kind a)
+  (let ((name (car a)) (doc (cadr a)))
+    (let loop ((rest (cddr a)) (key #f) (default? #f) (interactive? #f))
+      (cond ((null? rest)
+             (list kind name doc key (and default? #t) (and interactive? #t)))
+            ((eq? (car rest) #:key) (loop (cddr rest) (cadr rest) default? interactive?))
+            ((eq? (car rest) #:default) (loop (cddr rest) key (cadr rest) interactive?))
+            ((eq? (car rest) #:interactive) (loop (cddr rest) key default? (cadr rest)))
+            (else (error "Unknown action keyword in manifest" (car rest)))))))
+
+(define (%register-manifest-keys! keys)
+  (for-each
+    (lambda (block)
+      (let* ((profile (car block))
+             (target (case profile
+                       ((emacs) package-emacs-map)
+                       ((modal) package-modal-map)
+                       (else (error "Unknown keymap profile in manifest" profile))))
+             (entries (cdr block))
+             (bindings (filter (lambda (e) (string? (car e))) entries))
+             (prefixes (filter (lambda (e) (eq? (car e) 'prefix)) entries)))
+        (for-each (lambda (b) (define-key! target (car b) (cadr b))) bindings)
+        (for-each (lambda (p) (name-prefix! target (cadr p) (caddr p))) prefixes)))
+    keys))
+
+(define (advertise-package! name entry commands options #:modes [modes '()] #:actions [actions '()] #:keys [keys '()])
   "Advertise the package NAME without loading the file ENTRY; return NAME.
 What a package's manifest declares for the editor (doc/packages.md) is
-there from now on: OPTIONS, each (name default schema documentation),
-are declared, and COMMANDS, each (name documentation), offered, the
-first use of one loading ENTRY as the package
-(`register-command-package!`). A scope of the package's name owns the
-declarations: if one of them fails, none is left."
-  (let ((scope (make-scope name #:parent %root-scope)))
+there from now on: OPTIONS are declared, COMMANDS, MODES, and ACTIONS
+are offered (first use loading ENTRY as the package), and KEYS are bound
+in `package-emacs-map` or `package-modal-map` beneath user bindings.
+A scope of the package's name owns the declarations: if one of them
+fails, none is left."
+  (let* ((scope (make-scope name #:parent %root-scope))
+         (activate (lambda () (activate-command-package! name)))
+         (mode-commands (filter-map (lambda (m)
+                                      (and (not (assq (car m) commands))
+                                           (list (car m) (cadr m))))
+                                    modes))
+         (all-commands (append commands mode-commands))
+         (parsed-modes (map %parse-manifest-mode modes))
+         (parsed-actions (append-map (lambda (grp)
+                                       (let ((kind (car grp)))
+                                         (map (lambda (a) (%parse-manifest-action kind a)) (cdr grp))))
+                                     actions))
+         (mode-specs (map (lambda (pm) (list (list-ref pm 0) (list-ref pm 2) (list-ref pm 3))) parsed-modes))
+         (action-specs (map (lambda (pa) (list (list-ref pa 0) (list-ref pa 1) (list-ref pa 3) (list-ref pa 4) (list-ref pa 5))) parsed-actions)))
     (guard (e (#t (scope-shutdown! scope) (raise e)))
       (with-scope scope
-        (for-each (lambda (o) (register-option! (car o) (cadr o) (cadddr o) #:type (caddr o))) options)
-        (register-command-package! name entry commands)))
+        (for-each %register-manifest-option! options)
+        (register-command-package! name entry all-commands #:modes mode-specs #:actions action-specs)
+        (for-each (lambda (pm)
+                    (registry-add! %mode-offers (list-ref pm 0) (cons name activate))
+                    (add-mode! (list-ref pm 0) (list-ref pm 1) (list-ref pm 2) #f
+                               '() '() #f #f #f #f #f '() (list-ref pm 3)))
+                  parsed-modes)
+        (for-each (lambda (pa)
+                    (unless %action-offer-registrar (error "Action offer registrar not initialized"))
+                    (%action-offer-registrar name (list-ref pa 0) (list-ref pa 1) (list-ref pa 2) activate
+                                             #:key (list-ref pa 3) #:default (list-ref pa 4) #:interactive (list-ref pa 5)))
+                  parsed-actions)
+        (%register-manifest-keys! keys)))
     name))
 
 ;; Raise an error unless VALUE is a value of the option NAME.
@@ -855,15 +970,16 @@ setting."
 (define (keymap-sources s state)
   "Return the keymaps keys are looked up in, in session S and STATE.
 STATE is `chord` or `normal`; see the comment above for the order."
-  "Return the keymaps keys are looked up in, in session S and STATE.
-STATE is `chord` or `normal`; see the comment above for the order."
   (or (sget s 'transient-map)
       (append (let ((o (sget s 'overriding-map))) (if o (list o) '()))
               (let ((o (sget s 'overlay-map))) (if o (list (cons 'overlay o)) '()))
               (map (lambda (m) (cons (mode-name m) (if (eq? state 'normal) (mode-normal m) (mode-keys m))))
                    (buffer-modes (current-buffer s)))
-              (let* ((p (sget s 'profile)) (km (profile-keymap p state)))
-                (if km (list (cons (profile-name p) km)) '())))))
+              (let* ((p (sget s 'profile))
+                     (km (profile-keymap p state))
+                     (pkg (and km (if (eq? state 'normal) package-modal-map package-emacs-map))))
+                (append (if km (list (cons (profile-name p) km)) '())
+                        (if pkg (list (cons 'packages pkg)) '()))))))
 
 (define (active-keymaps s state)
   "Return the keymaps keys are looked up in, in session S and STATE.
@@ -892,11 +1008,15 @@ or #f."
 
 (define (all-keymaps s transients)
   "Return every keymap a key may be looked up in, in session S.
-Those are the profile's, every mode's for each state, and TRANSIENTS
-(the minibuffer's)."
+Those are the profile's, packages', every mode's for each state, and
+TRANSIENTS (the minibuffer's)."
   (let ((p (sget s 'profile)))
     (append transients
-            (filter (lambda (km) km) (list (profile-keymap p 'chord) (profile-keymap p 'normal)))
+            (filter (lambda (km) km)
+                    (list (profile-keymap p 'chord)
+                          (and (profile-keymap p 'chord) package-emacs-map)
+                          (profile-keymap p 'normal)
+                          (and (profile-keymap p 'normal) package-modal-map)))
             (append-map (lambda (name) (let ((m (find-mode name))) (list (mode-keys m) (mode-normal m)))) (mode-names)))))
 
 ;;; Layers and targets

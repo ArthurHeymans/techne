@@ -30,8 +30,9 @@ Installation fetches a private checkout and records the exact commit under
 The same declaration reuses its pin offline. In a fresh editor call
 `(package-restore!)` to register the installed packages, or repeat just the
 install declarations you want. Both take `#:directory` to select another store.
-An installed declaration reserves its package identity, commands and option names,
-including while cold. Setting an existing option is not redeclaring it. Installation
+An installed declaration reserves its package identity, commands, option names,
+modes, file suffixes, actions (and default actions), global keys, and prefix
+labels, including while cold. Setting an existing option is not redeclaring it. Installation
 rejects collisions before publishing the checkout; restore preflights the store.
 If a publisher crashes leaving `.publishing` in the store, remove the empty directory
 only after confirming that no install is in progress.
@@ -49,8 +50,13 @@ put **one datum**, `techne-package.scm`:
 ```
 
 `commands` advertises public command names and short descriptions. `options`
-declares early options as `(name default schema documentation)` and may be
-left out. `rust.scm` imports `(techne editor)` and uses the normal
+declares early options as `(name default "doc" #:type S #:directory-safe B
+#:user-only B #:merge M)` (or the legacy 4-tuple `(name default schema "doc")`)
+and may be left out. `modes`, `actions`, and `keys` are likewise optional;
+package global keys live in `package-emacs-map` / `package-modal-map` beneath
+`emacs-map` / `modal-map`, so user `(define-key! emacs-map ...)` overrides them
+(binding a key to `#f` in `emacs-map` does not hide a package key — rebind it
+in `emacs-map` or edit `package-emacs-map`). `rust.scm` imports `(techne editor)` and uses the normal
 `define-command`; it need not redeclare its early options. Neither installation
 nor completion evaluates this file. First use runs **trusted Scheme code** in
 the editor, not in a package sandbox. Review the source before installing.
@@ -91,16 +97,18 @@ mail/
   package's programs and tests import its libraries and its dependencies'.
   `(use-package-directory! DIRECTORY)` does the same from Scheme. No code is
   loaded until something imports it.
-- **In the editor.** The options of the manifest's `editor` clause are
-  declared and its commands offered, without loading the entry
-  (`advertise-package!`). Installed packages and every built-in package
-  under `packages/` (`compile`, `dired`, `ibuffer`, `mail`,
-  `markdown-preview`, `org`, `terminal`, `vc`) are advertised this way;
-  shipped packages that need early global keys, mode stubs, or actions
-  declare an optional `(bootstrap "bootstrap.scm")` clause in `editor`
-  (reserved for shipped packages and rejected by `package-install!`),
-  loaded under `<name>-bootstrap` while the package itself is named
-  `<name>` (replacing the older `*-runtime` names).
+- **In the editor.** The `editor` clause of `techne-package.scm` is pure
+  data and supports `(commands ...)`, `(options ...)`, `(modes ...)`,
+  `(actions ...)`, and `(keys (emacs ...) (modal ...))` (with `(prefix
+  "KEYS" "label")` for which-key labels). Options are declared early
+  (either `(name default "doc" #:type S #:directory-safe B #:user-only B
+  #:merge M)` or the legacy 4-tuple `(name default schema "doc")`),
+  commands, modes, and actions are offered lazily, and global keys are
+  bound in `package-emacs-map` / `package-modal-map` beneath user bindings
+  in `emacs-map` / `modal-map` (`advertise-package!`). Installed packages
+  and every built-in package under `packages/` (`compile`, `dired`,
+  `ibuffer`, `mail`, `markdown-preview`, `org`, `terminal`, `vc`) use the
+  same declarative manifest with no bootstrap code.
   The entry and the files it requires from its directory, other than `lib/`,
   load as a generation and reload with the package. The packages Techne
   ships are advertised at start without `(techne package)`, to keep startup

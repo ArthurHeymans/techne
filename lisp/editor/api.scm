@@ -55,7 +55,7 @@
          define-command register-command! register-command-package! advertise-package!
          command command-names run-command message!
          define-mode register-mode! define-minor-mode register-minor-mode! find-mode mode-names mode-map mode-on? toggle-mode!
-         mode-name mode-doc mode-parent mode-chain derived-mode? mode-for-file register-mode-line-segment!
+         mode-name mode-doc mode-parent mode-files mode-core? mode-chain derived-mode? mode-for-file register-mode-line-segment!
          define-option register-option! find-option option-user-only? option-directory-safe option-merge
          set-option! unset-option! option option-json-overlay explain-option
          add-option-changed-hook! remove-option-changed-hook!
@@ -65,14 +65,14 @@
          node-at node-kind node-start node-end node-named? node-parent node-children syntax-captures syntax-highlights
          define-hook add-hook! remove-hook! run-hook!
          buffer? buffer-document buffer-name buffer-mode buffer-state document-buffer current-buffer
-         make-keymap define-key! name-prefix! lookup-key keymap-sequences kbd emacs-map modal-map minibuffer-map file-name-map
+         make-keymap keymap? keymap-name define-key! name-prefix! lookup-key keymap-sequences kbd emacs-map modal-map package-emacs-map package-modal-map minibuffer-map file-name-map
          sget sset! session-view session-document session-panes current-session document=?
          doc ranges point move! check-editable! edit! insert-text! search! region-text replace-region! search-all goto-next!
          set-indent! indent-lines! line-starts indentation lisp-indent
          kill-ring kill-save! yank-text current-prefix
          file-document show-document! show-buffer! visit! file-visit! cancel-file-visit! file-visit-pending? save-document-in-session! buffer-list add-buffer! eval-region!
          completing-read read-multiple-choice async-source candidate candidate-text candidate-annotation candidate-target take-target candidate-table minibuffer-history
-         target target? target-kind target-value target-at define-action actions-for act-on!
+         target target? target-kind target-value target-at define-action actions-for registered-actions-for action-name action-default? act-on!
          location file-location location? location-document location-position line-candidate
          default-directory file-name show-lens! row excerpt define-view show-view! present! row-at row-target
          error-text make-generated-buffer! buffer-named set-buffer-state! session-buffer display-buffer!

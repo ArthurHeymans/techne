@@ -143,6 +143,10 @@
                                                      #:directory (directory-of abs)
                                                      #:stdout 'pipe))))))
 
+(define-action directory (copy-directory-name s path)
+  #:key "w"
+  "Save the directory's name as a kill."
+  (kill-save! s path #f #f))
 (define-action directory (insert-directory-name s path)
   #:key "I"
   "Insert the directory's path at point."
