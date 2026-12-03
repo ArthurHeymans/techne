@@ -12,7 +12,8 @@
 //!   (`RETAIN_BYTES` per stream); the others are killed when the client that
 //!   started them goes. The daemon exits on `Shutdown`, or after
 //!   `TECHNE_NODE_IDLE_SECS` (default 600) without clients or running
-//!   persistent processes.
+//!   persistent processes. With a systemd user manager it runs in a scope
+//!   of its own (`daemon_command`), so stopping what started it does not.
 //! - `techne-node --serve-session NAME`: the daemon itself (started by
 //!   `--session`, with the same command).
 //! - `techne-node --nrepl [HOST:]PORT`: an nREPL server for editors (see
@@ -566,34 +567,76 @@ fn serve_session(name: &str) {
     std::process::exit(0);
 }
 
+/// Whether to start a session daemon in a systemd scope of its own: when
+/// the user has a systemd manager and `systemd-run`, unless
+/// `TECHNE_NODE_SCOPE` is 0.
+fn scoped_daemon() -> bool {
+    std::env::var_os("TECHNE_NODE_SCOPE").is_none_or(|v| v != "0")
+        && std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| std::path::Path::new(&d).join("systemd/private").exists())
+        && std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("systemd-run").is_file()))
+}
+
+/// The command starting session NAME's daemon, as COMMAND was run;
+/// SCOPED, through `systemd-run --scope`, which moves itself into a new
+/// scope and runs it there. `setsid` frees the daemon from a terminal and
+/// a process group, not from the cgroup of what started it: stopping that
+/// unit (an agent's run, a terminal's scope) killed the daemon, during a
+/// call, and every definition the session held.
+fn daemon_command(command: &[&str], name: &str, scoped: bool) -> std::io::Result<std::process::Command> {
+    let exe = std::env::current_exe()?;
+    let mut daemon = if scoped {
+        let mut c = std::process::Command::new("systemd-run");
+        c.args(["--user", "--scope", "--quiet", "--collect", "--"]).arg(exe);
+        c
+    } else {
+        std::process::Command::new(exe)
+    };
+    daemon.args(&command[1..]).args(["--serve-session", name]);
+    Ok(daemon)
+}
+
 /// Relay stdin/stdout to the session daemon, starting it if needed: with
 /// COMMAND, how this command was run.
 fn attach(command: &[&str], name: &str) {
     let dir = session_dir();
     let socket = dir.join(format!("{name}.sock"));
     let connect = || std::os::unix::net::UnixStream::connect(&socket);
-    let stream = connect().or_else(|_| {
+    let start = |scoped: bool| -> std::io::Result<std::process::Child> {
         let log = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(format!("{name}.log")))?;
-        let mut daemon = std::process::Command::new(std::env::current_exe()?);
-        daemon
-            .args(&command[1..])
-            .args(["--serve-session", name])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(log);
+        let mut daemon = daemon_command(command, name, scoped)?;
+        daemon.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(log);
         // Its own session: it must not die with this connection's terminal
         // or process group.
         unsafe {
             use std::os::unix::process::CommandExt;
             daemon.pre_exec(|| rustix::process::setsid().map(|_| ()).map_err(Into::into));
         }
-        daemon.spawn()?;
+        daemon.spawn()
+    };
+    let stream = connect().or_else(|_| {
+        let mut scoped = scoped_daemon();
+        let mut child = match start(scoped) {
+            Ok(child) => child,
+            Err(_) if scoped => {
+                scoped = false;
+                start(false)?
+            }
+            Err(e) => return Err(e),
+        };
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             match connect() {
                 Ok(s) => return Ok(s),
                 Err(e) if Instant::now() > deadline => return Err(e),
-                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+                Err(_) => {
+                    // `systemd-run` that cannot make the scope (no user
+                    // bus) fails at once: start the daemon unscoped.
+                    if scoped && matches!(child.try_wait(), Ok(Some(status)) if !status.success()) {
+                        scoped = false;
+                        child = start(false)?;
+                    }
+                    std::thread::sleep(Duration::from_millis(20))
+                }
             }
         }
     });

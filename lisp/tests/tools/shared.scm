@@ -129,6 +129,24 @@
     (fixture-write root "f" "changed\n")
     (expect 2 (tool-ref (tool-find p first "needle" #:whole #t) 'total))))
 
+(with-tool-project "a name defined in another file of the directory is pointed to"
+  '(("src/a.rs" "fn a() {}\n") ("src/sub/b.rs" "impl T {\n    fn shown(&self) {}\n}\n") ("other/c.rs" "fn far() {}\n"))
+  (lambda (root p)
+    (define (message thunk) (guard (e (#t (condition/report-string e))) (thunk) "no error"))
+    (define said (message (lambda () (tool-read-symbol p "src/a.rs" "shown"))))
+    (expect #t (and (string-contains said "nothing named shown is defined in src/a.rs; it is in src/sub/b.rs:2 (function_item)") #t))
+    (expect #t (and (string-contains said "(tool-read-symbol project \"src/sub/b.rs\" \"shown\")") #t))
+    ;; Only under the directory: elsewhere is not searched.
+    (expect #f (string-contains (message (lambda () (tool-read-symbol p "src/a.rs" "far"))) "it is in"))))
+
+(with-tool-project "names like a name"
+  (quote ())
+  (lambda (root p)
+    (expect 'tool-process-result (car (tool-names-like "tool-process-results")))
+    (expect #t (and (memq 'tool-read (tool-names-like "tool-reed")) #t))
+    (expect '() (tool-names-like "qqqq-zzzz-wwww"))
+    (expect 1 (length (tool-names-like "tool-read" #:limit 1)))))
+
 (with-tool-project "a marker outside a block is refused, not skipped"
   '(("f" "one\ntwo\n"))
   (lambda (root p)

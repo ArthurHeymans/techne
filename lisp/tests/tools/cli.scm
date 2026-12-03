@@ -36,6 +36,14 @@
               (tool-ref (tool-ref result 'stdout) 'text)))
           (define (query form) (string-trim (invoke (list "tool" root form session))))
           (define (text form) (invoke (list "tool" "--text" root form session)))
+          ;; What a call that fails says on stderr.
+          (define (fail form)
+            (let ((result (tool-process-result
+                            (tool-run p binary (list "tool" root form session)
+                                      #:environment (list (cons "TECHNE_NODE_DIR" node-dir)) #:retain 16000 #:timeout 30)
+                            #:chars 8000)))
+              (when (eqv? 0 (tool-ref result 'status)) (error "tool CLI did not fail" form))
+              (tool-ref (tool-ref result 'stderr) 'text)))
           ;; Explicit shutdown waits for the node before deleting its socket directory.
           (fixture-write root "cleanup.scm"
             (written `(begin
@@ -43,11 +51,11 @@
               (node-eval n "0")
               (node-shutdown n)
               (guard (e (#t #t)) (node-eval n "0")))))
-          (dynamic-wind (lambda () #t) (lambda () (body root query text))
+          (dynamic-wind (lambda () #t) (lambda () (body root query text fail))
                         (lambda () (invoke (list "run" (string-append root "/cleanup.scm"))))))))))
 
 (with-cli-session "CLI renders source replies, batches and immutable Unicode expansions"
-  (lambda (root query text)
+  (lambda (root query text fail)
     (fixture-write root "source.rs" "zero\né😀\nlast")
     (query "(define saved (tool-read project \"source.rs\" #:from 2 #:lines 1 #:chars 1))")
     (define handle (query "(tool-ref saved 'handle)"))
@@ -71,7 +79,7 @@
     (expect #t (and (string-contains expanded revision) #t))))
 
 (with-cli-session "CLI preserves ordinary data and process labels"
-  (lambda (root query text)
+  (lambda (root query text fail)
     (expect "42\n" (text "42"))
     (expect "#t\n" (text "#t"))
     (expect "(#t 7 \"ok\")\n" (text "'( #t 7 \"ok\")"))
@@ -82,4 +90,14 @@
     (define output (text "(let* ((job (tool-run project \"printf\" '(\"captured\\n\") #:keep 64)) (result (tool-process-result job #:wait 2))) (tool-expand project (tool-ref (tool-ref result 'stdout) 'handle)))"))
     (expect #t (and (string-contains output "(file-lines #f)") (string-contains output "(text \"captured\\n\")") #t))
     (expect #f (and (string-contains output "[snapshot file-lines:") #t))))
+
+(with-cli-session "an unbound variable is told what is like it and how to find more"
+  (lambda (root query text fail)
+    (query "(define saved-reply 1)")
+    (define said (fail "saved-reply2"))
+    (expect #t (and (string-contains said "unbound variable: saved-reply2; defined, like it: saved-reply") #t))
+    (expect #t (and (string-contains said "(tool-help \"saved reply2\") finds bindings") #t))
+    (expect #t (and (string-contains said "gone once its session ends") #t))
+    ;; Nothing like it: still how to find it, and why it may be gone.
+    (expect #t (and (string-contains (fail "qqqq-zzzz-wwww") "unbound variable: qqqq-zzzz-wwww; (tool-help") #t))))
 (test-summary)
