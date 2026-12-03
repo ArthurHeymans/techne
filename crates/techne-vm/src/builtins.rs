@@ -110,15 +110,28 @@ impl Bulk {
     }
 }
 
+/// If `v` is a pair, return `(car, cdr)`.
+#[inline(always)]
+fn pair_parts(v: Value) -> Option<(Value, Value)> {
+    is_kind(v, Kind::Pair).then(|| unsafe { (field(v.as_ptr(), 0), field(v.as_ptr(), 1)) })
+}
+
+/// If `v` is a heap object of `kind`, return its field count.
+#[inline(always)]
+fn kind_len(v: Value, kind: Kind) -> Option<usize> {
+    is_kind(v, kind).then(|| unsafe { len_of(v.as_ptr()) })
+}
+
 /// The length of a proper list; an error for an improper or circular one.
 pub(crate) fn list_len(l: Value, who: &str) -> Result<usize, Error> {
-    let next = |v: Value| unsafe { field(v.as_ptr(), 1) };
     let (mut fast, mut slow, mut n) = (l, l, 0);
-    while is_kind(fast, Kind::Pair) {
-        fast = next(fast);
+    while let Some((_, next_fast)) = pair_parts(fast) {
+        fast = next_fast;
         n += 1;
         if n % 2 == 0 {
-            slow = next(slow);
+            if let Some((_, next_slow)) = pair_parts(slow) {
+                slow = next_slow;
+            }
             if fast == slow {
                 return Err(type_error(who, "proper list", l));
             }
@@ -135,9 +148,9 @@ pub fn list_values(l: Value) -> Option<Vec<Value>> {
     let len = list_len(l, "list conversion").ok()?;
     let mut out = Vec::with_capacity(len);
     let mut l = l;
-    while is_kind(l, Kind::Pair) {
-        out.push(unsafe { field(l.as_ptr(), 0) });
-        l = unsafe { field(l.as_ptr(), 1) };
+    while let Some((car, cdr)) = pair_parts(l) {
+        out.push(car);
+        l = cdr;
     }
     (l == Value::NIL).then_some(out)
 }
@@ -147,7 +160,7 @@ pub fn list_values(l: Value) -> Option<Vec<Value>> {
 /// many irritants refer to would make far more text than it holds).
 pub fn condition_message(vm: &Vm, v: Value) -> String {
     if let Some((msg, irritants)) = error_object_parts(vm, v) {
-        let msg = unsafe { str_bytes(msg.as_ptr()) };
+        let msg = vm.string_bytes(msg).unwrap_or_default();
         let mut s = String::from_utf8_lossy(&msg[..msg.len().min(BRIEF)]).into_owned();
         if msg.len() > BRIEF {
             s.push_str("...");
@@ -169,10 +182,7 @@ pub fn condition_message(vm: &Vm, v: Value) -> String {
 
 /// Message and irritants of an error object.
 pub fn error_object_parts(vm: &Vm, v: Value) -> Option<(Value, Value)> {
-    if !is_kind(v, Kind::Record)
-        || unsafe { len_of(v.as_ptr()) } != 4
-        || unsafe { field(v.as_ptr(), 0) } != vm.special(SpecialObj::ErrorRtd)
-    {
+    if kind_len(v, Kind::Record) != Some(4) || unsafe { field(v.as_ptr(), 0) } != vm.special(SpecialObj::ErrorRtd) {
         return None;
     }
     let (message, irritants) = unsafe { (field(v.as_ptr(), 1), field(v.as_ptr(), 2)) };
@@ -183,11 +193,9 @@ pub fn error_object_parts(vm: &Vm, v: Value) -> Option<(Value, Value)> {
 
 fn list_items(mut l: Value) -> impl Iterator<Item = Value> {
     std::iter::from_fn(move || {
-        is_kind(l, Kind::Pair).then(|| unsafe {
-            let car = field(l.as_ptr(), 0);
-            l = field(l.as_ptr(), 1);
-            car
-        })
+        let (car, cdr) = pair_parts(l)?;
+        l = cdr;
+        Some(car)
     })
 }
 

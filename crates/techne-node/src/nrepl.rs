@@ -338,9 +338,13 @@ struct Evaluation {
     task: TaskId,
 }
 
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl Shared {
     fn post(&self, job: Job) {
-        let _ = self.jobs.lock().unwrap().send(job);
+        let _ = lock(&self.jobs).send(job);
         (self.wake)();
     }
 }
@@ -443,7 +447,7 @@ fn start_eval(vm: &mut Vm, state: &Rc<State>, name: String, source: String, ns: 
         Ok(task) => {
             let exec = vm.task_execution(&task).map(|e| (e, state.interrupt.clone()));
             let running = Running { session: reply.session.clone(), principal: reply.principal.clone(), id: reply.id.clone(), exec };
-            state.shared.running.lock().unwrap().insert(key, running);
+            lock(&state.shared.running).insert(key, running);
             state.evals.borrow_mut().insert(key, Evaluation { reply, task });
         }
         Err(e) => reply.error(&e.to_string(), &[]),
@@ -454,7 +458,7 @@ fn start_eval(vm: &mut Vm, state: &Rc<State>, name: String, source: String, ns: 
 /// TRACE where the condition was raised, MODULE the one current at its end.
 fn finish(vm: &mut Vm, state: &Rc<State>, key: u64, result: &Value, trace: &[String], module: &str) {
     let Some(eval) = state.evals.borrow_mut().remove(&key) else { return };
-    state.shared.running.lock().unwrap().remove(&key);
+    lock(&state.shared.running).remove(&key);
     let reply = eval.reply;
     let after = vm.loaded_module(module).unwrap_or(USER_MODULE);
     state.modules.borrow_mut().insert(reply.session.clone(), after);
@@ -514,7 +518,7 @@ fn report_ended(vm: &mut Vm, state: &Rc<State>) {
             debug_close(state, key, id);
         }
         let Some(eval) = state.evals.borrow_mut().remove(&key) else { continue };
-        state.shared.running.lock().unwrap().remove(&key);
+        lock(&state.shared.running).remove(&key);
         match result {
             Ok(_) => eval.reply.status(&["done"]),
             Err(e) => report_error(&eval.reply, &e.msg, &[]),
@@ -540,7 +544,7 @@ fn debug_open(
 
 /// The client that last subscribed to debuggers, still connected.
 fn subscriber(shared: &Shared) -> Option<Reply> {
-    shared.subscribers.lock().unwrap().last().cloned()
+    lock(&shared.subscribers).last().cloned()
 }
 
 /// Debugger `id` told to `reply`: see `debug_open`.
@@ -566,7 +570,7 @@ fn debug_open_for(
         described.push(dict([("name", B::str(vm.repr(&name))), ("params", B::str(params))]));
     }
     {
-        let mut debuggers = state.shared.debuggers.lock().unwrap();
+        let mut debuggers = lock(&state.shared.debuggers);
         // Its client has gone: no one would answer.
         if debuggers.gone.contains(&reply.conn) {
             return Ok(false);
@@ -591,7 +595,7 @@ fn debug_open_for(
 /// `%nrepl-debug-close`: debugger `id` of evaluation `key` ended, however
 /// it did; the client closes what shows it.
 fn debug_close(state: &Rc<State>, key: u64, id: u64) {
-    state.shared.debuggers.lock().unwrap().waiting.remove(&id);
+    lock(&state.shared.debuggers).waiting.remove(&id);
     state.conditions.borrow_mut().remove(&id);
     state.debugger_evals.borrow_mut().remove(&id);
     let end = vec![("status", B::List(vec![B::str("techne-debug-end")])), ("debug-id", B::Int(id as i64))];
@@ -604,7 +608,7 @@ fn debug_close(state: &Rc<State>, key: u64, id: u64) {
 
 /// Hand debugger `id` the client's choice; once only.
 fn choose(vm: &mut Vm, state: &Rc<State>, id: u64, cmd: DebugCmd) {
-    if state.shared.debuggers.lock().unwrap().waiting.remove(&id).is_none() {
+    if lock(&state.shared.debuggers).waiting.remove(&id).is_none() {
         return;
     }
     let choice = match cmd {
@@ -1140,7 +1144,7 @@ fn retire(state: &Rc<State>, why: String) {
     for (_, eval) in state.evals.borrow_mut().drain() {
         eval.reply.error(&why, &[]);
     }
-    state.shared.running.lock().unwrap().clear();
+    lock(&state.shared.running).clear();
     *state.retired.borrow_mut() = Some(why);
 }
 
@@ -1272,7 +1276,7 @@ fn dispatch(shared: &Arc<Shared>, msg: &B, out: &mpsc::UnboundedSender<B>, conn:
     let reply = Reply { out: out.clone(), id: msg.get("id").cloned(), session: session.clone(), conn, principal: principal.clone() };
     // Another's session is as one that is not there.
     if let Some(s) = &session
-        && shared.sessions.lock().unwrap().get(s) != Some(principal)
+        && lock(&shared.sessions).get(s) != Some(principal)
     {
         return reply.error(&format!("unknown session {s}"), &["unknown-session"]);
     }
@@ -1284,7 +1288,7 @@ fn dispatch(shared: &Arc<Shared>, msg: &B, out: &mpsc::UnboundedSender<B>, conn:
     }
     match op.as_str() {
         "clone" => {
-            let mut sessions = shared.sessions.lock().unwrap();
+            let mut sessions = lock(&shared.sessions);
             if principal.is_some() && sessions.values().filter(|owner| *owner == principal).count() >= SESSIONS {
                 drop(sessions);
                 return reply.error(&format!("{SESSIONS} sessions at most"), &["too-many-sessions"]);
@@ -1296,14 +1300,13 @@ fn dispatch(shared: &Arc<Shared>, msg: &B, out: &mpsc::UnboundedSender<B>, conn:
         }
         "close" => {
             if let Some(s) = session {
-                shared.sessions.lock().unwrap().remove(&s);
+                lock(&shared.sessions).remove(&s);
                 shared.post(Job::CloseSession(s));
             }
             reply.status(&["done", "session-closed"]);
         }
         "ls-sessions" => {
-            let sessions =
-                shared.sessions.lock().unwrap().iter().filter(|(_, owner)| *owner == principal).map(|(s, _)| B::str(s)).collect();
+            let sessions = lock(&shared.sessions).iter().filter(|(_, owner)| *owner == principal).map(|(s, _)| B::str(s)).collect();
             reply.send(vec![("sessions", B::List(sessions))]);
             reply.status(&["done"]);
         }
@@ -1342,7 +1345,7 @@ fn dispatch(shared: &Arc<Shared>, msg: &B, out: &mpsc::UnboundedSender<B>, conn:
         "interrupt" => {
             // The session's evaluation `interrupt-id` names, or its latest.
             let exec = {
-                let running = shared.running.lock().unwrap();
+                let running = lock(&shared.running);
                 let mine: Vec<&Running> = running.values().filter(|r| r.session == session && r.principal == *principal).collect();
                 match msg.get("interrupt-id") {
                     Some(wanted) => match mine.iter().find(|r| r.id.as_ref() == Some(wanted)) {
@@ -1379,7 +1382,7 @@ fn dispatch(shared: &Arc<Shared>, msg: &B, out: &mpsc::UnboundedSender<B>, conn:
         }
         "techne-debug-restart" | "techne-debug-abort" => {
             let id = msg.get("debug-id").and_then(B::as_int).unwrap_or(-1) as u64;
-            let mine = shared.debuggers.lock().unwrap().waiting.get(&id).filter(|w| w.principal == *principal).map(|w| w.restarts);
+            let mine = lock(&shared.debuggers).waiting.get(&id).filter(|w| w.principal == *principal).map(|w| w.restarts);
             let Some(restarts) = mine else {
                 return reply.error(&format!("no debugger {id} is waiting"), &["no-debugger"]);
             };
@@ -1405,7 +1408,7 @@ fn dispatch(shared: &Arc<Shared>, msg: &B, out: &mpsc::UnboundedSender<B>, conn:
         },
         "techne-inspect-pop" => shared.post(Job::Inspect { action: Inspect::Pop, reply }),
         "techne-debug-subscribe" => {
-            let mut subscribers = shared.subscribers.lock().unwrap();
+            let mut subscribers = lock(&shared.subscribers);
             subscribers.retain(|r| r.conn != reply.conn);
             subscribers.push(reply.clone());
             drop(subscribers);
@@ -1413,7 +1416,7 @@ fn dispatch(shared: &Arc<Shared>, msg: &B, out: &mpsc::UnboundedSender<B>, conn:
         }
         "techne-debug-inspect" => match msg.get("debug-id").and_then(B::as_int) {
             Some(id) if id >= 0 => {
-                let mine = shared.debuggers.lock().unwrap().waiting.get(&(id as u64)).is_some_and(|w| w.principal == *principal);
+                let mine = lock(&shared.debuggers).waiting.get(&(id as u64)).is_some_and(|w| w.principal == *principal);
                 match mine {
                     true => shared.post(Job::Inspect { action: Inspect::Condition(id as u64), reply }),
                     false => reply.error(&format!("no debugger {id} is waiting"), &["no-debugger"]),
@@ -1463,10 +1466,10 @@ async fn connection(stream: impl AsyncRead + AsyncWrite + Send + 'static, shared
     }
     // A debugger waiting for this client would wait forever.
     let orphaned: Vec<u64> = {
-        let mut debuggers = shared.debuggers.lock().unwrap();
+        let mut debuggers = lock(&shared.debuggers);
         debuggers.gone.insert(conn);
         // Holding its writer open.
-        shared.subscribers.lock().unwrap().retain(|r| r.conn != conn);
+        lock(&shared.subscribers).retain(|r| r.conn != conn);
         debuggers.waiting.iter().filter(|(_, w)| w.conn == conn).map(|(id, _)| *id).collect()
     };
     for id in orphaned {
