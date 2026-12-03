@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796329075200,
+  "lastUpdate": 1796329077517,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -72392,6 +72392,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 402017027,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 109415,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "48018591a2d384d26ad8e429e956fc4515a062ad",
+          "message": "Merge pull request #453 from ArthurHeymans/garden/docs-and-org-test-names\n\ndocs,org: align protocol/journal versions and rename slice test files",
+          "timestamp": "2026-12-03T21:08:34+01:00",
+          "tree_id": "4a70d7d532b86f40e814fe445de4b6e663464ac9",
+          "url": "https://github.com/ArthurHeymans/techne/commit/48018591a2d384d26ad8e429e956fc4515a062ad"
+        },
+        "date": 1796329077459,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 466283134,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 402016712,
             "unit": "instructions"
           },
           {
