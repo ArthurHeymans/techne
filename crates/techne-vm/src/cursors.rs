@@ -167,8 +167,8 @@ fn copy(vm: &mut Vm, args: usize, a: usize, b: usize) -> R {
 fn contains(vm: &mut Vm, args: usize, n: usize, right: bool, who: &str) -> R {
     let (a1, b1) = range(vm, args, n, 0, 2, who)?;
     let (a2, b2) = range(vm, args, n, 1, 4, who)?;
-    let (hay, needle) = (text(vm, args, 0, who)?.str(a1, b1), text(vm, args, 1, who)?.str(a2, b2));
-    let found = if right { hay.rfind(needle) } else { hay.find(needle) };
+    let (hay, needle) = (&text(vm, args, 0, who)?.0[a1..b1], &text(vm, args, 1, who)?.0[a2..b2]);
+    let found = if right { memchr::memmem::rfind(hay, needle) } else { memchr::memmem::find(hay, needle) };
     Ok(found.map_or(Value::FALSE, |i| Value::cursor(a1 + i)))
 }
 
