@@ -262,7 +262,8 @@
                (collect-files (path-join lisp-dir "cloud") ".scm"))))
          (runtime-pkgs
            (filter (lambda (pair) (regular-file? (cdr pair)))
-             (list (cons 'compile-runtime (path-join lisp-dir "editor/compile/runtime.scm"))
+             (list (cons 'compile-runtime (path-join lisp-dir "editor/packages/compile/runtime.scm"))
+                   (cons 'ibuffer-runtime (path-join lisp-dir "editor/packages/ibuffer/runtime.scm"))
                    (cons 'vc-runtime (path-join lisp-dir "editor/packages/vc/runtime.scm"))
                    (cons 'direnv-runtime (path-join lisp-dir "editor/direnv/runtime.scm"))
                    (cons 'dired-runtime (path-join lisp-dir "editor/packages/dired/runtime.scm"))

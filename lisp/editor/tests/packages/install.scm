@@ -1,7 +1,7 @@
 (import (techne test))
 (test-file #:ignore #t)
 (require "../../dispatch.scm")
-(import (techne editor) (techne packages) (techne path))
+(import (techne editor) (techne package-install) (techne path))
 (provide install-and-use restore-offline)
 (define fixture '(package pkg-test "entry.scm" ((pkg-hello "Say hello.") (pkg-other "Another entry."))
                           ((pkg-count 2 integer "Number of greetings."))))

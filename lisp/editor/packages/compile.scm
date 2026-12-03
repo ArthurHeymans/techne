@@ -1,6 +1,5 @@
 ;;; Global entry points remain available before opening a compilation.
-(import (techne editor))
-(require "../files.scm")
+(import (techne editor) (techne path))
 
 (define-option compile-command #f
   "Default shell command offered by `compile` for a project or buffer.
@@ -10,7 +9,7 @@ When `#f`, `compile` chooses `cargo build` if `Cargo.toml` exists, else
   #:directory-safe #f)
 
 (register-command-package! (quote compile-runtime)
-  (string-append (directory-of (current-module)) "../compile/runtime.scm")
+  (path-join (path-directory (current-module)) "compile/runtime.scm")
   (quote ((compile "Run a command in the project root; show its output as it comes.")
           (recompile "Run the compilation again.")
           (kill-compilation "Stop the compilation running.")

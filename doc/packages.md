@@ -3,7 +3,7 @@
 In an editor Scheme session:
 
 ```scheme
-(import (techne packages))
+(import (techne package-install))
 (package-install! '(github "alice/techne-rust" (tag "v0.3"))) ; illustrative repository
 ```
 

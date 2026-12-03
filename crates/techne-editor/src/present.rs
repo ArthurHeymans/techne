@@ -1,5 +1,7 @@
-//! The presentation protocol between the runtime and a frontend (EDITOR.md,
-//! section 6): panes, each a view of a text document.
+//! The presentation wire protocol between the runtime and a frontend
+//! (EDITOR.md, section 6): panes, each a view of a text document.
+//! (For keyed logical rows of structured views and lenses, see
+//! `crate::presentation`.)
 //!
 //! Everything here is plain data: no handles to runtime objects and no
 //! callbacks, even with frontend and runtime in one process. A snapshot is

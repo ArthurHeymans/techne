@@ -2,8 +2,8 @@
 ;;; private directory for its journal and SQLite database for each case.
 (import (techne test))
 (test-file #:ignore #t)
-(require "../../main.scm")
-(require "../../dispatch.scm")
+(require "../../../../lisp/editor/main.scm")
+(require "../../../../lisp/editor/dispatch.scm")
 (import (techne editor) (mail store))
 (provide run-compose-case compose-cases)
 

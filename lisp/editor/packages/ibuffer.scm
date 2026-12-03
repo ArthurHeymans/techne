@@ -1,5 +1,5 @@
 ;;; Early buffer-list options and global keys; listing commands load on demand.
-(import (techne editor))
+(import (techne editor) (techne path))
 
 (define-option ibuffer-sort 'recency
   "How the buffer list is sorted within each group.
@@ -11,9 +11,8 @@ largest first) or `mode`."
   "Whether the buffer list groups file buffers by project."
   #:type 'boolean)
 
-(require "../files.scm")
 (register-command-package! (quote ibuffer-runtime)
-  (string-append (directory-of (current-module)) "../ibuffer/runtime.scm")
+  (path-join (path-directory (current-module)) "ibuffer/runtime.scm")
   (quote ((ibuffer "Show the buffers, grouped by project, to act on."))))
 
 (define-key! emacs-map "C-x C-b" 'ibuffer)
