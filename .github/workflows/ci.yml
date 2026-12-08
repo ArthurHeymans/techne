@@ -173,7 +173,7 @@ jobs:
           test "$(result/bin/techne run /tmp/t.scm)" = "(0 1 2)"
       - run: |
           mkdir -p /tmp/smoke-pkg/tests
-          echo '(package smoke-pkg)' > /tmp/smoke-pkg/techne-package.scm
+          echo '(package (acme smoke-pkg))' > /tmp/smoke-pkg/techne-package.scm
           echo '(import (techne test)) (define-test "adds" (assert-equal 4 (+ 2 2)))' > /tmp/smoke-pkg/tests/smoke-test.scm
           result/bin/techne test /tmp/smoke-pkg
 

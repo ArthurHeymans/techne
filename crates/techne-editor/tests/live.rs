@@ -344,6 +344,6 @@ fn the_builtin_packages_are_those_of_their_directory() {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     files.sort();
-    let named = rt.eval("(sort (map symbol->string builtin-packages) string<?)").unwrap();
+    let named = rt.eval("(sort (map (lambda (p) (symbol->string (cadr p))) builtin-packages) string<?)").unwrap();
     assert_eq!(named, format!("({})", files.iter().map(|f| format!("{f:?}")).collect::<Vec<_>>().join(" ")));
 }

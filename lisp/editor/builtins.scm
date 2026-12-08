@@ -16,24 +16,26 @@
 (require "targets.scm")
 (require "secrets-options.scm")
 
-(define builtin-packages (quote (compile dired ibuffer vc markdown-preview mail terminal org))
+(define builtin-packages
+  (quote ((techne compile) (techne dired) (techne ibuffer) (techne vc)
+          (techne markdown-preview) (techne mail) (techne terminal) (techne org)))
   "The editor's own packages, loaded at start in this order.")
 
 ;; This file, which packages/ is beside.
 (define %here (current-module))
 
-;; Advertise the package directory NAME among those Techne ships: its
-;; libraries are found under its lib/, its options declared and its
+;; Advertise the package NAME, (techne PKG), among those Techne ships:
+;; its libraries are found under its lib/, its options declared and its
 ;; commands offered, nothing of it loaded.
 (define (advertise-shipped-package! name)
-  (let* ((found (or (%package-manifest (string-append (directory-of %here) "../../packages/" (symbol->string name)))
+  (let* ((found (or (%package-manifest (string-append (directory-of %here) "../../packages/" (symbol->string (cadr name))))
                     (error "No package shipped as" name)))
          (root (car found))
          (editor (cdr (assq (quote editor) (cddr (read (open-input-string (cadr found)))))))
          (part (lambda (k) (let ((p (assq k (cdr editor)))) (if p (cdr p) (quote ()))))))
-    (%provide-libraries! (symbol->string name) (string-append root "/lib"))
+    (%provide-libraries! name (string-append root "/lib"))
     ;; It depends on nothing: its files import its own libraries only.
-    (%package-imports! root (symbol->string name) (list (symbol->string name)))
+    (%package-imports! root name (list name))
     (advertise-package! name (string-append root "/" (car editor))
                         (part (quote commands)) (part (quote options))
                         #:modes (part (quote modes))

@@ -1,6 +1,12 @@
 ;;; Workloads matching el-be-back/bench/ebb-bench.el, at 80 by 24 cells.
+(import (techne package) (techne path))
+(let ((mod (current-module)))
+  (use-package-directory!
+    (if (string-contains mod "/")
+        (path-join (path-directory mod) "../../packages/terminal")
+        "packages/terminal")))
 (import (techne terminal))
-(require "../editor/terminal-render.scm")
+(require "../../packages/terminal/terminal-render.scm")
 (provide terminal-bench-data terminal-bench-iteration)
 
 (define esc (string #\x1b))

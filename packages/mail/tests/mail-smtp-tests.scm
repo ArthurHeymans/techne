@@ -1,4 +1,4 @@
-(import (techne) (mail smtp) (mail address) (mail mime))
+(import (techne) (techne mail smtp) (techne mail address) (techne mail mime))
 (import (techne test))
 (test-file #:script #t)
 

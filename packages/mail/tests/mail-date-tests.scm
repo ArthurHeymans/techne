@@ -1,4 +1,4 @@
-(import (techne) (mail date) (techne time))
+(import (techne) (techne mail date) (techne time))
 (import (techne test))
 (test-file #:script #t)
 (define now (civil->instant '(2026 11 5 15 0 0) "UTC"))

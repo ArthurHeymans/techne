@@ -1,5 +1,6 @@
 ;;; Terminal emulator buffers running an interactive shell, command, or serial console.
-(package terminal
+(package (techne terminal)
+  (version "0.1.0")
   (editor "editor.scm"
     (commands
       (terminal "Open a new terminal running the user's shell.")

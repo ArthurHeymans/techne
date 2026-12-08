@@ -16,7 +16,7 @@
 
 (define (editing text)
   (let ((s (start-session (make-view (make-document text) "user") "emacs")))
-    (unless (find-package 'org) (activate-command-package! 'org))
+    (unless (find-package '(techne org)) (activate-command-package! '(techne org)))
     (set-buffer-mode! (current-buffer s) 'org-mode)
     (set-option! 'org-log-done #f #:buffer (current-buffer s))
     s))

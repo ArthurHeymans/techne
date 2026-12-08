@@ -852,7 +852,7 @@ fn remote_terminal_keeps_output_after_the_node_disconnects() {
     type_text(&mut rt, "printf 'last useful line\\n'; read -r go");
     keys(&mut rt, "RET");
     until(&mut rt, "remote terminal ready", |s| s.pane().text.to_string().contains("last useful line"));
-    let pkg = "(package-module (find-package 'terminal))";
+    let pkg = "(package-module (find-package '(techne terminal)))";
     eval(&mut rt, &format!("(define reader-task (eval '(reader (session-of (current-buffer (current-session)))) {pkg}))"));
     eval(&mut rt, "(node-close endpoint)");
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -869,8 +869,10 @@ fn remote_terminal_keeps_output_after_the_node_disconnects() {
     assert!(!retained.pane().status.contains("SEMI"));
     assert!(retained.pane().text.to_string().contains("last useful line"));
     assert!(
-        eval(&mut rt, "(eval '(process (session-of (current-buffer (current-session)))) (package-module (find-package 'terminal)))")
-            == "#f"
+        eval(
+            &mut rt,
+            "(eval '(process (session-of (current-buffer (current-session)))) (package-module (find-package '(techne terminal))))"
+        ) == "#f"
     );
 }
 

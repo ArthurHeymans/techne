@@ -1,5 +1,6 @@
 ;;; Native Org-mode: outline editing, agenda, habits, capture, roam nodes, and Babel.
-(package org
+(package (techne org)
+  (version "0.1.0")
   (editor "editor.scm"
     (commands
       (org-agenda "Dispatch to an Org agenda view.")

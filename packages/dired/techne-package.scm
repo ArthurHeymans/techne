@@ -1,5 +1,6 @@
 ;;; Directory listings, wdired, and dirvish three-pane browser.
-(package dired
+(package (techne dired)
+  (version "0.1.0")
   (editor "editor.scm"
     (commands
       (dired "Show a directory's listing, reading its name.")

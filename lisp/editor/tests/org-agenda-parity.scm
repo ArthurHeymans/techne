@@ -21,7 +21,7 @@
 
 (define (agenda-fixture text)
   (let ((s (start-session (make-view (make-document text) "user") "emacs")))
-    (unless (find-package 'org) (activate-command-package! 'org))
+    (unless (find-package '(techne org)) (activate-command-package! '(techne org)))
     (set-buffer-mode! (current-buffer s) 'org-mode)
     (values s (session-document s))))
 
@@ -113,7 +113,7 @@
 (define-test "agenda refile, save Org buffers, and archive"
   (call-with-temporary-directory
    (lambda (dir)
-     (unless (find-package 'org) (activate-command-package! 'org))
+     (unless (find-package '(techne org)) (activate-command-package! '(techne org)))
      (let* ((from (string-append dir "/from.org")) (to (string-append dir "/to.org"))
             (archive (string-append to "_archive"))
             (old-dir (option #f 'org-directory))
@@ -171,7 +171,7 @@
 (define-test "modal notes leader and direct agenda TODO selection"
   (let* ((src (make-document "#+TODO: TODO | DONE\n* TODO Modal parity task\n"))
          (s (start-session (make-view src "user") "modal")))
-    (unless (find-package 'org) (activate-command-package! 'org))
+    (unless (find-package '(techne org)) (activate-command-package! '(techne org)))
     (set-buffer-mode! (current-buffer s) 'org-mode)
     (press-keys s "SPC n a t")
     (agenda-row! s "Modal parity task")
@@ -273,7 +273,7 @@
 (define-test "moves that would lose a TODO state or a running clock are refused"
   (call-with-temporary-directory
    (lambda (dir)
-     (unless (find-package 'org) (activate-command-package! 'org))
+     (unless (find-package '(techne org)) (activate-command-package! '(techne org)))
      (let* ((from (string-append dir "/from.org")) (to (string-append dir "/to.org"))
             (archive (string-append from "_archive"))
             (old-dir (option #f 'org-directory))

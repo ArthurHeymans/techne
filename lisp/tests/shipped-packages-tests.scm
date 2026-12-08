@@ -17,7 +17,7 @@
 (define shipped-manifests
   (map (lambda (name)
          (let ((m (read-package-manifest (path-join shipped name))))
-           (check (string-append name ": named as its directory") name (symbol->string (manifest-name m)))
+           (check (string-append name ": named as (techne " name ")") (list 'techne (string->symbol name)) (manifest-name m))
            (check (string-append name ": depends on nothing") '() (manifest-dependencies m))
            m))
        shipped-names))
@@ -50,7 +50,7 @@
 ;; libraries are found through the manifests, and nothing of the editor is
 ;; loaded.
 (use-package-directory! (path-join tests "fixtures/digest"))
-(import (digest subjects))
+(import (techne-test digest subjects))
 (check "mail's MIME library, from a package depending on mail" '("Hello" "✓ café")
        (subjects '("Subject: Hello\r\n\r\nbody" "Subject: =?UTF-8?B?4pyTIGNhZsOp?=\r\n\r\nbody")))
 (check "without the editor" #f (and (member "(techne editor)" (loaded-modules)) #t))
