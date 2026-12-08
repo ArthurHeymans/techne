@@ -13,7 +13,7 @@
       "is_macro": false
     },
     "act-on!": {
-      "description": "(act-on! s t name #:minibuffer-context (mb-ctx #f))  procedure, @lisp@/editor/minibuffer.scm:788\n\nChoose an action on target T, named NAME, in session S.\nOptional MB-CTX enables batch/meta keys (E, S, A).",
+      "description": "(act-on! s t name #:minibuffer-context (mb-ctx #f))  procedure, @lisp@/editor/minibuffer.scm:839\n\nChoose an action on target T, named NAME, in session S.\nOptional MB-CTX enables batch/meta keys (E, S, A).",
       "is_macro": false
     },
     "action-default?": {
@@ -57,7 +57,7 @@
       "is_macro": false
     },
     "async-source": {
-      "description": "(async-source produce #:min-input (min-input 3) #:filter (filter #f))  procedure, @lisp@/editor/minibuffer.scm:116\n\nReturn a source of candidates for `completing-read` that come later.\n(PRODUCE input) returns the candidates for the input, as a list; it\nruns in a task, so it can wait, for a service's answer say. The input\nchanging cancels it, for the new input. An input shorter than\nMIN-INPUT has no candidates. Until they come, those for the input\nbefore are shown. When FILTER is true, returned candidates are also\nfiltered by Orderless against the input pattern.",
+      "description": "(async-source produce #:min-input (min-input 3) #:filter (filter #f) #:fresh-only (fresh-only #f))  procedure, @lisp@/editor/minibuffer.scm:118\n\nReturn a source of candidates for `completing-read` that come later.\n(PRODUCE input) returns the candidates for the input, as a list; it\nruns in a task, so it can wait, for a service's answer say. The input\nchanging cancels it, for the new input. An input shorter than\nMIN-INPUT has no candidates. Until they come, those for the input\nbefore are shown unless FRESH-ONLY is true. When FILTER is true,\nreturned candidates are also filtered by Orderless against the input\npattern.",
       "is_macro": false
     },
     "buffer-document": {
@@ -149,23 +149,23 @@
       "is_macro": false
     },
     "candidate": {
-      "description": "(candidate text #:suffix (suffix #f) #:annotation (annotation \"\") #:target (target #f))  procedure, @lisp@/editor/minibuffer.scm:64\n\nReturn a candidate of the minibuffer, showing TEXT.\nSUFFIX is shown right after it, not matched (a command's key);\nANNOTATION in a column of its own; TARGET is what it stands for.",
+      "description": "(candidate text #:suffix (suffix #f) #:annotation (annotation \"\") #:target (target #f))  procedure, @lisp@/editor/minibuffer.scm:65\n\nReturn a candidate of the minibuffer, showing TEXT.\nSUFFIX is shown right after it, not matched (a command's key);\nANNOTATION in a column of its own; TARGET is what it stands for.",
       "is_macro": false
     },
     "candidate-annotation": {
-      "description": "(candidate-annotation record)  procedure, @lisp@/editor/minibuffer.scm:59\n\nReturn the `annotation` field of RECORD, a `candidate` record.",
+      "description": "(candidate-annotation record)  procedure, @lisp@/editor/minibuffer.scm:60\n\nReturn the `annotation` field of RECORD, a `candidate` record.",
       "is_macro": false
     },
     "candidate-table": {
-      "description": "(candidate-table matcher make)  procedure, @lisp@/editor/minibuffer.scm:90\n\nReturn a source of candidates for `completing-read`: MATCHER's entries.\nMATCHER is made by `make-matcher` or `lines-matcher`; (MAKE entry)\nreturns an entry's candidate (or string), once it is shown, selected\nor asked for.",
+      "description": "(candidate-table matcher make)  procedure, @lisp@/editor/minibuffer.scm:91\n\nReturn a source of candidates for `completing-read`: MATCHER's entries.\nMATCHER is made by `make-matcher` or `lines-matcher`; (MAKE entry)\nreturns an entry's candidate (or string), once it is shown, selected\nor asked for.",
       "is_macro": false
     },
     "candidate-target": {
-      "description": "(candidate-target record)  procedure, @lisp@/editor/minibuffer.scm:60\n\nReturn the `target` field of RECORD, a `candidate` record.",
+      "description": "(candidate-target record)  procedure, @lisp@/editor/minibuffer.scm:61\n\nReturn the `target` field of RECORD, a `candidate` record.",
       "is_macro": false
     },
     "candidate-text": {
-      "description": "(candidate-text record)  procedure, @lisp@/editor/minibuffer.scm:56\n\nReturn the `text` field of RECORD, a `candidate` record.",
+      "description": "(candidate-text record)  procedure, @lisp@/editor/minibuffer.scm:57\n\nReturn the `text` field of RECORD, a `candidate` record.",
       "is_macro": false
     },
     "changed-on-disk?": {
@@ -305,7 +305,7 @@
       "is_macro": false
     },
     "completing-read": {
-      "description": "(completing-read s prompt source #:accept (accept take-target) #:preview (preview #f) #:initial (initial \"\") #:pattern (pattern (lambda (input) input)) #:require-match (require-match #t) #:abort (abort #f) #:keymap (keymap #f) #:select-input (select-input #f) #:input-target (input-target #f) #:history (history #f) #:remember (remember (quote choice)))  procedure, @lisp@/editor/minibuffer.scm:210\n\nRead a choice in the minibuffer of session S with PROMPT and INITIAL.\nSOURCE is a list of candidates (strings or `candidate`s), a\n`candidate-table` (for many), a procedure from the input to a list,\nor an `async-source`.\nOn \\[minibuffer-accept],\n(ACCEPT session candidate) is called with the selected candidate, or\none made of the input when nothing matches and REQUIRE-MATCH is false\n(\\[minibuffer-accept-input] takes the input as it is); by default,\nthe default action on the candidate's target is done. PREVIEW, if\ngiven, is called the same way for each candidate selected while\nreading; \\[minibuffer-abort] undoes what it did to the panes, and\ncalls ABORT, if given, for what else they did. PATTERN gives the part\nof the input candidates are matched against (the file name after its\ndirectory). KEYMAP, if given, holds the keys of what is being read\n(a file name's, say): it is looked up before `minibuffer-map`. A key\nbound to a candidate accepts it directly, like pressing RET on it.\nSELECT-INPUT, if given, is a procedure (input) saying when the input\nitself is selected first rather than the first candidate, as vertico\nselects an existing directory's name. INPUT-TARGET, if given, is a\nprocedure (input) returning a target when the input itself is acted on.\nHISTORY, if given, is the name\nof the history \\[minibuffer-previous-history] and\n\\[minibuffer-next-history] go through, a symbol; what is taken is\nremembered there: the input completed with the candidate taken, or,\nwith REMEMBER `input`, the input as typed (a search's words, not the\nline found). REMEMBER can also be a procedure (entry candidate)\nreturning what to remember of the candidate taken instead of ENTRY,\nthe input completed with it, or #f for nothing (a directory gone\ninto). The procedures run in the scope this is called in, as the\ncommand calling it does, and in its operation: it is held while the\nminibuffer is open, and aborting cancels it.",
+      "description": "(completing-read s prompt source #:accept (accept take-target) #:preview (preview #f) #:export (export #f) #:submit (submit #f) #:invalidate (invalidate #f) #:initial (initial \"\") #:pattern (pattern (lambda (input) input)) #:require-match (require-match #t) #:abort (abort #f) #:keymap (keymap #f) #:select-input (select-input #f) #:input-target (input-target #f) #:history (history #f) #:remember (remember (quote choice)))  procedure, @lisp@/editor/minibuffer.scm:217\n\nRead a choice in the minibuffer of session S with PROMPT and INITIAL.\nSOURCE is a list of candidates (strings or `candidate`s), a\n`candidate-table` (for many), a procedure from the input to a list,\nor an `async-source`.\nOn \\[minibuffer-accept],\n(ACCEPT session candidate) is called with the selected candidate, or\none made of the input when nothing matches and REQUIRE-MATCH is false\n(\\[minibuffer-accept-input] takes the input as it is); by default,\nthe default action on the candidate's target is done. PREVIEW, if\ngiven, is called the same way for each candidate selected while\nreading; \\[minibuffer-abort] undoes what it did to the panes, and\ncalls ABORT, if given, for what else they did. EXPORT, if given, is\ncalled with the session instead of the default export. SUBMIT, if given,\nreceives the session, chosen candidate and a continuation accepting a\nprepared candidate; the prompt closes only when it calls the continuation.\nINVALIDATE, if given, is called before an async source is asked for new\ninput and on close, to cancel related work. PATTERN gives the part\nof the input candidates are matched against (the file name after its\ndirectory). KEYMAP, if given, holds the keys of what is being read\n(a file name's, say): it is looked up before `minibuffer-map`. A key\nbound to a candidate accepts it directly, like pressing RET on it.\nSELECT-INPUT, if given, is a procedure (input) saying when the input\nitself is selected first rather than the first candidate, as vertico\nselects an existing directory's name. INPUT-TARGET, if given, is a\nprocedure (input) returning a target when the input itself is acted on.\nHISTORY, if given, is the name\nof the history \\[minibuffer-previous-history] and\n\\[minibuffer-next-history] go through, a symbol; what is taken is\nremembered there: the input completed with the candidate taken, or,\nwith REMEMBER `input`, the input as typed (a search's words, not the\nline found). REMEMBER can also be a procedure (entry candidate)\nreturning what to remember of the candidate taken instead of ENTRY,\nthe input completed with it, or #f for nothing (a directory gone\ninto). The procedures run in the scope this is called in, as the\ncommand calling it does, and in its operation: it is held while the\nminibuffer is open, and aborting cancels it.",
       "is_macro": false
     },
     "condition-choices": {
@@ -1293,7 +1293,7 @@
       "is_macro": false
     },
     "minibuffer-history": {
-      "description": "(minibuffer-history name)  procedure, @lisp@/editor/minibuffer.scm:592\n\nReturn the entries of the minibuffer history NAME, newest first.",
+      "description": "(minibuffer-history name)  procedure, @lisp@/editor/minibuffer.scm:643\n\nReturn the entries of the minibuffer history NAME, newest first.",
       "is_macro": false
     },
     "minibuffer-map": {
@@ -1777,7 +1777,7 @@
       "is_macro": false
     },
     "project-root": {
-      "description": "(project-root dir)  procedure, @lisp@/editor/projects.scm:20\n\nReturn the root of the project the directory DIR is in.\nThat is the nearest directory up from DIR with a .jj or .git in it,\nelse DIR itself; with a slash, as DIR has. DIR may be on another\nmachine: its endpoint looks, in one request.",
+      "description": "(project-root dir)  procedure, @lisp@/editor/projects.scm:21\n\nReturn the root of the project the directory DIR is in.\nThat is the nearest directory up from DIR with a .jj or .git in it,\nelse DIR itself; with a slash, as DIR has. DIR may be on another\nmachine: its endpoint looks, in one request.",
       "is_macro": false
     },
     "project-settings-approve!": {
@@ -1869,7 +1869,7 @@
       "is_macro": false
     },
     "read-multiple-choice": {
-      "description": "(read-multiple-choice s prompt choices accept)  procedure, @lisp@/editor/minibuffer.scm:891\n\nAsk in session S for one of CHOICES with a single key.\nCHOICES are (key description value [face]). PROMPT is shown in the echo\narea and the choices below the panes, as which-key shows keys, each\ndescription in its FACE if it has one. A choice's key calls (ACCEPT\nsession value) in the operation of the command that asked. A key may\nbe a sequence, as \"k x\": its first key shows the choices under it;\nno key may be another's prefix. \\[keyboard-quit] quits, and another\nkey asks again. A prompt still open is quit first. Return at once.",
+      "description": "(read-multiple-choice s prompt choices accept)  procedure, @lisp@/editor/minibuffer.scm:942\n\nAsk in session S for one of CHOICES with a single key.\nCHOICES are (key description value [face]). PROMPT is shown in the echo\narea and the choices below the panes, as which-key shows keys, each\ndescription in its FACE if it has one. A choice's key calls (ACCEPT\nsession value) in the operation of the command that asked. A key may\nbe a sequence, as \"k x\": its first key shows the choices under it;\nno key may be another's prefix. \\[keyboard-quit] quits, and another\nkey asks again. A prompt still open is quit first. Return at once.",
       "is_macro": false
     },
     "record-arguments": {
@@ -2429,7 +2429,7 @@
       "is_macro": false
     },
     "take-target": {
-      "description": "(take-target s c)  procedure, @lisp@/editor/minibuffer.scm:766\n\nDo the default action on the target of candidate C in session S.\nThis is how `completing-read` accepts by default.",
+      "description": "(take-target s c)  procedure, @lisp@/editor/minibuffer.scm:817\n\nDo the default action on the target of candidate C in session S.\nThis is how `completing-read` accepts by default.",
       "is_macro": false
     },
     "take-violations!": {
