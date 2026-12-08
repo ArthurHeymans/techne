@@ -1177,12 +1177,19 @@ unsafe extern "C" fn jit_step(vm: *mut Vm, bp: usize, op: *const Op) -> u32 {
 /// Call Rust native `f` with the `n` arguments after `regs[base]` and store
 /// the result in `regs[base]` (and `regs[also]`). Result codes as for
 /// `jit_call_slow`.
-fn call_native(vm: &mut Vm, f: Value, base: usize, n: usize, also: usize) -> u64 {
+fn call_native(vm: &mut Vm, f: Value, caller_bp: usize, base: usize, n: usize, also: usize) -> u64 {
     let moves = vm.moves;
     vm.regs[base] = f;
     vm.stack_top = vm.stack_top.max(base + 1 + n);
+    let prev_caller = vm.native_caller_code;
+    vm.native_caller_code = if caller_bp > 0 && is_kind(vm.regs[caller_bp - 1], Kind::Closure) {
+        vm.closure_code(vm.regs[caller_bp - 1])
+    } else {
+        std::ptr::null()
+    };
     // Under `catch_jit`: a panic stops at the helper's boundary.
     let result = vm.call_native_running(f.as_native(), base + 1, n);
+    vm.native_caller_code = prev_caller;
     native_returned(vm, result, base, also, moves)
 }
 
@@ -1322,7 +1329,7 @@ unsafe fn jit_call_slow_inner(vm: *mut Vm, ctx: *mut JitCtx, bp: u64, base: u64,
         let vm = &mut *vm;
         let (f, bp, base, n) = (Value::from_bits(f), bp as usize, base as usize, n as usize);
         if f.is_native() && f != vm.apply_native {
-            return call_native(vm, f, bp + base, n, bp + base);
+            return call_native(vm, f, bp, bp + base, n, bp + base);
         }
         if !is_kind(f, Kind::Closure) || depth as i64 >= MAX_DEPTH {
             return 1;
@@ -1366,7 +1373,7 @@ unsafe extern "C" fn jit_tail_slow(vm: *mut Vm, bp: u64, base: u64, n: u64, f: u
         vm.note_jit_helper(2);
         let (f, bp) = (Value::from_bits(f), bp as usize);
         if f.is_native() && f != vm.apply_native {
-            return call_native(vm, f, bp + base as usize, n as usize, bp - 1);
+            return call_native(vm, f, bp, bp + base as usize, n as usize, bp - 1);
         }
         1
     });

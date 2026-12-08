@@ -27,7 +27,7 @@
           read-package-manifest package-manifest?
           manifest-name manifest-version manifest-techne manifest-description
           manifest-directory manifest-dependencies manifest-dependency-sources
-          manifest-overrides manifest-editor
+          manifest-overrides manifest-editor manifest-cloud
           editor-entry editor-commands editor-options editor-modes editor-actions editor-keys
           directory-tree-sha256 package-tree-sha256
           register-package-world! use-package-directory! package-closure package-directories)
@@ -38,7 +38,7 @@
       "The name of the file in a package's directory holding its manifest.")
 
     (define-record-type manifest
-      (%manifest name version techne description directory dependencies dependency-sources overrides editor)
+      (%manifest name version techne description directory dependencies dependency-sources overrides editor cloud)
       package-manifest?
       (name manifest-name)
       (version manifest-version)
@@ -48,7 +48,8 @@
       (dependencies manifest-dependencies)
       (dependency-sources manifest-dependency-sources)
       (overrides manifest-overrides)
-      (editor manifest-editor))
+      (editor manifest-editor)
+      (cloud manifest-cloud))
 
     (define (editor-entry e)
       "Return the entry file path of an editor manifest clause E."
@@ -408,6 +409,23 @@
         (check-keys! keys (append (map car commands) (map car modes)))
         (list (contained root (car clause)) commands options modes actions keys)))
 
+    (define (cloud root clause)
+      (unless (and (pair? clause) (string? (car clause)))
+        (bad "expected (cloud \"entry.scm\" [(bindings (NAME kv|secret|text) ...)])"))
+      (let* ((parts (cdr clause))
+             (found (filter (lambda (p) (and (pair? p) (eq? (car p) 'bindings))) parts)))
+        (unless (every (lambda (p) (and (pair? p) (list? p) (eq? (car p) 'bindings))) parts)
+          (bad "expected (bindings ...) after the cloud entry"))
+        (when (and (pair? found) (pair? (cdr found))) (bad "given twice" 'bindings))
+        (let ((bindings (if (pair? found) (cdar found) '())))
+          (unless (every (lambda (b)
+                           (and (list? b) (= 2 (length b)) (symbol? (car b))
+                                (symbol? (cadr b)) (memq (cadr b) '(kv secret text))))
+                         bindings)
+            (bad "expected bindings, each (NAME kv|secret|text)"))
+          (distinct! "binding declared twice" (map car bindings))
+          (list (contained root (car clause)) bindings))))
+
     (define (read-package-manifest directory)
       "Return the manifest of the package in DIRECTORY, read as data.
 Nothing in it is evaluated and no other file is read: its entry must
@@ -427,7 +445,7 @@ is an error if the manifest is missing or is not one."
                             (cddr d)))
                (clause (lambda (head)
                          (let ((found (assq head clauses))) (and found (cdr found))))))
-          (unless (every (lambda (c) (and (pair? c) (list? c) (memq (car c) '(version techne description depends override editor)))) clauses)
+          (unless (every (lambda (c) (and (pair? c) (list? c) (memq (car c) '(version techne description depends override editor cloud)))) clauses)
             (bad "unknown manifest clause"
                  (map (lambda (c) (if (pair? c) (car c) c)) clauses)))
           (distinct! "clause given twice" (map car clauses))
@@ -442,7 +460,8 @@ is an error if the manifest is missing or is not one."
                        deps
                        dep-sources
                        overrides
-                       (and (clause 'editor) (editor root (clause 'editor))))))))
+                       (and (clause 'editor) (editor root (clause 'editor)))
+                       (and (clause 'cloud) (cloud root (clause 'cloud))))))))
 
     (define (read-file-bytes path)
       (let ((port (open-binary-input-file path)))

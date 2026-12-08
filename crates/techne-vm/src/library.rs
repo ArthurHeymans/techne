@@ -10,7 +10,7 @@
 //! the like are views of the root module's bindings, `(techne)` is all of
 //! them. Any other library is defined where it is first imported from, or
 //! else searched for as `a/b.sld` (for `(a b)`): under the directory that
-//! provides the libraries named `(a ...)` and nowhere else, if a package
+//! provides the libraries named `(a b ...)` and nowhere else, if a package
 //! does (`Vm::provide_libraries`); otherwise in the importing file's
 //! directory, then in the directories of `TECHNE_LIBRARY_PATH`, then in
 //! Techne's own Lisp ([`lisp_dir`]). Ordinary modules
@@ -21,21 +21,19 @@ use std::{
     sync::LazyLock,
 };
 
+pub use crate::bundle::PackagePrefix;
 use crate::{
     reader::{self, Sexp, display_sexp, intern, strip, symbol_name},
-    vm::{Error, Forms, GlobalBinding, ROOT_MODULE, Vm, predeclare},
+    vm::{CallerPackage, Error, Forms, GlobalBinding, ROOT_MODULE, SourceProvenance, Vm, predeclare},
 };
 
 type R<T> = Result<T, Error>;
-
-/// A canonical 2-part `(owner pkg)` package prefix.
-pub(crate) type PackagePrefix = (Box<str>, Box<str>);
 
 /// What the files of a package may import (`Vm::declare_imports`).
 #[derive(Clone)]
 pub(crate) struct PackageImports {
     /// The package's directory.
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     package: PackagePrefix,
     /// The packages whose libraries its files import: itself and those
     /// its manifest depends on.
@@ -193,37 +191,35 @@ pub fn lisp_dir() -> &'static Path {
     &DIR
 }
 
-/// A library name's parts: identifiers and exact integers.
-fn name_parts(name: &Sexp) -> Option<Vec<String>> {
-    name.list()?
-        .iter()
-        .map(|p| match p {
-            Sexp::Sym(s) => Some(symbol_name(strip(*s)).to_string()),
-            Sexp::Int(i) if *i >= 0 => Some(i.to_string()),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The identifiers a built-in library exports: an R7RS or SRFI library, or
-/// every root binding for `(techne)`.
-enum Builtin {
-    Standard(&'static str),
-    Techne,
-}
-
-fn builtin(parts: &[String]) -> Option<Builtin> {
-    match parts {
-        [t] if t == "techne" => Some(Builtin::Techne),
-        [s, name] if s == "scheme" => STANDARD.iter().find(|(n, _)| n == name).map(|(_, ids)| Builtin::Standard(ids)),
-        [s, n] if s == "srfi" => SRFIS.iter().find(|(m, _)| m == n).map(|(_, ids)| Builtin::Standard(ids)),
-        _ => None,
-    }
+/// Whether `s` is a valid ASCII package owner or package name component:
+/// starts with ASCII `[a-z0-9]` and contains only `[a-z0-9._-]`.
+pub(crate) fn is_valid_package_component(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    !bytes.is_empty()
+        && matches!(bytes[0], b'a'..=b'z' | b'0'..=b'9')
+        && bytes.iter().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.'))
 }
 
 /// Whether `part` is safe as a single path segment in library lookup.
-fn valid_library_part(part: &str) -> bool {
+pub(crate) fn valid_library_part(part: &str) -> bool {
     !part.is_empty() && !part.starts_with('.') && !part.bytes().any(|b| matches!(b, b'/' | b'\\' | b'\0'))
+}
+
+/// Whether `(owner pkg)` collides with Techne's own shipped stdlib libraries.
+pub(crate) fn is_stdlib_package(owner: &str, pkg: &str) -> bool {
+    if owner != "techne" {
+        return false;
+    }
+    if matches!(pkg, "editor" | "process") {
+        return true;
+    }
+    if valid_library_part(pkg) {
+        let stdlib = lisp_dir().join("techne");
+        if stdlib.join(format!("{pkg}.sld")).is_file() || stdlib.join(pkg).is_dir() {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether `path` resolves inside Techne's own `lisp_dir()`.
@@ -261,17 +257,9 @@ pub(crate) fn is_stdlib_library(parts: &[String]) -> bool {
         return true;
     }
     if let [owner, pkg, ..] = parts
-        && owner == "techne"
+        && is_stdlib_package(owner, pkg)
     {
-        if matches!(pkg.as_str(), "editor" | "process") {
-            return true;
-        }
-        if valid_library_part(pkg) {
-            let stdlib = lisp_dir().join("techne");
-            if stdlib.join(format!("{pkg}.sld")).is_file() || stdlib.join(pkg).is_dir() {
-                return true;
-            }
-        }
+        return true;
     }
     false
 }
@@ -307,6 +295,37 @@ fn resolve_contained_include(dir: &Path, name: &str, root: &Path) -> R<PathBuf> 
     Ok(canonical)
 }
 
+/// A library name's parts: identifiers and exact integers.
+fn name_parts(name: &Sexp) -> Option<Vec<String>> {
+    let list = name.list()?;
+    if list.is_empty() {
+        return None;
+    }
+    list.iter()
+        .map(|p| match p {
+            Sexp::Sym(s) => Some(symbol_name(strip(*s)).to_string()),
+            Sexp::Int(i) if *i >= 0 => Some(i.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The identifiers a built-in library exports: an R7RS or SRFI library, or
+/// every root binding for `(techne)`.
+enum Builtin {
+    Standard(&'static str),
+    Techne,
+}
+
+fn builtin(parts: &[String]) -> Option<Builtin> {
+    match parts {
+        [t] if t == "techne" => Some(Builtin::Techne),
+        [s, name] if s == "scheme" => STANDARD.iter().find(|(n, _)| n == name).map(|(_, ids)| Builtin::Standard(ids)),
+        [s, n] if s == "srfi" => SRFIS.iter().find(|(m, _)| m == n).map(|(_, ids)| Builtin::Standard(ids)),
+        _ => None,
+    }
+}
+
 pub(crate) fn module_name(parts: &[String]) -> String {
     format!("({})", parts.join(" "))
 }
@@ -316,40 +335,80 @@ fn syms(items: &[Sexp], who: &str) -> R<Vec<u32>> {
 }
 
 impl Vm {
+    /// Resolve the package/caller attribution for imports or `cond-expand`
+    /// evaluated in `(module, file)`: prefer the file's trusted provenance,
+    /// then the module's attributed package; in bundle/locked mode also derive
+    /// the caller from the active VM call stack so dynamic `(environment ...)`
+    /// and non-file `eval-source` fail closed under the calling package.
+    fn resolve_caller_package(&self, module: u32, file: Option<u32>) -> Option<CallerPackage> {
+        if let Some(f) = file
+            && let Some(caller) = self.caller_from_provenance(&self.files[f as usize].provenance)
+        {
+            return Some(caller);
+        }
+        let restricted = self.bundle.is_some() || self.locked_libraries;
+        if !restricted {
+            if file.is_some() {
+                return None;
+            }
+            return self.modules.get(module as usize).and_then(|m| m.caller_package.clone());
+        }
+        if let Some(m) = self.modules.get(module as usize) {
+            if m.isolated {
+                return m.caller_package.clone();
+            }
+            if let Some(active) = self.active_caller_package() {
+                return Some(active);
+            }
+            if let Some(caller) = &m.caller_package {
+                return Some(caller.clone());
+            }
+        }
+        self.active_caller_package()
+    }
+
     /// `(import set ...)` into `module`; libraries are looked up from `dir`.
     pub fn import(&mut self, module: u32, sets: &[Sexp], dir: &Path) -> R<()> {
+        self.import_for(module, None, sets, dir)
+    }
+
+    pub(crate) fn import_for(&mut self, module: u32, file: Option<u32>, sets: &[Sexp], dir: &Path) -> R<()> {
+        let caller = self.resolve_caller_package(module, file);
         for set in sets {
-            let bindings = self.import_set(set, dir)?;
+            let bindings = self.import_set(set, caller.as_ref(), dir)?;
             self.add_imports(module, bindings);
         }
         Ok(())
     }
 
     /// A fresh environment (R7RS `environment`): an isolated module that
-    /// sees what `sets` import.
+    /// sees what `sets` import. In bundle/locked mode it inherits the active
+    /// caller's package attribution so dynamic imports cannot bypass
+    /// direct-dependency rules.
     pub fn environment(&mut self, sets: &[Sexp]) -> R<u32> {
+        let caller = (self.bundle.is_some() || self.locked_libraries).then(|| self.active_caller_package()).flatten();
         let m = self.new_module(&format!("#<environment {}>", self.modules.len()), None);
         self.modules[m as usize].isolated = true;
+        self.modules[m as usize].caller_package = caller;
+        let dir = if self.bundle.as_ref().is_some_and(|b| b.root_package().is_none()) { Path::new("/bundle") } else { Path::new("") };
         // This host/compiler fallback still nests if an environment loads
         // a library. Unlike top-level import, it has no forms loop to run
         // dependencies before returning the environment's module id.
-        // From no file: libraries are found from the working directory,
-        // and the environment is no package's (`Vm::import_dir`).
-        self.import(m, sets, Path::new(""))?;
+        self.import_for(m, None, sets, dir)?;
         Ok(m)
     }
 
-    fn import_set(&mut self, set: &Sexp, dir: &Path) -> R<Vec<(u32, GlobalBinding)>> {
-        crate::nested(|| self.import_set_step(set, dir))
+    fn import_set(&mut self, set: &Sexp, caller: Option<&CallerPackage>, dir: &Path) -> R<Vec<(u32, GlobalBinding)>> {
+        crate::nested(|| self.import_set_step(set, caller, dir))
     }
 
-    fn import_set_step(&mut self, set: &Sexp, dir: &Path) -> R<Vec<(u32, GlobalBinding)>> {
+    fn import_set_step(&mut self, set: &Sexp, caller: Option<&CallerPackage>, dir: &Path) -> R<Vec<(u32, GlobalBinding)>> {
         let items =
             set.list().filter(|l| !l.is_empty()).ok_or_else(|| Error::new(format!("import: bad import set {}", display_sexp(set))))?;
         let head = items[0].sym().map(|s| symbol_name(strip(s)));
         let inner = |vm: &mut Vm| -> R<Vec<(u32, GlobalBinding)>> {
             let set = items.get(1).ok_or_else(|| Error::new(format!("import: bad import set {}", display_sexp(set))))?;
-            vm.import_set(set, dir)
+            vm.import_set(set, caller, dir)
         };
         match head.as_deref() {
             Some("only") if items.len() >= 2 => {
@@ -392,7 +451,7 @@ impl Vm {
                         })
                         .collect()),
                     None => {
-                        let m = self.library(&parts, dir)?;
+                        let m = self.library(&parts, caller, dir)?;
                         self.exported(m, &module_name(&parts))
                     }
                 }
@@ -406,20 +465,47 @@ impl Vm {
         self.bindings.iter().filter(|((m, _), _)| *m == ROOT_MODULE).map(|(&(_, s), b)| (s, b.clone())).collect()
     }
 
-    /// Verify that code from `source_path` may define or claim library `parts`.
-    pub(crate) fn check_library_ownership(&self, parts: &[String], source_path: Option<&Path>, who: &str) -> R<()> {
+    /// Verify that code with loader-issued `provenance` may define or claim library `parts`.
+    pub(crate) fn check_library_ownership(&self, parts: &[String], provenance: &SourceProvenance, who: &str) -> R<()> {
         if parts.is_empty() {
             return err(format!("{who}: bad library name"));
         }
         let name = module_name(parts);
         if is_stdlib_library(parts) {
-            if source_path.is_some_and(is_under_lisp_dir) {
+            if matches!(provenance, SourceProvenance::Stdlib(_)) {
                 return Ok(());
             }
             return err(format!("{who}: {name} belongs to Techne's own libraries"));
         }
+        if let Some(bundle) = &self.bundle {
+            if let Some([owner, pkg]) = parts.get(..2)
+                && bundle.has_package(owner, pkg)
+            {
+                let owned = matches!(
+                    provenance,
+                    SourceProvenance::BundlePackage { prefix, path, .. }
+                        if prefix.matches(owner, pkg) && bundle.owns_library_source(owner, pkg, Some(path.as_path()))
+                );
+                if !owned {
+                    return err(format!("{who}: {name} is owned by package ({owner} {pkg})"));
+                }
+                return Ok(());
+            }
+            if bundle.root_package().is_none() {
+                if matches!(parts.first().map(String::as_str), Some("scheme" | "srfi")) {
+                    return err(format!("{who}: namespace ({} ...) is reserved", parts[0]));
+                }
+                if matches!(provenance, SourceProvenance::BundleRoot { .. }) {
+                    return Ok(());
+                }
+            }
+            return err(format!("{who}: {name} is not provided in locked mode"));
+        }
         if let Some(provider) = parts.get(..2).and_then(|p| self.library_provider(&p[0], &p[1])) {
-            let owned = source_path.is_some_and(|p| p.starts_with(provider));
+            let owned = matches!(
+                provenance,
+                SourceProvenance::HostFile(p) | SourceProvenance::Stdlib(p) if p.starts_with(provider)
+            );
             if !owned {
                 return err(format!("{who}: {name} is owned by package ({} {})", parts[0], parts[1]));
             }
@@ -432,11 +518,12 @@ impl Vm {
     }
 
     /// The module of library `parts`, loading its `.sld` file if needed.
-    fn library(&mut self, parts: &[String], dir: &Path) -> R<u32> {
+    fn library(&mut self, parts: &[String], caller: Option<&CallerPackage>, dir: &Path) -> R<u32> {
         let name = module_name(parts);
-        self.check_declared(parts, dir)?;
+        self.check_declared(parts, caller, dir)?;
         if let Some(m) = self.loaded_library_parts(parts)? {
-            self.check_library_ownership(parts, self.modules[m as usize].path.as_deref(), "import")?;
+            let prov = self.modules[m as usize].provenance.clone();
+            self.check_library_ownership(parts, &prov, "import")?;
             return Ok(m);
         }
         let file = self.library_file(parts, dir).ok_or_else(|| Error::new(format!("import: no library {name}")))?;
@@ -445,7 +532,8 @@ impl Vm {
             let m = self
                 .loaded_library_parts(parts)?
                 .ok_or_else(|| Error::new(format!("import: {} does not define {name}", file.display())))?;
-            self.check_library_ownership(parts, self.modules[m as usize].path.as_deref(), "import")?;
+            let prov = self.modules[m as usize].provenance.clone();
+            self.check_library_ownership(parts, &prov, "import")?;
             Ok(m)
         });
         if result.is_err() {
@@ -458,13 +546,20 @@ impl Vm {
     /// are rejected on every import path. No importer may use it yet.
     fn new_library(&mut self, form: &[Sexp], owner: u32, file: u32) -> R<u32> {
         let parts = form.get(1).and_then(name_parts).ok_or_else(|| Error::new("define-library: bad library name"))?;
-        let source_path = self.source_file_path(file);
-        self.check_library_ownership(&parts, source_path.as_deref(), "define-library")?;
+        let provenance = self.source_provenance(file);
+        self.check_library_ownership(&parts, &provenance, "define-library")?;
         let name = module_name(&parts);
         if self.loaded_library_parts(&parts)?.is_some() {
             return err(format!("define-library: {name} is already defined"));
         }
+        let source_path = Vm::provenance_path(&provenance);
+        let caller = self
+            .caller_from_provenance(&provenance)
+            .or_else(|| self.modules.get(owner as usize).and_then(|m| m.caller_package.clone()))
+            .or_else(|| (self.bundle.is_some() || self.locked_libraries).then(|| self.active_caller_package()).flatten());
         let m = self.new_module(&name, source_path);
+        self.modules[m as usize].provenance = provenance;
+        self.modules[m as usize].caller_package = caller;
         self.modules[m as usize].library_parts = Some(parts.into_iter().map(Into::into).collect());
         self.modules[m as usize].exports = Some(Vec::new());
         self.recharge_module(m);
@@ -485,7 +580,7 @@ impl Vm {
             vm.library_declarations(m, &form[2..], file, dir, &mut imports, &mut body)?;
             for (form, file) in imports {
                 let dir = vm.import_dir(file);
-                vm.import(m, &form.list().unwrap()[1..], &dir)?;
+                vm.import_for(m, Some(file), &form.list().unwrap()[1..], &dir)?;
             }
             for (form, _) in &body {
                 predeclare(vm, m, form);
@@ -519,13 +614,18 @@ impl Vm {
 
     /// The next not-yet-loaded library selected by import sets, looking
     /// through modifiers without applying their binding transformations.
-    pub(crate) fn next_imported(&mut self, sets: &[Sexp], dir: &Path) -> R<Option<Forms>> {
+    pub(crate) fn next_imported(&mut self, module: u32, file: Option<u32>, sets: &[Sexp], dir: &Path) -> R<Option<Forms>> {
+        let caller = self.resolve_caller_package(module, file);
+        self.next_imported_with_caller(caller.as_ref(), sets, dir)
+    }
+
+    fn next_imported_with_caller(&mut self, caller: Option<&CallerPackage>, sets: &[Sexp], dir: &Path) -> R<Option<Forms>> {
         for set in sets {
             let items =
                 set.list().filter(|l| !l.is_empty()).ok_or_else(|| Error::new(format!("import: bad import set {}", display_sexp(set))))?;
             if items[0].sym().is_some_and(|s| matches!(&*symbol_name(strip(s)), "only" | "except" | "prefix" | "rename")) {
                 let inner = items.get(1).ok_or_else(|| Error::new("import: missing import set"))?;
-                if let Some(forms) = crate::nested(|| self.next_imported(std::slice::from_ref(inner), dir))? {
+                if let Some(forms) = crate::nested(|| self.next_imported_with_caller(caller, std::slice::from_ref(inner), dir))? {
                     return Ok(Some(forms));
                 }
                 continue;
@@ -536,16 +636,17 @@ impl Vm {
             }
             let name = module_name(&parts);
             // Before it loads: one refused is not run either.
-            self.check_declared(&parts, dir)?;
+            self.check_declared(&parts, caller, dir)?;
             if let Some(m) = self.loaded_library_parts(&parts)? {
-                self.check_library_ownership(&parts, self.modules[m as usize].path.as_deref(), "import")?;
+                let prov = self.modules[m as usize].provenance.clone();
+                self.check_library_ownership(&parts, &prov, "import")?;
                 self.exported(m, &name)?;
                 continue;
             }
             self.check_loading()?;
             let path = self.library_file(&parts, dir).ok_or_else(|| Error::new(format!("import: no library {name}")))?;
             let text = self.read_file_admitted(&path.to_string_lossy(), 2)?;
-            match self.module_forms_from(&path, text) {
+            match self.load_module_forms(&path, text) {
                 Ok(Some(forms)) => return Ok(Some(forms)),
                 Ok(None) => {
                     self.abort_library_file(&path);
@@ -597,12 +698,13 @@ impl Vm {
                     }
                 }
                 "include-library-declarations" => {
-                    for (forms, file) in self.include(&items[1..], dir, false)? {
-                        self.library_declarations(m, &forms, file, dir, imports, body)?;
+                    for (forms, included_file) in self.include(&items[1..], dir, false)? {
+                        let child_dir = self.form_source_dir(included_file);
+                        self.library_declarations(m, &forms, included_file, &child_dir, imports, body)?;
                     }
                 }
                 "cond-expand" => {
-                    let chosen = self.cond_expand(&items[1..], dir)?;
+                    let chosen = self.cond_expand_for(m, Some(file), &items[1..], dir)?;
                     self.library_declarations(m, &chosen, file, dir, imports, body)?;
                 }
                 _ => return err(format!("define-library: unknown declaration {}", display_sexp(decl))),
@@ -614,17 +716,28 @@ impl Vm {
     /// The package/locked containment root for `include` from `dir`, if any.
     fn include_containment_root(&self, dir: &Path) -> Option<PathBuf> {
         let effective = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
-        let canon_dir = effective.canonicalize().ok()?;
-        if let Some(p) = self.package_imports.iter().filter(|p| canon_dir.starts_with(&p.root)).max_by_key(|p| p.root.as_os_str().len()) {
-            return Some(p.root.clone());
-        }
-        if let Some((_, p)) =
-            self.library_providers.iter().filter(|(_, p)| canon_dir.starts_with(p)).max_by_key(|(_, p)| p.as_os_str().len())
-        {
-            return Some(p.clone());
+        let canon_dir = effective.canonicalize().ok();
+        if let Some(canon_dir) = &canon_dir {
+            if let Some(p) = self.package_imports.iter().filter(|p| canon_dir.starts_with(&p.root)).max_by_key(|p| p.root.as_os_str().len())
+            {
+                return Some(p.root.clone());
+            }
+            if let Some((_, provider)) =
+                self.library_providers.iter().filter(|(_, p)| canon_dir.starts_with(p)).max_by_key(|(_, p)| p.as_os_str().len())
+            {
+                return Some(provider.clone());
+            }
         }
         if self.locked_libraries {
-            return Some(canon_dir);
+            if let Some(canon_dir) = canon_dir {
+                if let Ok(lisp) = lisp_dir().canonicalize()
+                    && canon_dir.starts_with(&lisp)
+                {
+                    return Some(lisp);
+                }
+                return Some(canon_dir);
+            }
+            return Path::new(".").canonicalize().ok();
         }
         None
     }
@@ -633,13 +746,38 @@ impl Vm {
     /// `dir`, with the source file each was read as.
     pub fn include(&mut self, names: &[Sexp], dir: &Path, fold_case: bool) -> R<Vec<(Vec<Sexp>, u32)>> {
         self.check_loading().map_err(|e| Error::new(format!("include: {}", e.msg)))?;
-        let containment = self.include_containment_root(dir);
+        if let Some(bundle) = self.bundle.clone() {
+            return names
+                .iter()
+                .map(|n| {
+                    let Sexp::Str(name) = n else { return err("include: expected file names") };
+                    let path = if bundle.is_virtual_dir_path(dir) {
+                        bundle.resolve_relative_from_dir(dir, name, "include")?
+                    } else if is_under_lisp_dir(dir) {
+                        let lisp_root = lisp_dir().canonicalize().map_err(|e| Error::new(format!("include: {e}")))?;
+                        resolve_contained_include(dir, name, &lisp_root)?
+                    } else {
+                        return err(format!("include: cannot resolve {name} outside bundle"));
+                    };
+                    let text =
+                        self.read_file_admitted(&path.to_string_lossy(), 2).map_err(|e| Error::new(format!("include: {}", e.msg)))?;
+                    let meter = crate::vm::meter::Meter::new(self);
+                    let forms = reader::read_metered(&text, fold_case, &meter)
+                        .map_err(|e| meter.error(self).unwrap_or_else(|| Error::new(format!("{}: {}", path.display(), e.message))))?;
+                    let provenance = self.derive_provenance(&path);
+                    let file = self.add_file_with_provenance(&path.to_string_lossy(), &text, provenance)?;
+                    Ok((forms, file))
+                })
+                .collect();
+        }
+        let containment_root = self.include_containment_root(dir);
+        let effective_dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
         names
             .iter()
             .map(|n| {
                 let Sexp::Str(name) = n else { return err("include: expected file names") };
-                let path = match &containment {
-                    Some(root) => resolve_contained_include(dir, name, root)?,
+                let path = match &containment_root {
+                    Some(root) => resolve_contained_include(effective_dir, name, root)?,
                     None => dir.join(&**name),
                 };
                 // The text, and the copy kept as the file's source.
@@ -647,7 +785,8 @@ impl Vm {
                 let meter = crate::vm::meter::Meter::new(self);
                 let forms = reader::read_metered(&text, fold_case, &meter)
                     .map_err(|e| meter.error(self).unwrap_or_else(|| Error::new(format!("{}: {}", path.display(), e.message))))?;
-                let file = self.add_file(&path.to_string_lossy(), &text)?;
+                let provenance = self.derive_provenance(&path);
+                let file = self.add_file_with_provenance(&path.to_string_lossy(), &text, provenance)?;
                 Ok((forms, file))
             })
             .collect()
@@ -655,27 +794,32 @@ impl Vm {
 
     /// The body of the first `cond-expand` clause whose requirement holds.
     pub fn cond_expand(&mut self, clauses: &[Sexp], dir: &Path) -> R<Vec<Sexp>> {
+        self.cond_expand_for(self.current_module(), None, clauses, dir)
+    }
+
+    pub(crate) fn cond_expand_for(&mut self, module: u32, file: Option<u32>, clauses: &[Sexp], dir: &Path) -> R<Vec<Sexp>> {
+        let caller = self.resolve_caller_package(module, file);
         for clause in clauses {
             let items = clause.list().filter(|l| !l.is_empty()).ok_or_else(|| Error::new("cond-expand: bad clause"))?;
-            if items[0].is_sym("else") || self.requirement(&items[0], dir)? {
+            if items[0].is_sym("else") || self.requirement(&items[0], caller.as_ref(), dir)? {
                 return Ok(items[1..].to_vec());
             }
         }
         Ok(Vec::new())
     }
 
-    fn requirement(&mut self, req: &Sexp, dir: &Path) -> R<bool> {
-        crate::nested(|| self.requirement_step(req, dir))
+    fn requirement(&mut self, req: &Sexp, caller: Option<&CallerPackage>, dir: &Path) -> R<bool> {
+        crate::nested(|| self.requirement_step(req, caller, dir))
     }
 
-    fn requirement_step(&mut self, req: &Sexp, dir: &Path) -> R<bool> {
+    fn requirement_step(&mut self, req: &Sexp, caller: Option<&CallerPackage>, dir: &Path) -> R<bool> {
         if let Some(s) = req.sym() {
             return Ok(FEATURES.contains(&&*symbol_name(strip(s))));
         }
         let items = req.list().filter(|l| !l.is_empty()).ok_or_else(|| Error::new("cond-expand: bad requirement"))?;
         let all = |vm: &mut Vm, and: bool| -> R<bool> {
             for r in &items[1..] {
-                if vm.requirement(r, dir)? != and {
+                if vm.requirement(r, caller, dir)? != and {
                     return Ok(!and);
                 }
             }
@@ -684,30 +828,44 @@ impl Vm {
         match &*items[0].sym().map(|s| symbol_name(strip(s))).unwrap_or_else(|| "".into()) {
             "and" => all(self, true),
             "or" => all(self, false),
-            "not" if items.len() == 2 => Ok(!self.requirement(&items[1], dir)?),
+            "not" if items.len() == 2 => Ok(!self.requirement(&items[1], caller, dir)?),
             "library" if items.len() == 2 => {
                 let parts = name_parts(&items[1]).ok_or_else(|| Error::new("cond-expand: bad library name"))?;
                 // File discovery still establishes availability; a dead
                 // inline registration does not, even before any import.
                 self.abandon_dead_libraries();
-                if self.check_declared(&parts, dir).is_err() {
+                if builtin(&parts).is_some() {
+                    return Ok(true);
+                }
+                if self.check_declared(&parts, caller, dir).is_err() {
                     return Ok(false);
                 }
-                Ok(builtin(&parts).is_some() || self.loaded_module_by_parts(&parts).is_some() || self.library_file(&parts, dir).is_some())
+                let loaded = self
+                    .loaded_module_by_parts(&parts)
+                    .is_some_and(|m| self.check_library_ownership(&parts, &self.modules[m as usize].provenance, "cond-expand").is_ok());
+                Ok(loaded || self.library_file(&parts, dir).is_some())
             }
             _ => err(format!("cond-expand: bad requirement {}", display_sexp(req))),
         }
     }
 
     /// Find the libraries whose names begin with `(owner pkg)` under `dir`,
-    /// and nowhere else: `(owner pkg a)` is `dir/owner/pkg/a.sld`. A package's
-    /// manifest says so of its own (`(techne package)`); the libraries are
-    /// the world's, shared by every importer. `dir` need not be there yet,
-    /// in a directory that is: a package without libraries owns its name
-    /// all the same, and its first library is found once written. It is
-    /// an error if another directory provides them already.
+    /// and nowhere else: `(owner pkg)` is `dir/owner/pkg.sld` and
+    /// `(owner pkg a b)` is `dir/owner/pkg/a/b.sld`. A package's manifest says
+    /// so of its own (`(techne package)`); the libraries are the world's,
+    /// shared by every importer. `dir` need not be there yet, in a directory
+    /// that is: a package without libraries owns its 2-part prefix all the
+    /// same, and its first library is found once written. It is an error if
+    /// another directory provides them already, if the prefix collides with
+    /// Techne's own libraries, or if one is already loaded from elsewhere.
     pub fn provide_libraries(&mut self, owner: &str, pkg: &str, dir: &Path) -> R<()> {
         self.check_loading()?;
+        if self.bundle.is_some() {
+            return err("provide-libraries: cannot register OS library providers when a bundle is installed");
+        }
+        if !is_valid_package_component(owner) || !is_valid_package_component(pkg) {
+            return err(format!("invalid package name ({owner} {pkg})"));
+        }
         let missing = || Error::new(format!("{}: no such directory", dir.display()));
         let resolved = match dir.canonicalize() {
             Ok(dir) => Some(dir).filter(|d| d.is_dir()),
@@ -718,18 +876,29 @@ impl Vm {
             return err(conflict);
         }
         if self.library_provider(owner, pkg).is_none() {
-            self.library_providers.push(((owner.into(), pkg.into()), dir));
+            self.library_providers.push((PackagePrefix::new(owner, pkg), dir));
         }
         Ok(())
     }
 
     /// Why the libraries whose names begin with `(owner pkg)` cannot be
-    /// provided from `dir` (`provide_libraries`), or None if they can:
-    /// another directory provides them, `dir` is something else than a
-    /// directory, or one of them is loaded from elsewhere already, which
-    /// importers would go on finding whatever `dir` holds. What makes
-    /// several packages known at once asks before it changes anything.
+    /// provided from `dir` (`provide_libraries`), or None if they can: the
+    /// owner is reserved (`scheme` or `srfi`), another directory provides
+    /// them, `dir` is something else than a directory, Techne's own Lisp
+    /// provides `(owner pkg)`, or one of them is loaded from elsewhere
+    /// already, which importers would go on finding whatever `dir` holds.
+    /// What makes several packages known at once asks before it changes
+    /// anything.
     pub fn library_conflict(&self, owner: &str, pkg: &str, dir: &Path) -> Option<String> {
+        if self.bundle.is_some() {
+            return Some("cannot register OS library providers when a bundle is installed".into());
+        }
+        if !is_valid_package_component(owner) || !is_valid_package_component(pkg) {
+            return Some(format!("invalid package name ({owner} {pkg})"));
+        }
+        if matches!(owner, "scheme" | "srfi") {
+            return Some(format!("namespace ({owner} ...) is reserved"));
+        }
         let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
         match self.library_provider(owner, pkg) {
             Some(old) if old == dir => return None,
@@ -739,11 +908,8 @@ impl Vm {
         if dir.exists() && !dir.is_dir() {
             return Some(format!("{} is not a directory", dir.display()));
         }
-        if owner == "techne" {
-            let core = lisp_dir().join("techne");
-            if matches!(pkg, "editor" | "process") || core.join(format!("{pkg}.sld")).is_file() || core.join(pkg).is_dir() {
-                return Some(format!("({owner} {pkg}) is a core Techne library"));
-            }
+        if is_stdlib_package(owner, pkg) {
+            return Some(format!("libraries ({owner} {pkg} ...) are part of Techne's own libraries"));
         }
         self.library_loaded_outside(owner, pkg, &dir).map(|library| format!("library {library} is loaded from elsewhere already"))
     }
@@ -756,12 +922,23 @@ impl Vm {
     /// Declared again for a directory, this replaces what was declared.
     pub fn declare_imports(&mut self, root: &Path, package: (&str, &str), names: &[(String, String)]) -> R<()> {
         self.check_loading()?;
+        if self.bundle.is_some() {
+            return err("declare-imports: cannot declare OS package imports when a bundle is installed");
+        }
+        if !is_valid_package_component(package.0) || !is_valid_package_component(package.1) {
+            return err(format!("invalid package name ({} {})", package.0, package.1));
+        }
+        for (o, n) in names {
+            if !is_valid_package_component(o) || !is_valid_package_component(n) {
+                return err(format!("invalid package name ({o} {n})"));
+            }
+        }
         let missing = || Error::new(format!("{}: no such directory", root.display()));
         let root = root.canonicalize().ok().filter(|d| d.is_dir() && self.may_read(d)).ok_or_else(missing)?;
         let declared = PackageImports {
             root,
-            package: (package.0.into(), package.1.into()),
-            names: names.iter().map(|(o, p)| (o.as_str().into(), p.as_str().into())).collect(),
+            package: PackagePrefix::new(package.0, package.1),
+            names: names.iter().map(|(o, n)| PackagePrefix::new(o, n)).collect(),
         };
         match self.package_imports.iter_mut().find(|p| p.root == declared.root) {
             Some(old) => *old = declared,
@@ -770,21 +947,53 @@ impl Vm {
         Ok(())
     }
 
-    /// Refuse the import of library `parts` from a file in `dir` if that
-    /// file is a package's and the library another's it does not depend on
-    /// (`declare_imports`): what a package needs is what its manifest says.
-    /// The innermost package holding `dir` is the file's; an empty `dir`
-    /// is that of no file (`Vm::import_dir`), and no package's.
-    fn check_declared(&self, parts: &[String], dir: &Path) -> R<()> {
+    /// Refuse the import of library `parts` from `caller` if that caller is a
+    /// package that does not declare a dependency on the library's package
+    /// (`declare_imports` or `BundleVfs`). In locked/bundle mode, fail closed
+    /// for unattributed callers and unprovided non-stdlib libraries.
+    fn check_declared(&self, parts: &[String], caller: Option<&CallerPackage>, dir: &Path) -> R<()> {
         if is_stdlib_library(parts) {
             return Ok(());
+        }
+        if let Some(bundle) = &self.bundle {
+            if bundle.root_package().is_none() {
+                if matches!(caller, Some(CallerPackage::LegacyBundleRoot))
+                    && (bundle.root_library_virtual_path(parts, dir).is_some()
+                        || self
+                            .loaded_module_by_parts(parts)
+                            .is_some_and(|m| matches!(self.modules[m as usize].provenance, SourceProvenance::BundleRoot { .. })))
+                {
+                    return Ok(());
+                }
+                return err(format!("import: {}: library is not provided in locked mode", module_name(parts)));
+            }
+            let Some([owner, pkg]) = parts.get(..2) else {
+                return err(format!("import: {}: library is not provided in locked mode", module_name(parts)));
+            };
+            if !bundle.has_package(owner, pkg) {
+                return err(format!("import: {}: library is not provided in locked mode", module_name(parts)));
+            }
+            match caller {
+                Some(CallerPackage::Package(importer)) => {
+                    if !bundle.package_allows(importer, owner, pkg) {
+                        return err(format!(
+                            "import: {}: the package {importer} does not depend on ({owner} {pkg}) (its techne-package.scm says what it depends on)",
+                            module_name(parts),
+                        ));
+                    }
+                    return Ok(());
+                }
+                _ => {
+                    return err(format!(
+                        "import: {}: unattributed caller cannot import ({owner} {pkg}) in bundle mode",
+                        module_name(parts)
+                    ));
+                }
+            }
         }
         let provider = parts.get(..2).and_then(|p| self.library_provider(&p[0], &p[1]));
         if self.locked_libraries && provider.is_none() {
             return err(format!("import: {}: library is not provided in locked mode", module_name(parts)));
-        }
-        if dir.as_os_str().is_empty() {
-            return Ok(());
         }
         let Some([owner, pkg]) = parts.get(..2) else {
             return Ok(());
@@ -792,21 +1001,46 @@ impl Vm {
         if self.package_imports.is_empty() || provider.is_none() {
             return Ok(());
         }
-        let Ok(dir) = dir.canonicalize() else { return Ok(()) };
-        match self.package_imports.iter().filter(|p| dir.starts_with(&p.root)).max_by_key(|p| p.root.as_os_str().len()) {
-            Some(p) if !p.names.iter().any(|(o, n)| &**o == owner && &**n == pkg) => err(format!(
-                "import: {}: the package ({} {}) does not depend on ({owner} {pkg}) (its techne-package.scm says what it depends on)",
-                module_name(parts),
-                p.package.0,
-                p.package.1
-            )),
-            _ => Ok(()),
+        let check_dir = |d: &Path| -> R<()> {
+            let Ok(d) = d.canonicalize() else { return Ok(()) };
+            match self.package_imports.iter().filter(|p| d.starts_with(&p.root)).max_by_key(|p| p.root.as_os_str().len()) {
+                Some(p) if !p.names.iter().any(|n| n.matches(owner, pkg)) => err(format!(
+                    "import: {}: the package {} does not depend on ({owner} {pkg}) (its techne-package.scm says what it depends on)",
+                    module_name(parts),
+                    p.package
+                )),
+                _ => Ok(()),
+            }
+        };
+        match caller {
+            Some(CallerPackage::Package(importer)) => match self.package_imports.iter().find(|p| p.package == *importer) {
+                Some(p) if !p.names.iter().any(|n| n.matches(owner, pkg)) => err(format!(
+                    "import: {}: the package {} does not depend on ({owner} {pkg}) (its techne-package.scm says what it depends on)",
+                    module_name(parts),
+                    p.package
+                )),
+                _ => Ok(()),
+            },
+            Some(CallerPackage::HostDir(d)) => check_dir(d),
+            Some(CallerPackage::Stdlib) => Ok(()),
+            None | Some(CallerPackage::LegacyBundleRoot) => {
+                if self.locked_libraries {
+                    return err(format!(
+                        "import: {}: unattributed caller cannot import ({owner} {pkg}) in locked mode",
+                        module_name(parts)
+                    ));
+                }
+                if dir.as_os_str().is_empty() {
+                    return Ok(());
+                }
+                check_dir(dir)
+            }
         }
     }
 
     /// The directory providing the libraries whose names begin with `(owner pkg)`.
     pub fn library_provider(&self, owner: &str, pkg: &str) -> Option<&Path> {
-        self.library_providers.iter().find(|((o, p), _)| &**o == owner && &**p == pkg).map(|(_, dir)| &**dir)
+        self.library_providers.iter().find(|(p, _)| p.matches(owner, pkg)).map(|(_, dir)| &**dir)
     }
 
     /// Where library `parts` is defined: Techne's own `lisp_dir()` for stdlib
@@ -818,6 +1052,12 @@ impl Vm {
         }
         if is_stdlib_library(parts) {
             return contained_library_file(lisp_dir(), parts);
+        }
+        if let Some(bundle) = &self.bundle {
+            if bundle.root_package().is_none() {
+                return bundle.root_library_virtual_path(parts, dir);
+            }
+            return bundle.library_virtual_path(parts);
         }
         if let Some(provider) = parts.get(..2).and_then(|p| self.library_provider(&p[0], &p[1])) {
             return contained_library_file(provider, parts);

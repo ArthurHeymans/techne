@@ -74,7 +74,7 @@ use std::{
 };
 
 use techne_sandbox::cgroup::{self, Cgroups};
-use techne_vm::{data::Data, tasks::Progress, vm::Vm};
+use techne_vm::{data::Data, reader::string_repr, tasks::Progress, vm::Vm};
 use tokio::{
     io::AsyncWriteExt,
     net::UnixStream,
@@ -86,7 +86,14 @@ use crate::{
     ask::Asker,
     body::{self, DataValue, Piece, Reader},
     outbound::Service,
-    wire::{BUNDLE_BYTES, FromWorker, MAX_FRAME, REPL_CHUNK, ToWorker, WINDOW, encode, read_frame, write_encoded},
+    package::{
+        CloudTarget, PackageSpec, TreeCache, call_bounded, canonical_tree_sha256, check_bounded_file, is_sha256_hex,
+        load_verified_packaged_trees_staged, prepare_packaged_bundle, resolve_cloud_target,
+    },
+    wire::{
+        BUNDLE_BYTES, BundledPackage, FromWorker, MAX_FRAME, REPL_CHUNK, ToWorker, WINDOW, decode_packages, decode_root_package, encode,
+        encode_packages, encode_root_package, read_frame, write_encoded,
+    },
     worker,
 };
 
@@ -244,25 +251,45 @@ impl Bindings {
     }
 }
 
+struct DecodedBundle {
+    name: String,
+    entry: String,
+    files: Vec<(String, Vec<u8>)>,
+    bindings: Bindings,
+    root_package: Option<(String, String)>,
+    packages: Vec<BundledPackage>,
+}
+
 impl Bundle {
     /// All of it, as bytes to keep: `Bundle::decode` reads them.
     fn encode(&self) -> Vec<u8> {
-        encode(&Data::List(vec![
+        let mut items = vec![
             Data::String(self.name.clone()),
             Data::String(self.entry.clone()),
             Data::List(self.files.iter().map(|(p, b)| Data::List(vec![Data::String(p.clone()), Data::Bytes(b.clone())])).collect()),
             self.bindings.to_data(),
-        ]))
+        ];
+        if self.root_package.is_some() || !self.packages.is_empty() {
+            items.push(encode_root_package(&self.root_package));
+            items.push(encode_packages(&self.packages));
+        }
+        encode(&Data::List(items))
     }
 
-    /// The name, entry, files and bindings `bytes` keep.
-    #[allow(clippy::type_complexity)]
-    fn decode(bytes: &[u8]) -> Result<(String, String, Vec<(String, Vec<u8>)>, Bindings), String> {
+    /// The name, entry, files, bindings, and optional packages `bytes` keep.
+    fn decode(bytes: &[u8]) -> Result<DecodedBundle, String> {
         let bad = || "not a deployment's bundle".to_string();
         let Ok(Data::List(parts)) = crate::wire::decode(bytes) else { return Err(bad()) };
-        let [Data::String(name), Data::String(entry), Data::List(files), bindings] = &parts[..] else { return Err(bad()) };
-        let files = files
-            .iter()
+        if parts.len() != 4 && parts.len() != 6 {
+            return Err(bad());
+        }
+        let mut iter = parts.into_iter();
+        let Some(Data::String(name)) = iter.next() else { return Err(bad()) };
+        let Some(Data::String(entry)) = iter.next() else { return Err(bad()) };
+        let Some(Data::List(raw_files)) = iter.next() else { return Err(bad()) };
+        let Some(bindings_data) = iter.next() else { return Err(bad()) };
+        let files = raw_files
+            .into_iter()
             .map(|f| match f {
                 Data::List(f) => match &f[..] {
                     [Data::String(path), Data::Bytes(bytes)] => Ok((path.clone(), bytes.clone())),
@@ -270,8 +297,32 @@ impl Bundle {
                 },
                 _ => Err(bad()),
             })
-            .collect::<Result<_, _>>()?;
-        Ok((name.clone(), entry.clone(), files, Bindings::from_data(bindings)?))
+            .collect::<Result<Vec<_>, _>>()?;
+        let bindings = Bindings::from_data(&bindings_data)?;
+        let (root_package, packages) = match (iter.next(), iter.next()) {
+            (Some(rp), Some(pkgs)) => (decode_root_package(rp).map_err(|_| bad())?, decode_packages(pkgs).map_err(|_| bad())?),
+            (None, None) => (None, Vec::new()),
+            _ => return Err(bad()),
+        };
+        if root_package.is_none() && !packages.is_empty() {
+            return Err(bad());
+        }
+        if root_package.is_some() && (packages.is_empty() || !files.is_empty()) {
+            return Err(bad());
+        }
+        for pkg in &packages {
+            if !is_sha256_hex(&pkg.tree_sha256) {
+                return Err(format!("bundle package ({} {}) has invalid tree-sha256: {}", pkg.owner, pkg.pkg, pkg.tree_sha256));
+            }
+            let actual = canonical_tree_sha256(&pkg.files);
+            if actual != pkg.tree_sha256 {
+                return Err(format!(
+                    "bundle package ({} {}) tree-sha256 mismatch: expected {}, got {actual}",
+                    pkg.owner, pkg.pkg, pkg.tree_sha256
+                ));
+            }
+        }
+        Ok(DecodedBundle { name, entry, files, bindings, root_package, packages })
     }
 }
 
@@ -356,7 +407,8 @@ impl Drop for Repl {
 }
 
 /// What a deployment's worker is given: its name and id, entry, and
-/// files, and its bindings, of which the worker is given the `env`.
+/// files (or structured packages), and its bindings, of which the worker
+/// is given the `env`.
 #[derive(Clone)]
 struct Bundle {
     name: String,
@@ -364,6 +416,8 @@ struct Bundle {
     entry: String,
     files: Vec<(String, Vec<u8>)>,
     bindings: Bindings,
+    root_package: Option<(String, String)>,
+    packages: Vec<BundledPackage>,
 }
 
 impl Bundle {
@@ -379,17 +433,51 @@ fn served(name: &str, id: &str) -> String {
 }
 
 /// The id of a deployment: a hash of all it is.
-fn deployment_id(name: &str, entry: &str, files: &[(String, Vec<u8>)], bindings: &Bindings) -> String {
+fn deployment_id(
+    name: &str,
+    entry: &str,
+    files: &[(String, Vec<u8>)],
+    bindings: &Bindings,
+    root_package: &Option<(String, String)>,
+    packages: &[BundledPackage],
+) -> String {
     use sha2::Digest;
     let mut stores: Vec<_> = bindings.stores.iter().collect();
     stores.sort();
-    let all = Data::List(vec![
-        Data::String(name.into()),
-        Data::String(entry.into()),
-        Data::List(files.iter().map(|(p, b)| Data::List(vec![Data::String(p.clone()), Data::Bytes(b.clone())])).collect()),
-        bindings.env.clone(),
-        Data::List(stores.into_iter().map(|(b, n)| Data::List(vec![Data::String(b.clone()), Data::String(n.clone())])).collect()),
-    ]);
+    let stores_data =
+        Data::List(stores.into_iter().map(|(b, n)| Data::List(vec![Data::String(b.clone()), Data::String(n.clone())])).collect());
+    let files_data = Data::List(files.iter().map(|(p, b)| Data::List(vec![Data::String(p.clone()), Data::Bytes(b.clone())])).collect());
+    let all = if root_package.is_none() && packages.is_empty() {
+        Data::List(vec![Data::String(name.into()), Data::String(entry.into()), files_data, bindings.env.clone(), stores_data])
+    } else {
+        let mut sorted_pkgs: Vec<&BundledPackage> = packages.iter().collect();
+        sorted_pkgs.sort_by(|a, b| (&a.owner, &a.pkg).cmp(&(&b.owner, &b.pkg)));
+        let pkgs_data = Data::List(
+            sorted_pkgs
+                .into_iter()
+                .map(|p| {
+                    let mut deps = p.depends.clone();
+                    deps.sort();
+                    Data::List(vec![
+                        Data::String(p.owner.clone()),
+                        Data::String(p.pkg.clone()),
+                        Data::String(p.tree_sha256.clone()),
+                        Data::List(deps.into_iter().map(|(o, k)| Data::List(vec![Data::String(o), Data::String(k)])).collect()),
+                    ])
+                })
+                .collect(),
+        );
+        Data::List(vec![
+            Data::Symbol("packaged".into()),
+            Data::String(name.into()),
+            encode_root_package(root_package),
+            Data::String(entry.into()),
+            pkgs_data,
+            files_data,
+            bindings.env.clone(),
+            stores_data,
+        ])
+    };
     // The whole digest: an id is what tells two deployments apart.
     sha2::Sha256::digest(encode(&all)).iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -517,6 +605,8 @@ struct State {
     next_cid: u64,
     /// Fetches being made.
     fetching: usize,
+    /// Immutable verified package trees cached in memory by canonical `tree-sha256`.
+    tree_cache: TreeCache,
     on_failure: Box<dyn FnMut(&Failure)>,
     on_output: Box<dyn FnMut(&Printed)>,
 }
@@ -561,8 +651,39 @@ impl State {
     }
 }
 
-/// The most bytes of a manifest, and of the secrets beside it.
-const MANIFEST_BYTES: u64 = 256 << 10;
+/// The kind of binding declared in a package's `(cloud ...)` clause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BindingKind {
+    Kv,
+    Secret,
+    Text,
+}
+
+impl BindingKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BindingKind::Kv => "kv",
+            BindingKind::Secret => "secret",
+            BindingKind::Text => "text",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "kv" => Ok(BindingKind::Kv),
+            "secret" => Ok(BindingKind::Secret),
+            "text" => Ok(BindingKind::Text),
+            other => Err(format!("unknown binding kind: {other}")),
+        }
+    }
+}
+
+/// A binding declared in a package's `(cloud ENTRY (bindings ...))` contract.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeclaredBinding {
+    pub name: String,
+    pub kind: BindingKind,
+}
 
 /// The bindings of the deployment in `dir`, as its manifest and secrets
 /// say (`lisp/cloud/manifest.scm`): read in a world of their own, made
@@ -570,20 +691,89 @@ const MANIFEST_BYTES: u64 = 256 << 10;
 /// tenant's to write: what reading it interns and allocates goes with
 /// that world, and nothing of it but the bindings, as data, comes out.
 pub fn read_bindings(dir: &Path) -> Result<Bindings, String> {
+    read_bindings_checked(dir, None)
+}
+
+/// [`read_bindings`], validating `manifest.scm` against a package's declared
+/// `(cloud ENTRY (bindings ...))` contract before resolving secrets.
+pub fn read_bindings_with_contract(dir: &Path, declared: &[DeclaredBinding]) -> Result<Bindings, String> {
+    read_bindings_checked(dir, Some(declared))
+}
+
+fn read_bindings_checked(dir: &Path, declared: Option<&[DeclaredBinding]>) -> Result<Bindings, String> {
     for file in ["manifest.scm", ".secrets.scm"] {
-        if std::fs::metadata(dir.join(file)).is_ok_and(|m| m.len() > MANIFEST_BYTES) {
-            return Err(format!("{file} is larger than a manifest may be"));
-        }
+        check_bounded_file(&dir.join(file), file)?;
     }
     let failed = |e: techne_vm::vm::Error| format!("the manifest: {}", e.msg);
     let mut vm = Vm::new();
     vm.set_memory_limit(64 << 20);
+    vm.set_locked_libraries(true);
     let manifest = techne_vm::library::lisp_dir().join("cloud/manifest.scm").display().to_string();
-    vm.eval_source(&format!("(require {manifest:?})")).map_err(failed)?;
+    vm.eval_source(&format!("(require {})", string_repr(&manifest))).map_err(failed)?;
     let read = vm.eval_source("read-bindings").map_err(failed)?;
     let dir = vm.from_data(&Data::String(dir.display().to_string())).map_err(failed)?;
-    let found = vm.call(&read, &[dir]).map_err(failed)?;
+    let found = match declared {
+        None => call_bounded(&mut vm, &read, &[dir]).map_err(failed)?,
+        Some(declared) => {
+            let contract = Data::List(
+                declared.iter().map(|b| Data::List(vec![Data::Symbol(b.name.clone()), Data::Symbol(b.kind.as_str().into())])).collect(),
+            );
+            let contract = vm.from_data(&contract).map_err(failed)?;
+            call_bounded(&mut vm, &read, &[dir, contract]).map_err(failed)?
+        }
+    };
     Bindings::from_data(&vm.to_data(&found, 4 << 20).map_err(failed)?)
+}
+
+/// Validate already-resolved [`Bindings`] against a packaged app's declared
+/// `(cloud ... (bindings ...))` contract (used by [`Supervisor::prepare`],
+/// [`Supervisor::deploy_with`], and `%cloud-prepare`).
+fn validate_bindings_against_contract(bindings: &Bindings, declared: &[DeclaredBinding]) -> Result<(), String> {
+    let Data::Dict(entries) = &bindings.env else {
+        return Err("the manifest: bindings env is not a dict".into());
+    };
+    let mut env_map: HashMap<&str, &Data> = HashMap::with_capacity(entries.len());
+    for (k, v) in entries {
+        let Data::Symbol(name) = k else {
+            return Err("the manifest: a binding's name is a symbol".into());
+        };
+        env_map.insert(name.as_str(), v);
+    }
+    let mut expected: HashMap<&str, BindingKind> = HashMap::with_capacity(declared.len());
+    for decl in declared {
+        if expected.insert(decl.name.as_str(), decl.kind).is_some() {
+            return Err(format!("the manifest: binding {} declared twice", decl.name));
+        }
+    }
+    for (&name, &val) in &env_map {
+        let Some(&want) = expected.get(name) else {
+            return Err(format!("the manifest: undeclared binding {name}: expected none"));
+        };
+        let is_kv_handle = matches!(val, Data::Dict(fields) if fields.iter().any(|(k, v)| matches!(k, Data::Symbol(s) if s == "kind") && matches!(v, Data::Symbol(s) if s == "kv")));
+        match want {
+            BindingKind::Kv => {
+                if !is_kv_handle || !bindings.stores.contains_key(name) {
+                    return Err(format!("the manifest: binding {name} must be a kv binding"));
+                }
+            }
+            BindingKind::Secret | BindingKind::Text => {
+                if is_kv_handle || bindings.stores.contains_key(name) || !matches!(val, Data::String(_)) {
+                    return Err(format!("the manifest: binding {name} has wrong kind, expected {}", want.as_str()));
+                }
+            }
+        }
+    }
+    for name in bindings.stores.keys() {
+        if expected.get(name.as_str()) != Some(&BindingKind::Kv) {
+            return Err(format!("the manifest: undeclared kv store binding {name}"));
+        }
+    }
+    for decl in declared {
+        if !env_map.contains_key(decl.name.as_str()) {
+            return Err(format!("the manifest: missing binding {}: expected {}, got none", decl.name, decl.kind.as_str()));
+        }
+    }
+    Ok(())
 }
 
 /// Which supervisor a name given to the natives that deploy is of, and
@@ -608,9 +798,19 @@ pub(crate) fn install_control_with(front: &mut Vm, resolve: Resolve) {
         })();
         async move {
             let (me, name, entry) = asked?;
-            let entry = Path::new(&entry);
-            let bindings = read_bindings(entry.parent().unwrap_or(Path::new("/"))).map_err(Error::new)?;
-            me.prepare(&name, entry, bindings).await.map(listed).map_err(Error::new)
+            me.prepare_directory(&name, Path::new(&entry)).await.map(listed).map_err(Error::new)
+        }
+    });
+    let of = resolve.clone();
+    front.register_async("%cloud-prepare-legacy-directory", 2, move |vm, args| {
+        let asked = (|| {
+            let (name, entry) = (args.get::<String>(vm, 0)?, args.get::<String>(vm, 1)?);
+            let (me, name) = of(&name).map_err(Error::new)?;
+            Ok::<_, Error>((me, name, entry))
+        })();
+        async move {
+            let (me, name, entry) = asked?;
+            me.prepare_legacy_directory(&name, Path::new(&entry)).await.map(listed).map_err(Error::new)
         }
     });
     let of = resolve.clone();
@@ -628,6 +828,39 @@ pub(crate) fn install_control_with(front: &mut Vm, resolve: Resolve) {
         }
     });
     let of = resolve.clone();
+    front.register_async("%cloud-prepare-packaged", 7, move |vm, args| {
+        let asked = (|| {
+            let name = args.get::<String>(vm, 0)?;
+            let source_dir = args.get::<String>(vm, 1)?;
+            let staged_trees_dir = args.get::<String>(vm, 2)?;
+            let cached_trees_dir = args.get::<String>(vm, 3)?;
+            let entry = args.get::<String>(vm, 4)?;
+            let root_val = args.value(vm, 5)?;
+            let specs_val = args.value(vm, 6)?;
+            let root_data = vm.to_data(&root_val, 4096)?;
+            let specs_data = vm.to_data(&specs_val, crate::REQUEST_BYTES)?;
+            let root_package = parse_pair(&root_data).map_err(Error::new)?;
+            let specs = parse_package_specs(&specs_data).map_err(Error::new)?;
+            let (me, name) = of(&name).map_err(Error::new)?;
+            Ok::<_, Error>((me, name, source_dir, staged_trees_dir, cached_trees_dir, entry, root_package, specs))
+        })();
+        async move {
+            let (me, name, source_dir, staged_trees_dir, cached_trees_dir, entry, root_package, specs) = asked?;
+            me.prepare_packaged_from_staged_trees(
+                &name,
+                Path::new(&source_dir),
+                Path::new(&staged_trees_dir),
+                Path::new(&cached_trees_dir),
+                &entry,
+                root_package,
+                &specs,
+            )
+            .await
+            .map(listed)
+            .map_err(Error::new)
+        }
+    });
+    let of = resolve.clone();
     front.register_async("%cloud-prepare-bundle", 2, move |vm, args| {
         let asked = (|| {
             let (name, bytes) = (args.get::<String>(vm, 0)?, args.get::<Bytes>(vm, 1)?.0);
@@ -639,11 +872,14 @@ pub(crate) fn install_control_with(front: &mut Vm, resolve: Resolve) {
             if bytes.len() > MAX_FRAME {
                 return Err(Error::new("the bundle is larger than a deployment may be"));
             }
-            let (kept, entry, files, bindings) = Bundle::decode(&bytes).map_err(Error::new)?;
-            if kept != name {
-                return Err(Error::new(format!("the bundle is a deployment of {kept}, not {name}")));
+            let decoded = Bundle::decode(&bytes).map_err(Error::new)?;
+            if decoded.name != name {
+                return Err(Error::new(format!("the bundle is a deployment of {}, not {name}", decoded.name)));
             }
-            me.prepare_files(&name, &entry, files, bindings).await.map(listed).map_err(Error::new)
+            me.prepare_bundle(&name, &decoded.entry, decoded.files, decoded.bindings, decoded.root_package, decoded.packages)
+                .await
+                .map(listed)
+                .map_err(Error::new)
         }
     });
     let of = resolve.clone();
@@ -665,6 +901,30 @@ pub(crate) fn install_control_with(front: &mut Vm, resolve: Resolve) {
     front.register_fn("%cloud-bundle", move |name: String, id: String| -> DataValue {
         DataValue(resolve(&name).ok().and_then(|(me, name)| me.bundle_of(&name, &id)).map_or(Data::Bool(false), Data::Bytes))
     });
+}
+
+fn parse_pair(data: &Data) -> Result<(String, String), String> {
+    let Data::List(items) = data else { return Err("expected a (owner pkg) pair of strings".into()) };
+    let [Data::String(owner), Data::String(pkg)] = &items[..] else {
+        return Err("expected a (owner pkg) pair of strings".into());
+    };
+    Ok((owner.clone(), pkg.clone()))
+}
+
+fn parse_package_specs(data: &Data) -> Result<Vec<PackageSpec>, String> {
+    let bad = || "expected package specs as ((owner pkg tree-sha256 depends) ...)".to_string();
+    let Data::List(items) = data else { return Err(bad()) };
+    items
+        .iter()
+        .map(|entry| {
+            let Data::List(parts) = entry else { return Err(bad()) };
+            let [Data::String(owner), Data::String(pkg), Data::String(tree_sha256), Data::List(dep_items)] = &parts[..] else {
+                return Err(bad());
+            };
+            let depends = dep_items.iter().map(parse_pair).collect::<Result<Vec<_>, _>>()?;
+            Ok(PackageSpec { owner: owner.clone(), pkg: pkg.clone(), tree_sha256: tree_sha256.clone(), depends })
+        })
+        .collect()
 }
 
 /// Kill worker `w`, all of it.
@@ -762,6 +1022,7 @@ impl Supervisor {
                 repls: HashMap::new(),
                 next_cid: 0,
                 fetching: 0,
+                tree_cache: TreeCache::new(),
                 on_failure: Box::new(|f| eprintln!("techne cloud: {} #{}: {} {}", f.deployment, f.request, f.status, f.message)),
                 on_output: Box::new(|p| {
                     for line in p.output.text.lines() {
@@ -803,10 +1064,11 @@ impl Supervisor {
         s.asleep = true;
         // Not one that ended by itself: not counted against restarts.
         s.started.pop_back();
-        let State { ready, routes, stores, .. } = &mut *s;
+        let State { ready, routes, stores, tree_cache, .. } = &mut *s;
         ready.retain(|_, r| routes.get(&r.bundle.name) == Some(&r.bundle.id));
         ready.values_mut().for_each(|r| r.loaded = false);
         stores.retain(|served, _| ready.contains_key(served));
+        tree_cache.clear();
         true
     }
 
@@ -1028,13 +1290,6 @@ impl Supervisor {
                 Ok(s) => format!("the worker ended ({s})"),
                 Err(e) => format!("the worker is gone: {e}"),
             };
-            // One not sandboxed wrote its deployments' files where they
-            // outlast it, in a directory named by its pid: removed, so
-            // that workers started and stopped leave nothing.
-            if !sandbox {
-                let tmp = me.options.env.iter().find(|(k, _)| k == "TMPDIR").map_or("/tmp".into(), |(_, v)| PathBuf::from(v));
-                let _ = std::fs::remove_dir_all(tmp.join(format!("bundles-{pid}")));
-            }
             me.end_worker(generation, &why);
         });
         self.state.borrow_mut().worker = Some(Running { generation, send, pidfd, cgroup });
@@ -1519,21 +1774,72 @@ impl Supervisor {
         Ok(prepared.output)
     }
 
-    /// Have the worker load the deployment whose entry module is `entry`,
-    /// for `name`, with `bindings`, its files those under the entry's
-    /// directory as [`Supervisor::deploy`] takes them: its id, by which
-    /// to publish it. Nothing served changes; one that does not load is
-    /// an error and no more. The same deployment prepared again is the
-    /// one there is.
-    pub async fn prepare(&self, name: &str, entry: &Path, bindings: Bindings) -> Result<Prepared, String> {
-        let dir = entry.parent().ok_or("an entry in no directory")?;
-        let files = bundle(dir)?;
-        let entry = entry.strip_prefix(dir).map_err(|e| e.to_string())?.to_string_lossy().into_owned();
-        self.prepare_files(name, &entry, files, bindings).await
+    /// Whether `tree_sha256` is cached in this supervisor's in-memory verified
+    /// package-tree cache.
+    pub fn has_cached_tree(&self, tree_sha256: &str) -> bool {
+        self.state.borrow().tree_cache.contains_key(tree_sha256)
     }
 
-    /// [`Supervisor::prepare`], of `files` given, by their paths, `entry`
-    /// among them.
+    /// Have the worker load a hosted legacy deployment at `entry` without
+    /// consulting `techne-package.scm`, `techne.lock`, ancestor directories,
+    /// or local package stores. Reads `manifest.scm` + `.secrets.scm` beside
+    /// `entry` and bundles only the files under `entry`'s directory.
+    pub async fn prepare_legacy_directory(&self, name: &str, entry: &Path) -> Result<Prepared, String> {
+        let dir = entry.parent().ok_or("an entry in no directory")?;
+        let rel = entry.strip_prefix(dir).map_err(|e| e.to_string())?.to_string_lossy().into_owned();
+        let files = bundle(dir)?;
+        let bindings = read_bindings(dir)?;
+        self.prepare_files(name, &rel, files, bindings).await
+    }
+
+    /// Have the worker load the deployment at `target` (either a legacy entry
+    /// file or a packaged cloud app directory / entry inside one), reading
+    /// `manifest.scm` + `.secrets.scm` and validating declared `(cloud ...)`
+    /// bindings for packaged deployments.
+    pub async fn prepare_directory(&self, name: &str, target: &Path) -> Result<Prepared, String> {
+        match resolve_cloud_target(target)? {
+            CloudTarget::Legacy { entry } => {
+                let bindings = read_bindings(entry.parent().unwrap_or(Path::new("/")))?;
+                self.prepare(name, &entry, bindings).await
+            }
+            CloudTarget::Package { root_dir, explicit_entry } => {
+                let app = {
+                    let mut s = self.state.borrow_mut();
+                    prepare_packaged_bundle(&root_dir, explicit_entry.as_deref(), Some(&mut s.tree_cache))?
+                };
+                let bindings = read_bindings_with_contract(&app.root_dir, &app.declared_bindings)?;
+                self.prepare_packaged(name, &app.entry, app.root_package, app.packages, bindings).await
+            }
+        }
+    }
+
+    /// Have the worker load the deployment whose entry module or package
+    /// directory is `entry`, for `name`, with `bindings`, its files those
+    /// under the entry's directory (or locked package closure for packaged
+    /// apps): its id, by which to publish it. Nothing served changes; one
+    /// that does not load is an error and no more. The same deployment
+    /// prepared again is the one there is.
+    pub async fn prepare(&self, name: &str, entry: &Path, bindings: Bindings) -> Result<Prepared, String> {
+        match resolve_cloud_target(entry)? {
+            CloudTarget::Legacy { entry } => {
+                let dir = entry.parent().ok_or("an entry in no directory")?;
+                let files = bundle(dir)?;
+                let entry = entry.strip_prefix(dir).map_err(|e| e.to_string())?.to_string_lossy().into_owned();
+                self.prepare_files(name, &entry, files, bindings).await
+            }
+            CloudTarget::Package { root_dir, explicit_entry } => {
+                let app = {
+                    let mut s = self.state.borrow_mut();
+                    prepare_packaged_bundle(&root_dir, explicit_entry.as_deref(), Some(&mut s.tree_cache))?
+                };
+                validate_bindings_against_contract(&bindings, &app.declared_bindings)?;
+                self.prepare_packaged(name, &app.entry, app.root_package, app.packages, bindings).await
+            }
+        }
+    }
+
+    /// [`Supervisor::prepare`], of legacy `files` given, by their paths,
+    /// `entry` among them.
     pub async fn prepare_files(
         &self,
         name: &str,
@@ -1541,10 +1847,75 @@ impl Supervisor {
         files: Vec<(String, Vec<u8>)>,
         bindings: Bindings,
     ) -> Result<Prepared, String> {
+        self.prepare_bundle(name, entry, files, bindings, None, Vec::new()).await
+    }
+
+    /// [`Supervisor::prepare`], of a verified closed package graph rooted at
+    /// `root_package` with relative `entry`.
+    pub async fn prepare_packaged(
+        &self,
+        name: &str,
+        entry: &str,
+        root_package: (String, String),
+        packages: Vec<BundledPackage>,
+        bindings: Bindings,
+    ) -> Result<Prepared, String> {
+        self.prepare_bundle(name, entry, Vec::new(), bindings, Some(root_package), packages).await
+    }
+
+    /// Verify and load packaged trees from `staged_trees_dir` (ephemeral
+    /// upload stage) and `cached_trees_dir` (tenant-scoped persisted cache),
+    /// validate bindings, load in the worker, and commit non-root dependency
+    /// trees into the in-memory [`TreeCache`] only after preparation succeeds.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn prepare_packaged_from_staged_trees(
+        &self,
+        name: &str,
+        source_dir: &Path,
+        staged_trees_dir: &Path,
+        cached_trees_dir: &Path,
+        entry: &str,
+        root_package: (String, String),
+        specs: &[PackageSpec],
+    ) -> Result<Prepared, String> {
+        self.prepare_packaged_from_tree_dirs(name, source_dir, &[staged_trees_dir, cached_trees_dir], entry, root_package, specs).await
+    }
+
+    async fn prepare_packaged_from_tree_dirs(
+        &self,
+        name: &str,
+        source_dir: &Path,
+        tree_dirs: &[&Path],
+        entry: &str,
+        root_package: (String, String),
+        specs: &[PackageSpec],
+    ) -> Result<Prepared, String> {
+        let (packages, declared, pending_cache) = {
+            let s = self.state.borrow();
+            load_verified_packaged_trees_staged(tree_dirs, entry, &root_package, specs, Some(&s.tree_cache))?
+        };
+        let bindings = read_bindings_with_contract(source_dir, &declared)?;
+        let prepared = self.prepare_packaged(name, entry, root_package, packages, bindings).await?;
+        let mut s = self.state.borrow_mut();
+        for (sha, arc) in pending_cache {
+            s.tree_cache.insert(sha, arc);
+        }
+        Ok(prepared)
+    }
+
+    async fn prepare_bundle(
+        &self,
+        name: &str,
+        entry: &str,
+        files: Vec<(String, Vec<u8>)>,
+        bindings: Bindings,
+        root_package: Option<(String, String)>,
+        packages: Vec<BundledPackage>,
+    ) -> Result<Prepared, String> {
         if name.is_empty() || name.contains('@') {
             return Err(format!("{name}: not a deployment's name"));
         }
-        let id = deployment_id(name, entry, &files, &bindings);
+        let id = deployment_id(name, entry, &files, &bindings, &root_package, &packages);
         let key = served(name, &id);
         if self.sleeping() || self.state.borrow().waking {
             self.awake().await?;
@@ -1571,7 +1942,10 @@ impl Supervisor {
                 Ok(loaded) => loaded.map_err(|_| "the worker is gone".to_string())?,
                 Err(_) => Err("the worker did not load it in time".into()),
             },
-            None => self.send_deploy(Bundle { name: name.into(), id: id.clone(), entry: entry.into(), files, bindings }).await,
+            None => {
+                self.send_deploy(Bundle { name: name.into(), id: id.clone(), entry: entry.into(), files, bindings, root_package, packages })
+                    .await
+            }
         };
         output.map(|output| Prepared { id, output })
     }
@@ -1689,6 +2063,8 @@ impl Supervisor {
                 wall_ms: self.options.wall.as_millis() as u64,
                 dev: self.options.dev,
                 env: bundle.bindings.env.clone(),
+                root_package: bundle.root_package.clone(),
+                packages: bundle.packages.clone(),
             };
             s.deploys.insert(id, (bundle, tx));
             let _ = send.send(message);
@@ -1946,5 +2322,115 @@ mod tests {
         }
         let names: Vec<String> = bundle(dir.path()).unwrap().into_iter().map(|(name, _)| name).collect();
         assert_eq!(names, ["app.scm", "lib/a.scm"]);
+    }
+
+    #[test]
+    fn binding_contract_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("manifest.scm"),
+            r#"{bindings {cache (kv "my-cache") api-key (secret "API_KEY") greeting (text "hello")}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.path().join(".secrets.scm"), r#"{"API_KEY" "s3cret"}"#).unwrap();
+
+        let decl = |name: &str, kind: BindingKind| DeclaredBinding { name: name.into(), kind };
+
+        // Exact match succeeds for all three kinds.
+        let bindings = read_bindings_with_contract(
+            dir.path(),
+            &[decl("cache", BindingKind::Kv), decl("api-key", BindingKind::Secret), decl("greeting", BindingKind::Text)],
+        )
+        .unwrap();
+        assert_eq!(bindings.stores.get("cache").map(String::as_str), Some("my-cache"));
+
+        // Missing declared binding fails clearly with binding name and expected kind.
+        let err = read_bindings_with_contract(
+            dir.path(),
+            &[
+                decl("cache", BindingKind::Kv),
+                decl("api-key", BindingKind::Secret),
+                decl("greeting", BindingKind::Text),
+                decl("extra", BindingKind::Kv),
+            ],
+        )
+        .unwrap_err();
+        assert!(err.contains("extra") && err.contains("kv"), "{err}");
+
+        // Extra undeclared binding fails clearly with binding name and actual kind.
+        let err =
+            read_bindings_with_contract(dir.path(), &[decl("cache", BindingKind::Kv), decl("api-key", BindingKind::Secret)]).unwrap_err();
+        assert!(err.contains("greeting") && err.contains("text"), "{err}");
+
+        // Mismatched kind (text where secret expected) fails clearly naming binding, expected, and actual.
+        let err = read_bindings_with_contract(
+            dir.path(),
+            &[decl("cache", BindingKind::Kv), decl("api-key", BindingKind::Secret), decl("greeting", BindingKind::Secret)],
+        )
+        .unwrap_err();
+        assert!(err.contains("greeting") && err.contains("secret") && err.contains("text"), "{err}");
+
+        // Mismatched kind (kv where text expected) fails clearly.
+        let err = read_bindings_with_contract(
+            dir.path(),
+            &[decl("cache", BindingKind::Text), decl("api-key", BindingKind::Secret), decl("greeting", BindingKind::Text)],
+        )
+        .unwrap_err();
+        assert!(err.contains("cache") && err.contains("text") && err.contains("kv"), "{err}");
+
+        // Omitted (bindings ...) defaults to empty contract: manifest bindings are rejected.
+        let err = read_bindings_with_contract(dir.path(), &[]).unwrap_err();
+        assert!(err.contains("Undeclared"), "{err}");
+
+        // Legacy 1-arg read_bindings (no contract) preserves existing behavior.
+        let legacy = read_bindings(dir.path()).unwrap();
+        assert_eq!(legacy.stores.get("cache").map(String::as_str), Some("my-cache"));
+
+        // Empty directory with empty contract succeeds, with non-empty contract fails.
+        let empty = tempfile::tempdir().unwrap();
+        assert!(read_bindings_with_contract(empty.path(), &[]).is_ok());
+        let err = read_bindings_with_contract(empty.path(), &[decl("cache", BindingKind::Kv)]).unwrap_err();
+        assert!(err.contains("cache") && err.contains("kv"), "{err}");
+
+        // Trailing garbage datum in manifest.scm is rejected.
+        let trailing = tempfile::tempdir().unwrap();
+        std::fs::write(trailing.path().join("manifest.scm"), "{bindings {}} (extra-datum)").unwrap();
+        let err = read_bindings(trailing.path()).unwrap_err();
+        assert!(err.contains("trailing datum"), "{err}");
+    }
+
+    #[test]
+    fn bundle_decode_rejects_tampered_package_digest() {
+        let files = vec![
+            ("app.scm".to_string(), b"(provide fetch)".to_vec()),
+            ("techne-package.scm".to_string(), b"(package (acme app) (version \"0.1.0\"))".to_vec()),
+        ];
+        let good_sha = crate::package::canonical_tree_sha256(&files);
+        let bundle = Bundle {
+            name: "app".into(),
+            id: "1".repeat(64),
+            entry: "app.scm".into(),
+            files: vec![],
+            bindings: Bindings::default(),
+            root_package: Some(("acme".into(), "app".into())),
+            packages: vec![BundledPackage {
+                owner: "acme".into(),
+                pkg: "app".into(),
+                tree_sha256: good_sha,
+                depends: vec![],
+                files: Arc::new(files.clone()),
+            }],
+        };
+        let encoded = bundle.encode();
+        assert!(Bundle::decode(&encoded).is_ok());
+
+        // Mutate a byte inside the encoded bundle's `app.scm` contents without updating tree_sha256.
+        let mut tampered_bundle = bundle;
+        let mut bad_files = files;
+        bad_files[0].1 = b"(provide hacked)".to_vec();
+        tampered_bundle.packages[0].files = Arc::new(bad_files);
+        let tampered_bytes = tampered_bundle.encode();
+        let err = Bundle::decode(&tampered_bytes).err().expect("tampered bundle must be rejected");
+        assert!(err.contains("tree-sha256 mismatch"), "{err}");
     }
 }
