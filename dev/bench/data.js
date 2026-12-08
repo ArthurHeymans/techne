@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796736744477,
+  "lastUpdate": 1796736746355,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -73436,6 +73436,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 405768032,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 109333,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "47e39a378e258792a38a1fdb9ab2a763f49f1b27",
+          "message": "Merge pull request #462 from ArthurHeymans/chore/bump-serde-json\n\nchore: bump serde_json for RUSTSEC-2026-0650 and RUSTSEC-2026-0659",
+          "timestamp": "2026-12-08T14:28:25+01:00",
+          "tree_id": "786c7d3291f76ff1bfdc9ea9918305fcea34d9cb",
+          "url": "https://github.com/ArthurHeymans/techne/commit/47e39a378e258792a38a1fdb9ab2a763f49f1b27"
+        },
+        "date": 1796736746296,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 473029019,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 405767327,
             "unit": "instructions"
           },
           {
