@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796738328500,
+  "lastUpdate": 1796738330412,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -73789,6 +73789,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor Lisp loaded",
             "value": 109333,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "e0e76002a250c7295de0eca905d4aa4677ba6396",
+          "message": "Merge pull request #364 from ArthurHeymans/editor/web-review\n\nUse the running Techne editor in a browser",
+          "timestamp": "2026-12-08T14:54:35+01:00",
+          "tree_id": "d12c7e02bfcae6cd4c1ea8c06545cef67c7ea81c",
+          "url": "https://github.com/ArthurHeymans/techne/commit/e0e76002a250c7295de0eca905d4aa4677ba6396"
+        },
+        "date": 1796738330354,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 473623324,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 406386047,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 109528,
             "unit": "data"
           }
         ]
