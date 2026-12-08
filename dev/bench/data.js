@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796735368114,
+  "lastUpdate": 1796735369991,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -73088,6 +73088,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 405766910,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 109333,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "7006dd0ba147a6b4962c08b5bc3bd545600fc180",
+          "message": "Merge pull request #439 from ArthurHeymans/dependabot/github_actions/actions-a3fe598970\n\nci: bump cachix/install-nix-action from 31 to 32 in the actions group",
+          "timestamp": "2026-12-08T14:05:12+01:00",
+          "tree_id": "174de3a062e785e314e0cb8b5fb8a69e4451591a",
+          "url": "https://github.com/ArthurHeymans/techne/commit/7006dd0ba147a6b4962c08b5bc3bd545600fc180"
+        },
+        "date": 1796735369935,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 473029530,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 405768032,
             "unit": "instructions"
           },
           {
