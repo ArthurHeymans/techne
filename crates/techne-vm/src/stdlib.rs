@@ -538,8 +538,12 @@ fn parse_args(vm: &mut Vm, args: usize, _: usize) -> R {
     while i < rest.len() {
         let x = rest[i];
         if x.is_keyword() {
-            let k =
-                keywords.iter().position(|k| *k == x).ok_or_else(|| Error::new(format!("{name}: unknown keyword argument {}", repr(x))))?;
+            // Naming the ones it takes saves a guess, or a look at its help.
+            let k = keywords.iter().position(|k| *k == x).ok_or_else(|| {
+                let takes =
+                    if keywords.is_empty() { "none".to_string() } else { keywords.iter().map(|k| repr(*k)).collect::<Vec<_>>().join(" ") };
+                Error::new(format!("{name}: unknown keyword argument {}; it takes {takes}", repr(x)))
+            })?;
             let v = rest.get(i + 1).ok_or_else(|| Error::new(format!("{name}: missing value for keyword {}", repr(x))))?;
             out[nopt + k] = *v;
             i += 2;
@@ -1129,9 +1133,9 @@ pub fn install(vm: &mut Vm) {
         "(string-split string [separator])" => string_split;
         /// Return the STRINGS joined, with SEPARATOR (a space by default) between.
         "(string-join strings [separator])" => string_join;
-        /// Return the first index of PART in STRING between character START and END, or #f.
+        /// Search STRING for PART: return the first index of it between character START and END, or #f.
         "(string-contains string part [start] [end])" => string_contains;
-        /// Return the index of the first CHAR in STRING, or #f.
+        /// Search STRING for CHAR: return the index of the first, or #f.
         "(string-index string char)" => string_index;
         /// Return STRING with every occurrence of OLD replaced by NEW.
         "(string-replace string old new)" => string_replace;

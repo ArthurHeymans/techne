@@ -26,6 +26,8 @@
     (expect #f (tool-ref (tool-ref (tool-process-result (tool-run p "true" '())) 'stdout) 'handle))
     (expect #t (fails (lambda () (tool-run p "true" '() #:keep 0))))
     (expect #t (fails (lambda () (tool-run p "true" '() #:keep 1048577))))
+    ;; #t keeps the most.
+    (expect 6 (tool-ref (tool-ref (tool-process-result (tool-run p "seq" '("1" "3") #:keep #t)) 'stdout) 'kept))
     ;; Both streams at their limit of four-byte characters keep both handles.
     (define wide (tool-process-result
                    (tool-run p "sh" '("-c" "s=😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀; s=$s$s$s$s$s$s$s$s; s=$s$s$s$s$s$s$s$s; s=$s$s$s$s$s$s$s$s; s=$s$s$s$s$s$s$s$s; s=$s$s$s$s$s$s$s$s; s=$s$s; printf %s $s; printf %s $s >&2")
@@ -48,6 +50,15 @@
     (expect 29 (tool-ref (car (tool-ref (tool-find p (tool-ref r 'stdout) "29") 'items)) 'line))
     (expect "oops\n" (tool-ref (tool-expand p (tool-ref r 'stderr)) 'text))
     (expect "3\n" (tool-ref (tool-lines p (tool-ref r 'stdout) #:from 3 #:lines 1) 'text))
+    ;; Context: the lines after a hit, as tool-check's, cut at the end.
+    (define with-context (car (tool-ref (tool-find p (tool-ref r 'stdout) "17" #:context 2) 'items)))
+    (expect '(17 "17\n18\n19" #f) (map (lambda (k) (tool-ref with-context k)) '(line text context-truncated)))
+    (expect "17\n18\n19\n" (tool-ref (tool-expand p (tool-ref with-context 'handle)) 'text))
+    (expect '("29\n30" #t)
+            (map (lambda (k) (tool-ref (car (tool-ref (tool-find p (tool-ref r 'stdout) "29" #:context 3) 'items)) k))
+                 '(text context-truncated)))
+    (expect "tool-find: #:context must be an integer from 0 to 40, not 41"
+            (message (lambda () (tool-find p (tool-ref r 'stdout) "29" #:context 41))))
     ;; A result holds two streams; a job is not output; an unkept stream has no handle.
     (expect #t (and (string-contains (message (lambda () (tool-find p r "29"))) "(tool-ref RESULT 'stdout)") #t))
     ;; With one stream written, the result stands for it.
@@ -121,7 +132,12 @@
     (expect '(1 0) (map (lambda (k) (tool-ref ok k)) '(total passing)))
     ;; Techne's own test.scm says FAIL NAME.
     (expect 1 (tool-ref (tool-ref (tool-check p "sh" '("-c" "echo 'FAIL some case #2'; exit 1")) 'hits) 'total))
-    (expect #t (fails (lambda () (tool-check p "true" '() #:passing '("")))))))
+    (expect #t (fails (lambda () (tool-check p "true" '() #:passing '("")))))
+    ;; A run of no test passes, said so: a filter matching no name.
+    (define none (tool-check p "sh" '("-c" "echo 'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out'")))
+    (expect #t (and (string-contains (tool-ref (tool-ref none 'hits) 'note) "no test ran") #t))
+    (expect #t (and (string-contains (tool-show none) "[no test ran:") #t))
+    (expect #f (tool-ref (tool-ref (tool-check p "sh" '("-c" "echo 'test result: ok. 1 passed; 0 failed;'")) 'hits) 'note))))
 
 (with-tool-project "timeout, wait and check" (quote ())
   (lambda (root p)

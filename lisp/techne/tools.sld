@@ -5,7 +5,7 @@
           tool-search tool-symbols tool-read-symbol tool-cite tool-edit! tool-refresh!
           tool-discover tool-describe tool-ref tool-batch tool-help
           tool-run tool-process-result tool-process-done? tool-process-cancel!
-          tool-find tool-lines tool-apply! tool-show tool-stamp tool-check)
+          tool-find tool-lines tool-apply! tool-show tool-stamp tool-check tool-names-like)
   (import (techne) (techne languages))
   (begin
     (define (tool-ref reply key)
@@ -146,13 +146,16 @@ definition queries. Unsupported languages are an error, not guessed symbols."
 
     (define (tool-read-symbol project path name #:chars [chars 8000])
       "Read the single definition NAME in PATH of PROJECT, within CHARS.
-CHARS is 1 to 16000. An absent or ambiguous name is an error. A name
-defined more than once is refused with where each definition is, its
-kind and scope and the handle to read it with `tool-expand`."
+CHARS is 1 to 16000. An absent or ambiguous name is an error; an absent
+one says where under PATH's directory NAME is defined, if it is (a
+method in another file of its module). A name defined more than once is
+refused with where each definition is, its kind and scope and the handle
+to read it with `tool-expand`."
       (let* ((reply (tool-symbols project path #:name name #:limit 5))
              (items (tool-ref reply 'items)) (total (tool-ref reply 'total)))
         (cond ((= total 0)
                (error (string-append "tool-read-symbol: nothing named " name " is defined in " path
+                                     (%defined-elsewhere project path name)
                                      "; (tool-symbols project " (%written path) ") lists what is")))
               ((> total 1)
                (error (string-append
@@ -169,6 +172,73 @@ kind and scope and the handle to read it with `tool-expand`."
                            "")))))
         (cons (list (quote complete) (tool-ref reply (quote complete)))
               (tool-expand project (tool-ref (car items) (quote handle)) #:chars chars))))
+
+    ;; Where under PATH's directory NAME is defined, but not in PATH: the
+    ;; definitions enclosing a search's hits for it, three at most, said
+    ;; as the rest of an error message; "" for none. A search that fails
+    ;; is no answer: it must not hide the error it adds to.
+    (define (%defined-elsewhere project path name)
+      (let* ((parts (string-split path "/"))
+             (dir (if (null? (cdr parts)) "" (string-append (string-join (reverse (cdr (reverse parts))) "/") "/")))
+             (hits (guard (e (#t '())) (tool-ref (tool-search project name #:prefix dir #:limit 50) 'items)))
+             (found (delete-duplicates
+                     (filter-map (lambda (hit)
+                                   (let ((e (tool-ref hit 'enclosing)))
+                                     (and e (equal? (tool-ref e 'name) name) (not (equal? (tool-ref e 'path) path))
+                                          (list (tool-ref e 'path) (tool-ref e 'line) (tool-ref e 'kind)))))
+                                 hits))))
+        (if (null? found)
+            ""
+            (string-append "; it is in "
+                           (string-join (map (lambda (f) (string-append (car f) ":" (number->string (cadr f)) " (" (caddr f) ")"))
+                                             (take found (min 3 (length found))))
+                                        ", ")
+                           ": (tool-read-symbol project " (%written (car (car found))) " " (%written name) ")"))))
+
+    (define (tool-names-like name #:module [module "user"] #:limit [limit 5])
+      "Return at most LIMIT names defined in MODULE like NAME, likest first.
+A name is like NAME when it is one or two letters away from it, or
+shares two or more of its words (between hyphens). LIMIT is 1 to 50.
+The CLI says them of an unbound variable. For what a binding does
+rather than what it is called, `tool-discover`."
+      (set! limit (%at-most limit 50))
+      (%count limit 50 "tool-names-like" "#:limit")
+      (let* ((name (if (symbol? name) (symbol->string name) name))
+             (words (lambda (s) (remove (lambda (w) (string=? w "")) (string-split s "-"))))
+             (mine (words name))
+             (scored
+              (filter-map
+               (lambda (binding)
+                 (let* ((other (symbol->string (car binding)))
+                        (near (and (>= (string-length name) 4) (<= (abs (- (string-length name) (string-length other))) 2)
+                                   (%distance name other 2)))
+                        (shared (count (lambda (w) (member w mine)) (delete-duplicates (words other)))))
+                   (and (not (string=? other name))
+                        (or near (>= shared 2))
+                        (list (or near 3) (- shared) (string-length other) other))))
+               (defined-names module)))
+             (sorted (sort scored (lambda (a b)
+                                    (let loop ((a a) (b b))
+                                      (cond ((null? (cdr a)) (string<? (car a) (car b)))
+                                            ((= (car a) (car b)) (loop (cdr a) (cdr b)))
+                                            (else (< (car a) (car b)))))))))
+        (map (lambda (s) (string->symbol (cadddr s))) (take sorted (min limit (length sorted))))))
+
+    ;; The edit distance between A and B if at most MOST, else #f: one row
+    ;; of the table at a time.
+    (define (%distance a b most)
+      (let* ((n (string-length a)) (m (string-length b))
+             (row (list->vector (iota (+ m 1)))))
+        (let loop ((i 1))
+          (if (> i n)
+              (and (<= (vector-ref row m) most) (vector-ref row m))
+              (let ((next (make-vector (+ m 1) i)))
+                (do ((j 1 (+ j 1))) ((> j m))
+                  (vector-set! next j (min (+ 1 (vector-ref row j)) (+ 1 (vector-ref next (- j 1)))
+                                           (+ (vector-ref row (- j 1))
+                                              (if (char=? (string-ref a (- i 1)) (string-ref b (- j 1))) 0 1)))))
+                (set! row next)
+                (loop (+ i 1)))))))
 
     (define (tool-cite project path #:from [from 1] #:to [to from] #:revision [revision #f])
       "Check citation line bounds and optionally REVISION of PATH in PROJECT.
@@ -456,13 +526,15 @@ drain concurrently, even after their retained text is full. The current scope
 owns the process. Wait with `tool-process-result`, or cancel explicitly;
 this does not run a shell unless PROGRAM is a shell. ENVIRONMENT is a
 list of (name . value) strings added to the inherited environment.
-KEEP, 1 to 1048576 characters, also keeps each stream's first KEEP
-characters whole: the result then gives each stream a snapshot handle,
-for `tool-find`, `tool-expand` and `tool-show`, in PROJECT's snapshot
+KEEP, 1 to 1048576 characters, #t for that most, also keeps each
+stream's first KEEP characters whole: the result then gives each
+stream a snapshot handle, for `tool-find`, `tool-expand` and
+`tool-show`, in PROJECT's snapshot
 cache (16 MiB, which both fit in; older handles are evicted first).
 TIMEOUT, seconds up to a day, kills its process group if it has not
 exited by then; its result says timed-out."
       (%count retain 16000 "tool-run" "#:retain")
+      (when (eq? keep #t) (set! keep %keep-limit))
       (when keep (%count keep %keep-limit "tool-run" "#:keep"))
       (when timeout (%seconds timeout "tool-run" "#:timeout" "for no timeout"))
       (unless (and (list? environment)
@@ -543,7 +615,7 @@ says its own timeout killed it."
       (process-kill (%job-process job))
       (tool-process-result job))
 
-    (define (tool-find project handle query #:limit [limit 8] #:offset [offset 0] #:whole [whole #f])
+    (define (tool-find project handle query #:limit [limit 8] #:offset [offset 0] #:whole [whole #f] #:context [context 0])
       "Find lines containing literal QUERY in PROJECT's snapshot HANDLE.
 HANDLE is any reply's handle, or the reply itself: a file read, a search
 hit, or a process stream kept with `tool-run` #:keep, such as
@@ -554,8 +626,12 @@ one. Return at most LIMIT items, 1 to 50 (more gives
 per line. A handle names a region: a read's covers the lines read, a
 hit's its line. Outside counts matching lines of the snapshot outside
 it; WHOLE #t searches the whole snapshot, all of the file it was read from.
+CONTEXT, 0 to 40, adds that many lines after each hit, within what is
+searched, as `tool-check` does; its handle then covers them.
 Unlike `tool-search`, this reads the snapshot, not the disk."
-      (%response (%tool-find project handle query (%at-most limit 50) offset whole)))
+      (unless (and (integer? context) (exact? context) (<= 0 context 40))
+        (error (string-append "tool-find: #:context must be an integer from 0 to 40, not " (%written context))))
+      (%response (%tool-find project handle query (%at-most limit 50) offset whole context)))
 
     (define (tool-lines project handle #:from [from 1] #:lines [lines 40] #:chars [chars 8000])
       "Read LINES lines, 1 to 200, from line FROM of PROJECT's snapshot HANDLE.
@@ -603,7 +679,10 @@ shows when nothing matched and it failed. TIMEOUT and ENVIRONMENT are
 `tool-run`'s. A matching line containing any of PASSING, by default a
 test binary's `test result: ok` summary, is listed only when no other
 line matched: else it is counted in passing, not total, so that
-failures are not crowded out. PASSING '() lists them all."
+failures are not crowded out. PASSING '() lists them all. When every
+test binary's summary says 0 passed and 0 failed, hits has a note
+saying no test ran: the status is still 0, as cargo's for a name filter
+that matches no test."
       (set! limit (%at-most limit 50))
       (%count limit 50 "tool-check" "#:limit")
       (unless (and (integer? context) (exact? context) (<= 0 context 40))
@@ -660,6 +739,11 @@ failures are not crowded out. PASSING '() lists them all."
                                              (car m) line (+ line (max whole 1) -1))
                                        acc)))))))
              (items (map car shown))
+             ;; A test run that ran nothing passes: a filter matching no
+             ;; test's name, say. Said, not failed.
+             (summaries (filter (lambda (m) (string-contains (tool-ref (cddr m) 'text) "test result:")) all-matching))
+             (ran-none (and (pair? summaries)
+                            (every (lambda (m) (string-contains (tool-ref (cddr m) 'text) " 0 passed; 0 failed;")) summaries)))
              ;; Some matching line is in no item: what each returned whole.
              (more-hits (not (every (lambda (m)
                                       (any (lambda (s) (and (eq? (cadr s) (car m)) (<= (caddr s) (cadr m) (cadddr s)))) shown))
@@ -667,7 +751,10 @@ failures are not crowded out. PASSING '() lists them all."
         (%response
           `((program ,program) (status ,(tool-ref r 'status)) (timed-out ,(tool-ref r 'timed-out))
             (hits ((items ,items) (total ,(length matching)) (complete ,(not lost))
-                   (truncated ,(or more-hits lost)) (next #f) (passing ,set-aside)))
+                   (truncated ,(or more-hits lost)) (next #f) (passing ,set-aside)
+                   ,@(if ran-none
+                         '((note "no test ran: every summary says 0 passed and 0 failed; does a filter match no test name?"))
+                         '())))
             (lost ,lost)
             (stdout ((handle ,(tool-ref (tool-ref r 'stdout) 'handle)) (characters ,(tool-ref (tool-ref r 'stdout) 'characters))
                      (tail ,(tool-ref (tool-ref r 'stdout) 'text))))

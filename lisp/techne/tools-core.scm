@@ -204,19 +204,37 @@
 ;;; hit's line, or a process's kept output; with WHOLE, all its snapshot.
 ;;; A region's reply counts the matching lines outside it: a read of one
 ;;; line that finds nothing says what the rest of the file holds.
-(define (%tool-find p handle query limit offset whole)
+;;; With CONTEXT, an item's text has the CONTEXT lines after its own,
+;;; before B, each clipped as a preview is, and its handle covers them.
+(define (%tool-find p handle query limit offset whole [context 0])
   (%count limit 50 "tool-find" "#:limit") (%offset offset)
   (when (string=? query "") (error "tool-find: query must not be empty"))
   (let* ((found (%snapshot-at p handle "tool-find"))
          (s (car found)) (source (%source s)) (size (string-length source))
          (a (if whole 0 (cadr found))) (b (if whole size (caddr found)))
          (items '()) (shown 0) (total 0))
+    (define (with-context item start end)
+      (let loop ((i 0) (at end))
+        (if (or (= i context) (>= at b))
+            (if (= at end)
+                item
+                (let ((after (map (lambda (l) (%clip l 240))
+                                  (string-split (substring source end (if (char=? (string-ref source (- at 1)) #\newline) (- at 1) at))
+                                                "\n"))))
+                  (map (lambda (e)
+                         (case (car e)
+                           ((text) (list 'text (string-join (cons (cadr e) after) "\n")))
+                           ((handle) (list 'handle (%handle p s start at)))
+                           (else e)))
+                       (append item `((context-truncated ,(< i context)))))))
+            (let ((nl (%index source "\n" at)))
+              (loop (+ i 1) (if (and nl (< nl b)) (+ nl 1) b))))))
     (%each-line source a b
       (lambda (body line start end)
         (let ((hit (%index body query 0)))
           (when hit
             (when (and (>= total offset) (< shown limit))
-              (set! items (cons (%line-item p s body line hit start end) items))
+              (set! items (cons (with-context (%line-item p s body line hit start end) start end) items))
               (set! shown (+ shown 1)))
             (set! total (+ total 1))))))
     (let ((next (+ offset shown))
@@ -466,7 +484,8 @@
 (define (%show-items reply)
   (let* ((items (tool-ref reply 'items)) (shown (%show-runs items))
          (notes (filter-map (lambda (x) x)
-                  (list (and (tool-ref reply 'ignored)
+                  (list (tool-ref reply 'note)
+                        (and (tool-ref reply 'ignored)
                              (string-append "ignore rules (.gitignore, .ignore) leave these files out of the project; "
                                             "named by the prefix, they were walked without them"))
                         (let ((outside (tool-ref reply 'outside)))
