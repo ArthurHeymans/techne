@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796739501960,
+  "lastUpdate": 1796739503919,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -74132,6 +74132,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 406386047,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 109528,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "421884dca2e10293b2e955fb909e2980262cb1a4",
+          "message": "Merge pull request #441 from ArthurHeymans/tools/session-scope-and-hints\n\nKeep tool sessions alive and make tool errors say what to try",
+          "timestamp": "2026-12-08T14:59:07+01:00",
+          "tree_id": "4efcf387d77563ef5ca7e82de9900565a2b9a162",
+          "url": "https://github.com/ArthurHeymans/techne/commit/421884dca2e10293b2e955fb909e2980262cb1a4"
+        },
+        "date": 1796739503864,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 473615592,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 406388371,
             "unit": "instructions"
           },
           {
