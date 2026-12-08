@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796740252160,
+  "lastUpdate": 1796740254341,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -74485,6 +74485,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor Lisp loaded",
             "value": 109528,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "61f98d5f6af6f9c310756605e3b73c5d83755215",
+          "message": "Merge pull request #390 from ArthurHeymans/editor/remote-project-search\n\nSearch remote projects from the editor",
+          "timestamp": "2026-12-08T15:13:36+01:00",
+          "tree_id": "ff506fe643d42eac00a20f155f0edb90b91bf059",
+          "url": "https://github.com/ArthurHeymans/techne/commit/61f98d5f6af6f9c310756605e3b73c5d83755215"
+        },
+        "date": 1796740254260,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 478891867,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 411666070,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 111523,
             "unit": "data"
           }
         ]
