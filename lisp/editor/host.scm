@@ -243,10 +243,10 @@ what the mode line segments say of the buffer."
 That is (line-numbers eob-marker language word-wrap truncate-lines
 report-pointer).
 LANGUAGE the syntax language to colour it by, or #f for none (never
-without `syntax-highlight'; the mode's `syntax-language' first, then
-the file's name)."
+without `syntax-highlight' or past `syntax-max-size'; the mode's
+`syntax-language' first, then the file's name)."
   (let* ((b (document-buffer (view-document view))) (opts (buffer-display-options b)))
-    (list (vector-ref opts 0) (vector-ref opts 1) (and (vector-ref opts 2) (buffer-language b))
+    (list (vector-ref opts 0) (vector-ref opts 1) (and (vector-ref opts 2) (buffer-parsed-language b #:limit (vector-ref opts 6)))
           (vector-ref opts 3) (vector-ref opts 4) (and (vector-ref opts 5) (not (sget s 'transient)) (not (sget s 'private-key))))))
 
 (define (echo-line s)

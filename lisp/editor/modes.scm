@@ -148,7 +148,7 @@ input."
 ;; The minor modes' names, sorted, found again once modes change: the
 ;; modes on in a buffer are asked for on every key.
 (define %minor-names #f)
-;; The six display options are requested together on every snapshot. Registry
+;; The display options are requested together on every snapshot. Registry
 ;; changes (including scope teardown) invalidate inherited values; buffer-local
 ;; settings clear the buffer's cache, and the cache key includes its mode.
 (define %display-generation 0)
@@ -800,7 +800,8 @@ file path)."
 (define (buffer-display-options b)
   "Return a vector of the resolved display options of buffer B.
 In order: line numbers, end marker, syntax highlighting, word wrapping,
-truncation and pointer reporting. With B false, return global values."
+truncation, pointer reporting and the syntax size limit. With B false,
+return global values."
   (let ((cached (and b (buffer-display-cache b)))
         (mode (and b (buffer-mode b)))
         (ps-gen (project-settings-generation)))
@@ -810,7 +811,8 @@ truncation and pointer reporting. With B false, return global values."
              (eq? mode (vector-ref cached 2)))
         (vector-copy (vector-ref cached 3))
         (let ((values (vector (option b 'line-numbers) (option b 'eob-marker) (option b 'syntax-highlight)
-                              (option b 'word-wrap) (option b 'truncate-lines) (option b 'report-pointer))))
+                              (option b 'word-wrap) (option b 'truncate-lines) (option b 'report-pointer)
+                              (option b 'syntax-max-size))))
           (when b (set-buffer-display-cache! b (vector %display-generation ps-gen mode (vector-copy values))))
           values))))
 
@@ -1173,6 +1175,15 @@ layers; which language is the buffer's is `syntax-language'."
 (`define-language'). A mode for one language sets this, as
 scheme-mode does, so buffers without a file are coloured too."
   #:type '(or (one-of #f) symbol)
+  #:directory-safe #t)
+
+(define-option syntax-max-size (* 16 1024 1024)
+  "The most bytes of text whose syntax is parsed, or #f for no limit.
+A longer buffer is left plain and commands moving by its syntax tree
+say so, as Emacs's `treesit-max-buffer-size'. A big first parse runs
+off the editor's thread, so a higher limit costs mostly memory, some 16
+bytes for each byte, and a longer wait for the first colours."
+  #:type '(or (one-of #f) natural)
   #:directory-safe #t)
 
 ;;; Formatting options: safe for `.editorconfig` and `.techne.scm`.

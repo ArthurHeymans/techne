@@ -93,7 +93,7 @@
       "is_macro": false
     },
     "buffer-projections": {
-      "description": "(buffer-projections doc from to)  procedure, @lisp@/editor/modes.scm:1060\n\nReturn how the modes of DOC's buffer lay out its text from FROM to TO.\nEach is (hang LINE AT), the line starting at LINE wrapping under the\ncharacter at AT, its wrapped lines starting where that character does\n(a list item's under its text, not its bullet); or (block AT IMAGE),\nIMAGE (`image-load') shown as a block of its own above the line AT is\non, fitted to the pane's width. A frontend that cannot draw one\nignores it: a terminal shows no images.",
+      "description": "(buffer-projections doc from to)  procedure, @lisp@/editor/modes.scm:1062\n\nReturn how the modes of DOC's buffer lay out its text from FROM to TO.\nEach is (hang LINE AT), the line starting at LINE wrapping under the\ncharacter at AT, its wrapped lines starting where that character does\n(a list item's under its text, not its bullet); or (block AT IMAGE),\nIMAGE (`image-load') shown as a block of its own above the line AT is\non, fitted to the pane's width. A frontend that cannot draw one\nignores it: a terminal shows no images.",
       "is_macro": false
     },
     "buffer-state": {
@@ -769,7 +769,7 @@
       "is_macro": false
     },
     "explain-key": {
-      "description": "(explain-key s keys state)  procedure, @lisp@/editor/modes.scm:998\n\nReturn what binds KEYS in session S and input STATE, the winner first.\nKEYS is a list of keys. Each is (source binding): BINDING a command's\nname or a keymap, a prefix; SOURCE where it is bound, as\n`keymap-sources` names it. The first is what KEYS do; the others are\nshadowed by it.",
+      "description": "(explain-key s keys state)  procedure, @lisp@/editor/modes.scm:1000\n\nReturn what binds KEYS in session S and input STATE, the winner first.\nKEYS is a list of keys. Each is (source binding): BINDING a command's\nname or a keymap, a prefix; SOURCE where it is bound, as\n`keymap-sources` names it. The first is what KEYS do; the others are\nshadowed by it.",
       "is_macro": false
     },
     "explain-option": {
@@ -981,7 +981,7 @@
       "is_macro": false
     },
     "keymap-sources": {
-      "description": "(keymap-sources s state)  procedure, @lisp@/editor/modes.scm:979\n\nReturn the keymaps keys are looked up in, in session S and STATE.\nSTATE is `chord` or `normal`; see the comment above for the order.",
+      "description": "(keymap-sources s state)  procedure, @lisp@/editor/modes.scm:981\n\nReturn the keymaps keys are looked up in, in session S and STATE.\nSTATE is `chord` or `normal`; see the comment above for the order.",
       "is_macro": false
     },
     "keymap?": {
@@ -1221,7 +1221,7 @@
       "is_macro": false
     },
     "make-rich-buffer!": {
-      "description": "(make-rich-buffer! name #:mode (mode (quote rich-mode)) #:state (state (make-hash-table)))  procedure, @lisp@/editor/rich.scm:448\n\nReturn a new buffer NAME for rich text, in MODE.\nMODE is `rich-mode' or one extending it. STATE is a table the buffer\nkeeps; `rich-present!' adds its own entries.",
+      "description": "(make-rich-buffer! name #:mode (mode (quote rich-mode)) #:state (state (make-hash-table)))  procedure, @lisp@/editor/rich.scm:454\n\nReturn a new buffer NAME for rich text, in MODE.\nMODE is `rich-mode' or one extending it. STATE is a table the buffer\nkeeps; `rich-present!' adds its own entries.",
       "is_macro": false
     },
     "make-rpc-framer": {
@@ -1337,7 +1337,7 @@
       "is_macro": false
     },
     "mode-on?": {
-      "description": "(mode-on? s name)  procedure, @lisp@/editor/modes.scm:948\n\nReturn #t if the minor mode NAME is on in the focused buffer of S.",
+      "description": "(mode-on? s name)  procedure, @lisp@/editor/modes.scm:950\n\nReturn #t if the minor mode NAME is on in the focused buffer of S.",
       "is_macro": false
     },
     "mode-parent": {
@@ -1369,11 +1369,11 @@
       "is_macro": false
     },
     "node-at": {
-      "description": "(node-at b from #:to (to from) #:named (named #f))  procedure, @lisp@/editor/syntax.scm:138\n\nReturn the smallest syntax node of buffer B holding FROM to TO.\nOnly named nodes when NAMED; #f when there is none.",
+      "description": "(node-at b from #:to (to from) #:named (named #f))  procedure, @lisp@/editor/syntax.scm:149\n\nReturn the smallest syntax node of buffer B holding FROM to TO.\nOnly named nodes when NAMED; #f when there is none.",
       "is_macro": false
     },
     "node-children": {
-      "description": "(node-children b n)  procedure, @lisp@/editor/syntax.scm:147\n\nReturn the children of the syntax node N of buffer B, in order.",
+      "description": "(node-children b n)  procedure, @lisp@/editor/syntax.scm:158\n\nReturn the children of the syntax node N of buffer B, in order.",
       "is_macro": false
     },
     "node-close": {
@@ -1397,7 +1397,7 @@
       "is_macro": false
     },
     "node-end": {
-      "description": "(node-end n)  procedure, @lisp@/editor/syntax.scm:130\n\nReturn where the syntax node N ends.",
+      "description": "(node-end n)  procedure, @lisp@/editor/syntax.scm:139\n\nReturn where the syntax node N ends.",
       "is_macro": false
     },
     "node-eval": {
@@ -1433,7 +1433,7 @@
       "is_macro": false
     },
     "node-kind": {
-      "description": "(node-kind n)  procedure, @lisp@/editor/syntax.scm:128\n\nReturn the kind of the syntax node N, a string.",
+      "description": "(node-kind n)  procedure, @lisp@/editor/syntax.scm:137\n\nReturn the kind of the syntax node N, a string.",
       "is_macro": false
     },
     "node-lost": {
@@ -1441,11 +1441,11 @@
       "is_macro": false
     },
     "node-named?": {
-      "description": "(node-named? n)  procedure, @lisp@/editor/syntax.scm:131\n\nReturn #t if the syntax node N is named, not a token.",
+      "description": "(node-named? n)  procedure, @lisp@/editor/syntax.scm:140\n\nReturn #t if the syntax node N is named, not a token.",
       "is_macro": false
     },
     "node-parent": {
-      "description": "(node-parent b n)  procedure, @lisp@/editor/syntax.scm:143\n\nReturn the parent of the syntax node N of buffer B, or #f.",
+      "description": "(node-parent b n)  procedure, @lisp@/editor/syntax.scm:154\n\nReturn the parent of the syntax node N of buffer B, or #f.",
       "is_macro": false
     },
     "node-process": {
@@ -1461,7 +1461,7 @@
       "is_macro": false
     },
     "node-start": {
-      "description": "(node-start n)  procedure, @lisp@/editor/syntax.scm:129\n\nReturn where the syntax node N starts.",
+      "description": "(node-start n)  procedure, @lisp@/editor/syntax.scm:138\n\nReturn where the syntax node N starts.",
       "is_macro": false
     },
     "node-transport-pid": {
@@ -1601,7 +1601,7 @@
       "is_macro": false
     },
     "option": {
-      "description": "(option where name)  procedure, @lisp@/editor/modes.scm:874\n\nReturn the value of the option NAME at WHERE, performing no I/O.\nWHERE may be a buffer, a `settings-context`, an `execution-site`, a\ndirectory string, or `#f` for global settings only.",
+      "description": "(option where name)  procedure, @lisp@/editor/modes.scm:876\n\nReturn the value of the option NAME at WHERE, performing no I/O.\nWHERE may be a buffer, a `settings-context`, an `execution-site`, a\ndirectory string, or `#f` for global settings only.",
       "is_macro": false
     },
     "option-directory-safe": {
@@ -1609,7 +1609,7 @@
       "is_macro": false
     },
     "option-json-overlay": {
-      "description": "(option-json-overlay where name)  procedure, @lisp@/editor/modes.scm:840\n\nReturn the composed JSON-object overlay for option NAME at WHERE.\nPreserves `json-unset` tombstones so callers such as LSP configuration can\noverlay the result onto a server base dict via `json-object-overlay`.\nPerforms no I/O.",
+      "description": "(option-json-overlay where name)  procedure, @lisp@/editor/modes.scm:842\n\nReturn the composed JSON-object overlay for option NAME at WHERE.\nPreserves `json-unset` tombstones so callers such as LSP configuration can\noverlay the result onto a server base dict via `json-object-overlay`.\nPerforms no I/O.",
       "is_macro": false
     },
     "option-merge": {
@@ -1989,7 +1989,7 @@
       "is_macro": false
     },
     "register-mode-line-segment!": {
-      "description": "(register-mode-line-segment! name proc)  procedure, @lisp@/editor/modes.scm:910\n\nShow (PROC buffer) in the mode line of the buffer's panes, as NAME.\nPROC returns a string, or #f for nothing. Segments are shown in the\norder of their names; one that fails shows nothing.",
+      "description": "(register-mode-line-segment! name proc)  procedure, @lisp@/editor/modes.scm:912\n\nShow (PROC buffer) in the mode line of the buffer's panes, as NAME.\nPROC returns a string, or #f for nothing. Segments are shown in the\norder of their names; one that fails shows nothing.",
       "is_macro": false
     },
     "register-option!": {
@@ -2065,15 +2065,15 @@
       "is_macro": false
     },
     "rich-present!": {
-      "description": "(rich-present! b blocks)  procedure, @lisp@/editor/rich.scm:400\n\nShow the rich text BLOCKS in buffer B, a buffer of `make-rich-buffer!'.\nA row showing the same place of its document as before keeps its key,\nso a caret on it stays. Pictures load in the background when their rows\nare shown, and show when they have.",
+      "description": "(rich-present! b blocks)  procedure, @lisp@/editor/rich.scm:406\n\nShow the rich text BLOCKS in buffer B, a buffer of `make-rich-buffer!'.\nA row showing the same place of its document as before keeps its key,\nso a caret on it stays. Pictures load in the background when their rows\nare shown, and show when they have.",
       "is_macro": false
     },
     "rich-splice!": {
-      "description": "(rich-splice! b start count units)  procedure, @lisp@/editor/rich.scm:352\n\nShow UNITS in buffer B in place of its COUNT units from index START.\nB is a buffer of `make-rich-buffer!'; UNITS are as `rich-units' gives\nthem. Only their rows are made: the others stay as they are. A row\nshowing the same place of its document as a row replaced takes its key,\nso a caret on it stays.",
+      "description": "(rich-splice! b start count units)  procedure, @lisp@/editor/rich.scm:358\n\nShow UNITS in buffer B in place of its COUNT units from index START.\nB is a buffer of `make-rich-buffer!'; UNITS are as `rich-units' gives\nthem. Only their rows are made: the others stay as they are. A row\nshowing the same place of its document as a row replaced takes its key,\nso a caret on it stays.",
       "is_macro": false
     },
     "rich-units": {
-      "description": "(rich-units blocks)  procedure, @lisp@/editor/rich.scm:323\n\nReturn the units of the rich text BLOCKS, for `rich-splice!'.\nEach top-level block is one, each item of a top-level list another.",
+      "description": "(rich-units blocks)  procedure, @lisp@/editor/rich.scm:329\n\nReturn the units of the rich text BLOCKS, for `rich-splice!'.\nEach top-level block is one, each item of a top-level list another.",
       "is_macro": false
     },
     "row": {
@@ -2361,71 +2361,71 @@
       "is_macro": false
     },
     "syntax-capture-names": {
-      "description": "(syntax-capture-names name)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1057\n\nReturn the capture names of the highlight queries of the syntax\nlanguage NAME, or #f when there is no such language.",
+      "description": "(syntax-capture-names name)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1043\n\nReturn the capture names of the highlight queries of the syntax\nlanguage NAME, or #f when there is no such language.",
       "is_macro": false
     },
     "syntax-captures": {
-      "description": "(syntax-captures b query #:from (from 0) #:to (to (document-length (buffer-document b))))  procedure, @lisp@/editor/syntax.scm:151\n\nReturn the captures of QUERY, a query's text, over buffer B's tree.\nEach is (capture start end), between FROM and TO, in order.",
+      "description": "(syntax-captures b query #:from (from 0) #:to (to (document-length (buffer-document b))))  procedure, @lisp@/editor/syntax.scm:162\n\nReturn the captures of QUERY, a query's text, over buffer B's tree.\nEach is (capture start end), between FROM and TO, in order.",
       "is_macro": false
     },
     "syntax-check-language": {
-      "description": "(syntax-check-language grammar highlights definitions)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1050\n\nCheck that GRAMMAR, one of `syntax-grammars`, compiles its\nHIGHLIGHTS and DEFINITIONS queries, each the text of one or #f:\nraise the error of one that does not.",
+      "description": "(syntax-check-language grammar highlights definitions)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1036\n\nCheck that GRAMMAR, one of `syntax-grammars`, compiles its\nHIGHLIGHTS and DEFINITIONS queries, each the text of one or #f:\nraise the error of one that does not.",
       "is_macro": false
     },
     "syntax-define-language!": {
-      "description": "(syntax-define-language! name grammar highlights last-wins)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1044\n\nDefine the syntax language NAME, a string, parsed with GRAMMAR,\none of `syntax-grammars`. HIGHLIGHTS is the text of its\nhighlight queries, or #f for the grammar's own; of the patterns\nmatching a node, the last wins it if LAST-WINS, else the first.\nA query that does not compile is an error.",
+      "description": "(syntax-define-language! name grammar highlights last-wins)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1030\n\nDefine the syntax language NAME, a string, parsed with GRAMMAR,\none of `syntax-grammars`. HIGHLIGHTS is the text of its\nhighlight queries, or #f for the grammar's own; of the patterns\nmatching a node, the last wins it if LAST-WINS, else the first.\nA query that does not compile is an error.",
       "is_macro": false
     },
     "syntax-down": {
-      "description": "(syntax-down document language from forward)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1089\n\nReturn where `down-list` goes from FROM in DOCUMENT's tree in\nLANGUAGE: into the first node after FROM that holds others, past\nits opening token (or to its first child), or with FORWARD #f\ninto the last one before FROM, before its closing. Return #f\nwhen there is none. The search is the tree's, not one call per\nnode: a big file with no list in it answers at once.",
+      "description": "(syntax-down document language from forward)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1075\n\nReturn where `down-list` goes from FROM in DOCUMENT's tree in\nLANGUAGE: into the first node after FROM that holds others, past\nits opening token (or to its first child), or with FORWARD #f\ninto the last one before FROM, before its closing. Return #f\nwhen there is none. The search is the tree's, not one call per\nnode: a big file with no list in it answers at once.",
       "is_macro": false
     },
     "syntax-forget-language!": {
-      "description": "(syntax-forget-language! name)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1054\n\nForget the syntax language NAME and its documents' trees.",
+      "description": "(syntax-forget-language! name)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1040\n\nForget the syntax language NAME and its documents' trees.",
       "is_macro": false
     },
     "syntax-grammars": {
-      "description": "(syntax-grammars)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1038\n\nReturn the names of the grammars built in, as strings.",
+      "description": "(syntax-grammars)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1024\n\nReturn the names of the grammars built in, as strings.",
       "is_macro": false
     },
     "syntax-highlight-query": {
-      "description": "(syntax-highlight-query name)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1062\n\nReturn the text of the highlight queries of the syntax language\nNAME, its own or its grammar's, or #f when there is no such\nlanguage. The grammars' own are built in: Lisp has no other\nway to read them.",
+      "description": "(syntax-highlight-query name)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1048\n\nReturn the text of the highlight queries of the syntax language\nNAME, its own or its grammar's, or #f when there is no such\nlanguage. The grammars' own are built in: Lisp has no other\nway to read them.",
       "is_macro": false
     },
     "syntax-highlights": {
-      "description": "(syntax-highlights d name #:from (from 0) #:to (to (document-length d)))  procedure, @lisp@/editor/syntax.scm:156\n\nReturn the faces of document D's text in the language NAME.\nThey are as a buffer in NAME is coloured: (face start end), one face a\nrange, between FROM and TO, a range holding another before it. D need\nnot be shown: a document made for it (`make-document') is parsed too.",
+      "description": "(syntax-highlights d name #:from (from 0) #:to (to (document-length d)))  procedure, @lisp@/editor/syntax.scm:167\n\nReturn the faces of document D's text in the language NAME.\nThey are as a buffer in NAME is coloured: (face start end), one face a\nrange, between FROM and TO, a range holding another before it. D need\nnot be shown: a document made for it (`make-document') is parsed too,\nwhatever `syntax-max-size' says.",
       "is_macro": false
     },
     "syntax-node-at": {
-      "description": "(syntax-node-at document language from to named)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1072\n\nReturn the smallest node of DOCUMENT's tree in LANGUAGE that\nholds FROM to TO, or #f. Only named nodes when NAMED is true.",
+      "description": "(syntax-node-at document language from to named)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1058\n\nReturn the smallest node of DOCUMENT's tree in LANGUAGE that\nholds FROM to TO, or #f. Only named nodes when NAMED is true.",
       "is_macro": false
     },
     "syntax-node-child-count": {
-      "description": "(syntax-node-child-count document language node)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1137\n\nReturn how many children NODE has in DOCUMENT's tree in LANGUAGE.",
+      "description": "(syntax-node-child-count document language node)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1123\n\nReturn how many children NODE has in DOCUMENT's tree in LANGUAGE.",
       "is_macro": false
     },
     "syntax-node-child-near": {
-      "description": "(syntax-node-child-near document language node position forward)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1106\n\nReturn the child of NODE nearest POSITION in DOCUMENT's tree in\nLANGUAGE: the first starting at or after it, or with FORWARD #f\nthe last ending at or before it; #f when there is none. A node\nwith ten thousand children (a big file's top level) answers\nwithout making a list of them.",
+      "description": "(syntax-node-child-near document language node position forward)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1092\n\nReturn the child of NODE nearest POSITION in DOCUMENT's tree in\nLANGUAGE: the first starting at or after it, or with FORWARD #f\nthe last ending at or before it; #f when there is none. A node\nwith ten thousand children (a big file's top level) answers\nwithout making a list of them.",
       "is_macro": false
     },
     "syntax-node-children": {
-      "description": "(syntax-node-children document language node)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1095\n\nReturn the children of NODE in DOCUMENT's tree in LANGUAGE, in\norder, named and anonymous.",
+      "description": "(syntax-node-children document language node)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1081\n\nReturn the children of NODE in DOCUMENT's tree in LANGUAGE, in\norder, named and anonymous.",
       "is_macro": false
     },
     "syntax-node-parent": {
-      "description": "(syntax-node-parent document language node)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1079\n\nReturn the parent of NODE in DOCUMENT's tree in LANGUAGE, or #f.",
+      "description": "(syntax-node-parent document language node)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1065\n\nReturn the parent of NODE in DOCUMENT's tree in LANGUAGE, or #f.",
       "is_macro": false
     },
     "syntax-query": {
-      "description": "(syntax-query document language query from to)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1145\n\nReturn the captures of QUERY, a tree-sitter query's text, over\nFROM to TO of DOCUMENT's tree in LANGUAGE: a list of (capture\nstart end), CAPTURE the name without its @, in the order they\noccur. A query that does not compile is an error.",
+      "description": "(syntax-query document language query from to)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1131\n\nReturn the captures of QUERY, a tree-sitter query's text, over\nFROM to TO of DOCUMENT's tree in LANGUAGE: a list of (capture\nstart end), CAPTURE the name without its @, in the order they\noccur. A query that does not compile is an error.",
       "is_macro": false
     },
     "syntax-query-later": {
-      "description": "(syntax-query-later document language query from to)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1173\n\nAs `syntax-query`, on a thread of its own: the calling task waits,\nthe editor does not. For a query over the whole of a big document.",
+      "description": "(syntax-query-later document language query from to)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1159\n\nAs `syntax-query`, on a thread of its own: the calling task waits,\nthe editor does not. For a query over the whole of a big document.",
       "is_macro": false
     },
     "syntax-root": {
-      "description": "(syntax-root document language)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1066\n\nReturn the root node of DOCUMENT's tree in LANGUAGE.\nA node is (kind start end named?), KIND a string. The tree is\nparsed from the document's text as it is, if it was not.",
+      "description": "(syntax-root document language)  built-in procedure, @source@/crates/techne-editor/src/syntax.rs:1052\n\nReturn the root node of DOCUMENT's tree in LANGUAGE.\nA node is (kind start end named?), KIND a string. The tree is\nparsed from the document's text as it is, if it was not.",
       "is_macro": false
     },
     "take-target": {
@@ -2549,7 +2549,7 @@
       "is_macro": false
     },
     "toggle-mode!": {
-      "description": "(toggle-mode! s name)  procedure, @lisp@/editor/modes.scm:953\n\nTurn the minor mode NAME on or off in the focused buffer of S.",
+      "description": "(toggle-mode! s name)  procedure, @lisp@/editor/modes.scm:955\n\nTurn the minor mode NAME on or off in the focused buffer of S.",
       "is_macro": false
     },
     "traced-operation-records": {
