@@ -200,6 +200,21 @@
     (run "cargo" '("miri" "test" "-p" "techne-vm" "--lib" "vm::tests") #:environment tree)
     (run "cargo" '("miri" "test" "-p" "techne-vm" "--lib" "api::tests") #:environment tree)))
 
+;; The Kani proofs (`#[kani::proof]`) of every crate declaring cfg(kani):
+;; each harness checked for every input its assumptions allow. Kani
+;; brings its own toolchain (`cargo kani setup`).
+(define-step kani "the Kani proofs, every harness"
+  (for-each
+   (lambda (crate)
+     (cargo "kani" "-p" crate "--lib" "--jobs" "--output-format" "terse"))
+   (filter (lambda (crate)
+             (let ((manifest (string-append "crates/" crate "/Cargo.toml")))
+               (and (file-exists? manifest) (string-contains (file->string manifest) "cfg(kani)"))))
+           ;; Directories are listed with a slash after.
+           (map (lambda (entry)
+                  (if (string-suffix? "/" entry) (substring entry 0 (- (string-length entry) 1)) entry))
+                (directory-list "crates")))))
+
 ;; ----- Tiers
 
 (define tiers
@@ -208,7 +223,7 @@
     (test "CI's test job" nextest scheme gc-stress check ert doctest hostile)
     (suites "CI's suites jobs; techne ends up built without a frontend"
             suites-interp suites-jit suites-gc suites-no-ir-interp suites-no-ir-jit)
-    (nightly "the nightly fuzzers and Miri" fuzz host-api hostile-fuzz keyfuzz-nightly miri)))
+    (nightly "the nightly fuzzers, Miri and Kani" fuzz host-api hostile-fuzz keyfuzz-nightly miri kani)))
 
 ;; ----- Command line
 

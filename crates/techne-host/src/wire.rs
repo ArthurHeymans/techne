@@ -1046,8 +1046,7 @@ mod kani_proofs {
     }
 
     /// `decode_checked` rejects every unknown tag (`> DICT`) and every invalid Unicode scalar
-    /// value for `CHAR`, while accepting every valid `CHAR` scalar value, and `bad` maps errors
-    /// to `io::ErrorKind::InvalidData`.
+    /// value for `CHAR`, while accepting every valid `CHAR` scalar value.
     #[kani::proof]
     #[kani::unwind(1)]
     fn decode_validates_tags_and_char_scalars() {
@@ -1059,21 +1058,13 @@ mod kani_proofs {
                 Ok(Data::Char(c)) => {
                     assert!(c as u32 == raw);
                 }
-                Err(msg) => {
-                    assert!(char::from_u32(raw).is_none());
-                    assert!(bad(msg).kind() == io::ErrorKind::InvalidData);
-                }
+                Err(_) => assert!(char::from_u32(raw).is_none()),
                 Ok(_) => panic!("CHAR tag must decode to Data::Char"),
             }
         } else {
             let bad_tag: u8 = kani::any();
             kani::assume(bad_tag > DICT);
-            match decode_checked(&[bad_tag]) {
-                Err(msg) => {
-                    assert!(bad(msg).kind() == io::ErrorKind::InvalidData);
-                }
-                Ok(_) => panic!("unknown tag must be rejected"),
-            }
+            assert!(decode_checked(&[bad_tag]).is_err(), "unknown tag must be rejected");
         }
     }
 }

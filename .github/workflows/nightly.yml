@@ -64,6 +64,25 @@ jobs:
       - run: cargo build --release -p techne-cli --no-default-features
       - run: target/release/techne run verify.scm miri
 
+  # The Kani proofs: each harness checked for every input its assumptions
+  # allow. Kani runs on its own toolchain, which `cargo kani setup`
+  # installs through the runner's rustup.
+  kani:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: |
+          cargo install --locked kani-verifier --version 0.68.0
+          cargo kani setup
+      - run: cargo build --release -p techne-cli --no-default-features
+      - run: target/release/techne run verify.scm kani
+
   # Line coverage of the default crates by all their tests.
   coverage:
     runs-on: ubuntu-24.04
@@ -119,7 +138,7 @@ jobs:
   # failed: reported too, as is a run cancelled by hand. A run of a branch
   # (workflow_dispatch, to try a change to this file) is not.
   report:
-    needs: [fuzz, keyfuzz, miri, coverage, http]
+    needs: [fuzz, keyfuzz, miri, kani, coverage, http]
     if: (failure() || cancelled()) && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
