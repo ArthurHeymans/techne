@@ -15,7 +15,9 @@
           regexp-replace regexp-replace-all regexp-match->list
           regexp-fold regexp-extract regexp-split regexp-partition
           regexp-match? regexp-match-count regexp-match-submatch
-          regexp-match-submatch-start regexp-match-submatch-end)
+          regexp-match-submatch-start regexp-match-submatch-end
+          regexp-match-submatch-start-cursor regexp-match-submatch-end-cursor
+          regexp-search-from)
   (import (techne))
   (begin
 
@@ -271,6 +273,11 @@ provided."
       (let ((start (%start str start)))
         (%run re str start (%end str end) start #f)))
 
+    (define (regexp-search-from re str start end from)
+      "Return the first match of RE in STR from FROM, or #f.
+Search is anchored to the slice from START to END."
+      (%run re str (%start str start) (%end str end) (%start str from) #f))
+
     (define (regexp-match-count m)
       "Return how many submatches M has, besides the whole match."
       (- (quotient (vector-length (%match-spans m)) 2) 1))
@@ -303,6 +310,14 @@ FIELD is 0 for the whole match, a submatch's number from 1, or its name."
     (define (regexp-match-submatch-end m field)
       "Return the index where submatch FIELD of M ends, or #f."
       (let ((b (%cursor m field 1))) (and b (string-cursor->index (%match-string m) b))))
+
+    (define (regexp-match-submatch-start-cursor m field)
+      "Return the string cursor where submatch FIELD of M starts, or #f."
+      (%cursor m field 0))
+
+    (define (regexp-match-submatch-end-cursor m field)
+      "Return the string cursor where submatch FIELD of M ends, or #f."
+      (%cursor m field 1))
 
     (define (regexp-match->list m)
       "Return the texts of the whole match M and of its submatches."
