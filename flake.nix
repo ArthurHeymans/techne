@@ -79,6 +79,7 @@
               chez       # reference implementation for differential tests
               typos      # spelling (_typos.toml)
               emacs-nox  # the Emacs client's tests (editors/emacs/techne-test.el)
+              ripgrep    # remote project search (lisp/editor/project-remote-search.scm)
             ]);
             TECHNE_R7RS_TESTS = "${chibi-scheme}/tests/r7rs-tests.scm";
             TECHNE_R7RS_BENCHMARKS = "${r7rs-benchmarks}";

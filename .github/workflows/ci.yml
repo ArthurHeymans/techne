@@ -54,7 +54,6 @@ jobs:
       # does not know: lifted, so that the sandbox's tests run, not skip.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
         shell: bash
-      - run: sudo apt-get install -y ripgrep
       # The tests' build has the techne that runs verify.scm.
       - run: cargo nextest run --release --no-run
       - run: target/release/techne run verify.scm test
