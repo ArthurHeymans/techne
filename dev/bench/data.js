@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796839275986,
+  "lastUpdate": 1796839278528,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -76573,6 +76573,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor Lisp loaded",
             "value": 111558,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "43973254b33609200e2b6c0756c877cfaea07e9a",
+          "message": "Merge pull request #472 from ArthurHeymans/syntax-max-size\n\nsyntax: colour files up to 16 MiB, with the limit as a Lisp option",
+          "timestamp": "2026-12-09T18:11:34+01:00",
+          "tree_id": "032218d0ed2422c8efbecfb88d8af188bb7fa2dc",
+          "url": "https://github.com/ArthurHeymans/techne/commit/43973254b33609200e2b6c0756c877cfaea07e9a"
+        },
+        "date": 1796839278429,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 486430092,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 419221742,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 111682,
             "unit": "data"
           }
         ]
