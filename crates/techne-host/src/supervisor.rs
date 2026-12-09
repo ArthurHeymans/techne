@@ -564,11 +564,19 @@ struct Running {
     cgroup: Option<cgroup::Worker>,
 }
 
+/// Whether a supervisor has a worker, or is to have one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wake {
+    /// No worker until one is next needed (`Supervisor::sleep`).
+    Asleep,
+    /// One being started for what needed it.
+    Waking,
+    /// Its worker, or one being started again after the last ended.
+    Awake,
+}
+
 struct State {
-    /// No worker until one is next needed (`Supervisor::sleep`), and one
-    /// being started for that.
-    asleep: bool,
-    waking: bool,
+    wake: Wake,
     /// Requests waiting for a worker to be started for them.
     deferred: usize,
     /// Whether a worker may be started for a supervisor asleep, if
@@ -981,7 +989,7 @@ impl Supervisor {
     pub async fn start(options: Options) -> std::io::Result<Supervisor> {
         let cgroups = adopt(&options)?;
         let s = Supervisor::asleep(options, Rc::new(cgroups), "")?;
-        s.state.borrow_mut().asleep = false;
+        s.state.borrow_mut().wake = Wake::Awake;
         s.start_worker().await?;
         Ok(s)
     }
@@ -1001,8 +1009,7 @@ impl Supervisor {
             woke: Rc::new(Notify::new()),
             label: label.into(),
             state: Rc::new(RefCell::new(State {
-                asleep: true,
-                waking: false,
+                wake: Wake::Asleep,
                 deferred: 0,
                 gate: None,
                 store_scope: None,
@@ -1043,10 +1050,10 @@ impl Supervisor {
     /// Start its worker now, as the first thing that needs one would:
     /// whether one can be, confined as its options require.
     pub(crate) async fn start_now(&self) -> std::io::Result<()> {
-        self.state.borrow_mut().asleep = false;
+        self.state.borrow_mut().wake = Wake::Awake;
         let started = self.start_worker().await;
         if started.is_err() {
-            self.state.borrow_mut().asleep = true;
+            self.state.borrow_mut().wake = Wake::Asleep;
         }
         started
     }
@@ -1058,10 +1065,10 @@ impl Supervisor {
     /// and not published is forgotten. Whether it sleeps now.
     pub fn sleep(&self) -> bool {
         let mut s = self.state.borrow_mut();
-        let idle = s.pending.is_empty() && s.deploys.is_empty() && s.repls.is_empty() && s.fetching == 0 && !s.waking;
-        let Some(w) = s.worker.take_if(|_| idle) else { return s.asleep };
+        let idle = s.pending.is_empty() && s.deploys.is_empty() && s.repls.is_empty() && s.fetching == 0 && s.wake != Wake::Waking;
+        let Some(w) = s.worker.take_if(|_| idle) else { return s.wake == Wake::Asleep };
         kill(&w);
-        s.asleep = true;
+        s.wake = Wake::Asleep;
         // Not one that ended by itself: not counted against restarts.
         s.started.pop_back();
         let State { ready, routes, stores, tree_cache, .. } = &mut *s;
@@ -1074,7 +1081,7 @@ impl Supervisor {
 
     /// Whether it has no worker, until one is next needed.
     pub fn sleeping(&self) -> bool {
-        self.state.borrow().asleep
+        self.state.borrow().wake == Wake::Asleep
     }
 
     /// Have a worker, with what is published loaded: started now if it
@@ -1088,9 +1095,9 @@ impl Supervisor {
         }
         let start = {
             let mut s = self.state.borrow_mut();
-            let start = s.asleep;
+            let start = s.wake == Wake::Asleep;
             if start {
-                (s.asleep, s.waking) = (false, true);
+                s.wake = Wake::Waking;
             }
             start
         };
@@ -1102,8 +1109,7 @@ impl Supervisor {
             tokio::task::spawn_local(async move {
                 let started = me.restart(true).await;
                 let mut s = me.state.borrow_mut();
-                s.waking = false;
-                s.asleep = !started && s.worker.is_none();
+                s.wake = if !started && s.worker.is_none() { Wake::Asleep } else { Wake::Awake };
                 drop(s);
                 me.woke.notify_waiters();
             });
@@ -1112,7 +1118,7 @@ impl Supervisor {
         loop {
             {
                 let s = self.state.borrow();
-                if !s.waking {
+                if s.wake != Wake::Waking {
                     return if s.worker.is_some() { Ok(()) } else { Err("no worker".into()) };
                 }
             }
@@ -1518,7 +1524,9 @@ impl Supervisor {
             // one tries again, rather than refused from now on.
             if !me.restart(false).await {
                 let mut s = me.state.borrow_mut();
-                s.asleep = s.worker.is_none() && !s.waking;
+                if s.worker.is_none() && s.wake != Wake::Waking {
+                    s.wake = Wake::Asleep;
+                }
             }
         });
     }
@@ -1671,7 +1679,7 @@ impl Supervisor {
         };
         // Asleep, or being woken: asked once its worker has what is
         // published.
-        if s.asleep || s.waking {
+        if s.wake != Wake::Awake {
             // A bounded number wait so: each holds its request.
             if s.deferred >= DEFERRED {
                 drop(s);
@@ -1917,7 +1925,7 @@ impl Supervisor {
         }
         let id = deployment_id(name, entry, &files, &bindings, &root_package, &packages);
         let key = served(name, &id);
-        if self.sleeping() || self.state.borrow().waking {
+        if self.state.borrow().wake != Wake::Awake {
             self.awake().await?;
         }
         let joined = {
@@ -2128,7 +2136,7 @@ impl Supervisor {
         principal: String,
         sent: Vec<u8>,
     ) -> Result<oneshot::Receiver<()>, String> {
-        if self.sleeping() || self.state.borrow().waking {
+        if self.state.borrow().wake != Wake::Awake {
             self.awake().await?;
         }
         let served = {
