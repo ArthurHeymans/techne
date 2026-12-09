@@ -88,19 +88,40 @@ mail/
   staying when the package is reloaded or unloaded. A package cannot use the
   reserved owners `scheme` or `srfi`, shadow a core library under
   `lisp/techne/`, or take a name another directory already has.
-- **Dependencies.** `(depends ((techne mail) (path "../mail")))` names the
-  packages whose libraries this one imports, each by its directory relative
-  to this one, which must hold a package of that name. A package's files
-  import its own libraries and those of the packages it depends on itself:
-  an import of another package's, one a dependency depends on included, is
-  refused, saying what the manifest lacks. Libraries no package provides
-  (Techne's own) and files in no package are not concerned. There is no
-  fetching of dependencies in this version.
+- **Dependencies & overrides.** `(depends ((owner pkg) <source>) ...)` names
+  the packages whose libraries this one imports. Each source is either
+  `(path "relative/dir")` or a Git source: `(github "owner/repo" [ref]
+  [(package (owner pkg))])`, `(git "https://…" …)`, or `(local "/abs/path" …)`
+  (root manifests only). A package's files import its own libraries and those
+  of the packages it depends on directly: transitive dependencies are refused.
+  One version per `(owner pkg)` per world: diamond conflicts fail at lock
+  time naming both dependency chains, and a root manifest may resolve them
+  with `(override ((owner pkg) <source>) ...)`.
+- **Lockfiles & content-addressed store.** `(techne lock)` resolves the
+  transitive dependency graph, materializes each Git dependency into the
+  immutable content-addressed store (`$TECHNE_PACKAGE_STORE`, else
+  `$XDG_DATA_HOME/techne/packages/store/<tree-sha256>`), and writes pure-data
+  `techne.lock`. Editor installations use the same store and record
+  `world.lock` and `installed.scm` under `$XDG_DATA_HOME/techne/packages`.
+  - `techne lock [DIR] [--check | --frozen | --update] [--store DIR]`
+    resolves and writes `techne.lock`, verifies offline (`--check`),
+    hydrates missing store entries by exact locked commit (`--frozen`), or
+    re-resolves moving refs (`--update`).
+  - `techne run --locked [--package DIR] [--store DIR] FILE [ARGS...]`
+    verifies `techne.lock` and every `tree-sha256` strictly offline without
+    Git or network access, locking VM library resolution to stdlib and
+    verified package providers (for reproducible resolution; use `--without`
+    for capability restrictions). Library lookup always checks Techne's own
+    `lisp/` first so stdlib cannot be shadowed, package `include` stays
+    within the package root, and package prefixes are owned by their
+    registered provider.
+  - `techne lsp` reads `techne.lock`, root `(override ...)`, and the store
+    as pure data without evaluating package code.
 - **Without the editor.** `techne run FILE` looks for the nearest manifest
-  above FILE and uses that package and what it depends on first, so a
-  package's programs and tests import its libraries and its dependencies'.
-  `(use-package-directory! DIRECTORY)` does the same from Scheme. No code is
-  loaded until something imports it.
+  above FILE and uses that package and its path dependencies (`techne run
+  --locked` for locked Git/store projects). `(use-package-directory!
+  DIRECTORY)` and `(use-locked-package! DIRECTORY)` do the same from Scheme.
+  No code is loaded until something imports it.
 - **In the editor.** The `editor` clause of `techne-package.scm` is pure
   data and supports `(commands ...)`, `(options ...)`, `(modes ...)`,
   `(actions ...)`, and `(keys (emacs ...) (modal ...))` (with `(prefix

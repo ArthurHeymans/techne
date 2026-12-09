@@ -213,22 +213,16 @@
       (check-true "package activated by action" (find-package '(acme decl-pkg))))
     ;; A reload whose runtime mode metadata disagrees with manifest fails and keeps generation 1.
     (let ((gen1 (find-package '(acme decl-pkg)))
-          (entry (package-path (find-package '(acme decl-pkg)))))
-      (call-with-output-file entry
+          (bad-entry (path-join tmp "bad-decl-entry.scm")))
+      (call-with-output-file bad-entry
         (lambda (p)
           (display "(import (techne editor))
 (define-command (decl-run s n) \"Run decl.\" 'v2)
 (define-mode decl-mode \"Decl mode.\" #:parent 'text-mode #:files '(\".wrong\"))
 (define-action decl-kind (decl-act s v) #:key \"a\" #:default #t \"Act on decl.\" (list 'acted v))" p)))
-      (check "mismatched mode metadata rejected on reload" #t (bad? (lambda () (load-package '(acme decl-pkg) entry))))
+      (check "mismatched mode metadata rejected on reload" #t (bad? (lambda () (load-package '(acme decl-pkg) bad-entry))))
       (check "failed reload keeps previous generation" #t (eq? gen1 (find-package '(acme decl-pkg)))))
-    ;; Unload and re-activate via buffer mode assignment (restore valid entry first).
-    (call-with-output-file (package-path (find-package '(acme decl-pkg)))
-      (lambda (p)
-        (display "(import (techne editor))
-(define-command (decl-run s n) \"Run decl.\" 'ran-decl)
-(define-mode decl-mode \"Decl mode.\" #:parent 'text-mode #:files '(\".rs\"))
-(define-action decl-kind (decl-act s v) #:key \"a\" #:default #t \"Act on decl.\" (list 'acted v))" p)))
+    ;; Unload and re-activate via buffer mode assignment.
     (unload-package '(acme decl-pkg))
     (check "unloaded" #f (find-package '(acme decl-pkg)))
     (set-buffer-mode! (current-buffer (current-session)) 'decl-mode)
@@ -317,12 +311,48 @@
     (register-package-recipe! `(recipe (acme multi-other) (local ,multi)))
     (check "a catalog name says which" '(acme multi-other) (package-install! '(acme multi-other) #:directory dir))
     (check "that one runs" 'other ((command 'multi-other) (current-session) 1))
-    (check "one checkout for the repository" 1 (length (directory-list dir)))
+    (check "content-addressed store deduplicates shared dep across 4 packages" 4
+           (length (directory-list (path-join dir "store"))))
+    (check "world.lock and installed.scm recorded" '(#t #t)
+           (list (file-exists? (path-join dir "world.lock"))
+                 (file-exists? (path-join dir "installed.scm"))))
     ;; One that cannot be installed, asked of the checkout that is there.
     (check "refused beside them" #t (bad? (lambda () (package-install! `(local ,multi (package (acme multi-stray))) #:directory dir))))
     (check "and not advertised" #f (command-doc 'multi-stray))
     (delete-path multi #t)
-    (check "repeat without remote" '(acme multi-edit) (package-install! `(local ,multi (package (acme multi-edit))) #:directory dir))))
+    (check "repeat without remote" '(acme multi-edit) (package-install! `(local ,multi (package (acme multi-edit))) #:directory dir)))
+  (install-non-editor-and-upgrade tmp))
+
+(define (install-non-editor-and-upgrade tmp)
+  (let* ((lib-repo (path-join tmp "pure-lib"))
+         (dir (path-join tmp "store-non-editor")))
+    (create-directory lib-repo #o700)
+    (git lib-repo "init" "--quiet")
+    (write-file! lib-repo "techne-package.scm"
+                 '(package (acme pure-lib) (version "0.1.0")))
+    (write-file! lib-repo "lib/acme/pure-lib/math.sld"
+                 '(define-library (acme pure-lib math) (export answer) (import (scheme base))
+                    (begin (define (answer) 41))))
+    (git lib-repo "add" ".")
+    (git lib-repo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "v1")
+    (git lib-repo "branch" "-M" "main")
+    (check "install pure library without (editor ...)" '(acme pure-lib)
+           (package-install! `(local ,lib-repo (branch "main")) #:directory dir))
+    (check "pure library provider wired" #t
+           (string-prefix? (path-join dir "store/") (%library-provider '(acme pure-lib))))
+    (check "pure library imports cleanly" 41
+           (eval '(answer) (environment '(acme pure-lib math))))
+    ;; Advance branch and upgrade without clobbering old store entry.
+    (let ((old-entries (directory-list (path-join dir "store"))))
+      (write-file! lib-repo "lib/acme/pure-lib/math.sld"
+                   '(define-library (acme pure-lib math) (export answer) (import (scheme base))
+                      (begin (define (answer) 42))))
+      (git lib-repo "add" ".")
+      (git lib-repo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "v2")
+      (check "upgrade moving branch" '(acme pure-lib)
+             (package-install! `(local ,lib-repo (branch "main")) #:directory dir #:upgrade #t))
+      (check "new store entry added alongside old" (+ 1 (length old-entries))
+             (length (directory-list (path-join dir "store")))))))
 
 (define (restore-offline tmp)
   (let ((owner (make-scope 'restore-option)))

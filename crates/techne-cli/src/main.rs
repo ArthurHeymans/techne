@@ -23,7 +23,8 @@ usage: techne [SUBCOMMAND] [ARGS...]
   daemon                   the editor with no frontend, for frontends to attach
   web [FILE]               attach a browser to the editor on this machine
   attach --stdio [--start] relay to the editor running here (what ssh runs)
-  run [OPTS] FILE [ARGS]   run a Scheme file (--world vm|host|editor, --without CAPS)
+  run [OPTS] FILE [ARGS]   run a Scheme file (--locked, --package DIR, --world, --without)
+  lock [DIR] [OPTS]        resolve and write techne.lock (--check, --frozen, --update)
   test [ARGS]              run Scheme tests; test --help for options
   check [ARGS]             check Scheme packages and docstrings; check --help for options
   repl                     a Lisp REPL in this terminal
@@ -34,7 +35,39 @@ usage: techne [SUBCOMMAND] [ARGS...]
   help                     this text
 
 `techne window --help`, `techne term --help`, `techne eval --help`,
-`techne node --help` and `techne cloud --help` describe their arguments.";
+`techne run --help`, `techne lock --help`, `techne node --help` and
+`techne cloud --help` describe their arguments.";
+
+const RUN_USAGE: &str = "\
+usage: techne run [OPTS] FILE [ARGS...]
+
+Run a Scheme file. Options:
+  --locked            verify techne.lock strictly offline and run against the
+                      content-addressed package store without touching Git
+                      (reproducible resolution, not a capability sandbox)
+  --package DIR       resolve package context from DIR instead of searching
+                      above FILE
+  --store DIR         override the content-addressed store directory (requires
+                      --locked)
+  --world WORLD       select world: vm, host (default), or editor
+  --without CAPS      revoke comma-separated capabilities
+  -h, --help          show this help";
+
+const LOCK_USAGE: &str = "\
+usage: techne lock [DIR] [--check | --frozen | --update] [--store DIR]
+
+Resolve dependencies of the package in DIR (default: current directory),
+materialize Git dependencies into the content-addressed store, and write
+techne.lock.
+
+Options:
+  --check       verify techne.lock strictly offline (no Git, no network, no writes)
+  --frozen      fail if techne.lock is missing or out of date; hydrate missing
+                store entries by exact locked commit and verify tree-sha256
+  --update      re-resolve dependencies from their declared refs instead of
+                preserving existing pins in techne.lock
+  --store DIR   override the content-addressed store directory (otherwise
+                $TECHNE_PACKAGE_STORE or $XDG_DATA_HOME/techne/packages/store)";
 
 #[cfg(any(feature = "window", feature = "term", feature = "web"))]
 const EVAL_USAGE: &str = "\
@@ -73,6 +106,7 @@ fn main() -> ExitCode {
         "web" => web(rest()),
         "attach" => attach(rest()),
         "run" => run(args.split_off(1)),
+        "lock" => lock_cmd(args.split_off(1)),
         "test" => test(args.split_off(1)),
         "check" => check(args.split_off(1)),
         "repl" => match rest() {
@@ -140,10 +174,15 @@ fn apply_without(val: &str, grants: &mut techne_vm::vm::Grants) -> Result<(), Ex
     Ok(())
 }
 
+fn absolutize(path: &std::path::Path) -> Result<std::path::PathBuf, std::io::Error> {
+    if path.is_absolute() { Ok(path.to_path_buf()) } else { Ok(std::env::current_dir()?.join(path)) }
+}
+
 /// Run a Scheme file in a chosen world (`vm`, `host`, or `editor`) with optional capability removals.
 fn run(args: Vec<String>) -> ExitCode {
     let mut world = "host".to_string();
     let mut grants = techne_vm::vm::Grants::ALL;
+    let mut options = techne_vm::cli::RunOptions::default();
     let mut test_worker = false;
     let mut it = args.into_iter();
     let mut rest = Vec::new();
@@ -152,8 +191,37 @@ fn run(args: Vec<String>) -> ExitCode {
             rest.extend(it);
             break;
         }
-        if arg == "--test-worker" {
+        if arg == "-h" || arg == "--help" {
+            println!("{RUN_USAGE}");
+            return ExitCode::SUCCESS;
+        } else if arg == "--test-worker" {
             test_worker = true;
+        } else if arg == "--locked" {
+            options.locked = true;
+        } else if let Some(val) = arg.strip_prefix("--package=") {
+            if val.is_empty() {
+                eprintln!("{RUN_USAGE}");
+                return ExitCode::from(2);
+            }
+            options.package_dir = Some(std::path::PathBuf::from(val));
+        } else if arg == "--package" {
+            let Some(val) = it.next().filter(|v| !v.is_empty()) else {
+                eprintln!("{RUN_USAGE}");
+                return ExitCode::from(2);
+            };
+            options.package_dir = Some(std::path::PathBuf::from(val));
+        } else if let Some(val) = arg.strip_prefix("--store=") {
+            if val.is_empty() {
+                eprintln!("{RUN_USAGE}");
+                return ExitCode::from(2);
+            }
+            options.store_dir = Some(std::path::PathBuf::from(val));
+        } else if arg == "--store" {
+            let Some(val) = it.next().filter(|v| !v.is_empty()) else {
+                eprintln!("{RUN_USAGE}");
+                return ExitCode::from(2);
+            };
+            options.store_dir = Some(std::path::PathBuf::from(val));
         } else if let Some(val) = arg.strip_prefix("--world=") {
             world = val.to_string();
         } else if arg == "--world" {
@@ -184,13 +252,18 @@ fn run(args: Vec<String>) -> ExitCode {
         }
     }
     if rest.is_empty() {
-        return usage();
+        eprintln!("{RUN_USAGE}");
+        return ExitCode::from(2);
+    }
+    if options.store_dir.is_some() && !options.locked {
+        eprintln!("techne run: --store requires --locked");
+        return ExitCode::from(2);
     }
     let dispatch = |setup: fn(&mut techne_vm::vm::Vm) -> Result<(), techne_vm::vm::Error>| {
         if test_worker {
-            techne_vm::cli::main_test_worker(rest, grants, setup)
+            techne_vm::cli::main_test_worker_with_options(rest, grants, options, setup)
         } else {
-            techne_vm::cli::main_with_grants(rest, grants, setup)
+            techne_vm::cli::run_with_grants(rest, grants, options, setup)
         }
     };
     match world.as_str() {
@@ -215,6 +288,102 @@ fn run(args: Vec<String>) -> ExitCode {
         other => {
             eprintln!("techne run: unknown world `{other}` (expected vm, host, or editor)");
             ExitCode::from(2)
+        }
+    }
+}
+
+/// `techne lock [DIR] [--check | --frozen | --update] [--store DIR]`
+fn lock_cmd(args: Vec<String>) -> ExitCode {
+    let bad = || {
+        eprintln!("{LOCK_USAGE}");
+        ExitCode::from(2)
+    };
+    let mut dir: Option<std::path::PathBuf> = None;
+    let mut check = false;
+    let mut frozen = false;
+    let mut update = false;
+    let mut store: Option<std::path::PathBuf> = None;
+    let mut it = args.into_iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--check" => check = true,
+            "--frozen" => frozen = true,
+            "--update" => update = true,
+            "--store" => {
+                let Some(path) = it.next().filter(|v| !v.is_empty()) else { return bad() };
+                store = Some(std::path::PathBuf::from(path));
+            }
+            s if s.starts_with("--store=") => {
+                let val = &s["--store=".len()..];
+                if val.is_empty() {
+                    return bad();
+                }
+                store = Some(std::path::PathBuf::from(val));
+            }
+            "-h" | "--help" => {
+                println!("{LOCK_USAGE}");
+                return ExitCode::SUCCESS;
+            }
+            s if s.starts_with('-') => return bad(),
+            _ if dir.is_none() => dir = Some(std::path::PathBuf::from(arg)),
+            _ => return bad(),
+        }
+    }
+    if (check as u8) + (frozen as u8) + (update as u8) > 1 {
+        eprintln!("techne lock: --check, --frozen, and --update are mutually exclusive");
+        return ExitCode::from(2);
+    }
+    let raw_dir = dir.unwrap_or_else(|| std::path::PathBuf::from("."));
+    let root = match raw_dir.canonicalize() {
+        Ok(path) => path,
+        Err(e) => {
+            eprintln!("techne lock: {}: {e}", raw_dir.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let abs_store = match store {
+        Some(s) => match absolutize(&s) {
+            Ok(path) => Some(path),
+            Err(e) => {
+                eprintln!("techne lock: store {}: {e}", s.display());
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
+    };
+    let mut vm = techne_vm::vm::Vm::new();
+    if let Err(e) = install(&mut vm) {
+        eprintln!("{e}");
+        return ExitCode::FAILURE;
+    }
+    vm.set_locked_libraries(true);
+    let lock_sld = techne_vm::library::lisp_dir().join("techne/lock.sld");
+    if let Err(e) = vm.find_module(&lock_sld.to_string_lossy()) {
+        eprintln!("{e}");
+        return ExitCode::FAILURE;
+    }
+    let root_lit = techne_vm::cli::scheme_string_literal(&root.display().to_string());
+    let store_arg = match abs_store {
+        Some(store_path) => format!(" #:store {}", techne_vm::cli::scheme_string_literal(&store_path.display().to_string())),
+        None => String::new(),
+    };
+    let call = if check {
+        format!("((eval 'check-lockfile (environment '(techne lock))) {root_lit}{store_arg})")
+    } else if frozen {
+        format!("((eval 'lock-project! (environment '(techne lock))) {root_lit} #:frozen #t{store_arg})")
+    } else if update {
+        format!("((eval 'lock-project! (environment '(techne lock))) {root_lit} #:update #t{store_arg})")
+    } else {
+        format!("((eval 'lock-project! (environment '(techne lock))) {root_lit}{store_arg})")
+    };
+    let res = vm.eval_source(&call);
+    vm.flush();
+    std::mem::forget(vm);
+    match res {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
         }
     }
 }
