@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796806096385,
+  "lastUpdate": 1796806098322,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -75176,6 +75176,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 411847648,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 111558,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "dde0b89e4d2d2a7a5978b3d9954e9e706b4bc63c",
+          "message": "Merge pull request #464 from ArthurHeymans/packages/phase-2-lockfile\n\npackages: add Scheme lockfile, content-addressed store, and external depends",
+          "timestamp": "2026-12-09T09:29:57+01:00",
+          "tree_id": "cf4d20dcfc368bc0bd5a8734f9cca93659799d59",
+          "url": "https://github.com/ArthurHeymans/techne/commit/dde0b89e4d2d2a7a5978b3d9954e9e706b4bc63c"
+        },
+        "date": 1796806098225,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 478213922,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 410982064,
             "unit": "instructions"
           },
           {
