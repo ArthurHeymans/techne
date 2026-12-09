@@ -7,3 +7,4 @@
 # are the record, and CI keeps instruction-count history on gh-pages.
 /runtime/bench/results/
 /runtime/bench/http/results/
+/editors/emacs/*.elc

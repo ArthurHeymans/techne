@@ -48,6 +48,14 @@ Keep Rust tests for the host contracts they actually observe (for example,
 frontend snapshots or process reaping). A test that needs host setup can
 still keep its scenario and assertions in a `.scm` file.
 
+## Verify as CI does
+
+`verify.scm` runs what CI runs, by step or tier: `techne run verify.scm
+--list` names them. Before handing a change off, run
+`target/release/techne run verify.scm fast` inside `nix develop`, and the
+steps for what you touched (`unsafe` and `miri` for the VM's unsafe code,
+`suites-jit` for the compiler, `keyfuzz` for editor commands).
+
 ## Look at what you changed, with screenshots
 
 Before handing off a change that affects what is drawn — a frontend,
