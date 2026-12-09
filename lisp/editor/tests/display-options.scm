@@ -4,6 +4,8 @@
 (require "../main.scm")
 (require "../modes.scm")
 (require "../session.scm")
+(require "../commands.scm")
+(require "../syntax.scm")
 
 (define s (start-session (make-view (make-document "") "user") "emacs"))
 (define b (current-buffer s))
@@ -33,4 +35,19 @@
 (check "resumed" #t (pointer?))
 (vector-set! (buffer-display-options b) 5 #f)
 (check "caller cannot mutate cached vector" #t (pointer?))
+
+;; The language goes with the text past `syntax-max-size', edited there
+;; as well as opened, and comes back without the limit.
+(define s2 (start-session (make-view (make-document "(a)") "user") "emacs"))
+(define b2 (current-buffer s2))
+(define (language) (list-ref (pane-display s2 (session-view s2)) 2))
+(set-option! 'syntax-language 'scheme #:buffer b2)
+(set-option! 'syntax-max-size 5 #:buffer b2)
+(check "within syntax-max-size" 'scheme (language))
+(insert-text! s2 " (b)" 'new)
+(check "edited past syntax-max-size" #f (language))
+(check "tree commands say why" "No syntax tree here: the buffer is longer than `syntax-max-size'"
+       (guard (e (#t (error-object-message e))) (node-at b2 0)))
+(set-option! 'syntax-max-size #f #:buffer b2)
+(check "no limit" 'scheme (language))
 (test-failures)

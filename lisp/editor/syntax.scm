@@ -30,7 +30,7 @@
 (require "requests.scm")
 
 (provide define-language register-language! find-language language-names language-generation language-grammar language-files
-         language-definitions path-language buffer-language
+         language-definitions path-language buffer-language buffer-parsed-language
          node-at node-kind node-start node-end node-named? node-parent node-children syntax-captures syntax-highlights
          forward-sexp backward-sexp backward-up-list down-list kill-sexp mark-sexp
          beginning-of-defun end-of-defun mark-defun expand-region imenu describe-syntax-at-point)
@@ -123,6 +123,15 @@ Its `syntax-language' option says, else its file's logical name."
   (and b (let ((l (or (option b 'syntax-language) (path-language (document-logical-path (buffer-document b))))))
            (and l (find-language l) l))))
 
+;; Whether buffer B's text is within LIMIT bytes, #f being no limit.
+(define (within-limit? b limit) (or (not limit) (<= (document-length (buffer-document b)) limit)))
+
+(define (buffer-parsed-language b #:limit [limit (and b (option b 'syntax-max-size))])
+  "Return the language buffer B is parsed in, or #f.
+That is its language unless its text is longer than LIMIT bytes,
+`syntax-max-size' by default; LIMIT #f is no limit."
+  (and b (within-limit? b limit) (buffer-language b)))
+
 ;;; Nodes
 
 (define (node-kind n) "Return the kind of the syntax node N, a string." (car n))
@@ -133,7 +142,9 @@ Its `syntax-language' option says, else its file's logical name."
 ;; The language of buffer B, or an error saying there is none.
 (define (language-of b)
   (let ((l (and b (buffer-language b))))
-    (or l (error "No syntax tree here: the buffer has no language"))))
+    (cond ((not l) (error "No syntax tree here: the buffer has no language"))
+          ((within-limit? b (option b 'syntax-max-size)) l)
+          (else (error "No syntax tree here: the buffer is longer than `syntax-max-size'")))))
 
 (define (node-at b from #:to [to from] #:named [named #f])
   "Return the smallest syntax node of buffer B holding FROM to TO.
@@ -157,7 +168,8 @@ Each is (capture start end), between FROM and TO, in order."
   "Return the faces of document D's text in the language NAME.
 They are as a buffer in NAME is coloured: (face start end), one face a
 range, between FROM and TO, a range holding another before it. D need
-not be shown: a document made for it (`make-document') is parsed too."
+not be shown: a document made for it (`make-document') is parsed too,
+whatever `syntax-max-size' says."
   (let* ((l (or (find-language name) (error "No such language" name)))
          (won (make-hash-table))
          (faces '()))

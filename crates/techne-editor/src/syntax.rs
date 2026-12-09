@@ -50,14 +50,6 @@ use crate::{
     runtime::Msg,
 };
 
-/// The most text parsed for one document. Past it the text is plain and
-/// commands moving by its tree say so, as Emacs's
-/// `treesit-max-buffer-size`: a megabyte of generated or logged text would
-/// cost every keystroke a parse's worth of the tree's upkeep, and its
-/// first parse, freeing its trees, its whole-text queries, far more than
-/// a keystroke may.
-const MAX: usize = 512 << 10;
-
 /// The most text a first parse is tried for in the snapshot that asks;
 /// past it, the worker parses it. Later parses are incremental and are
 /// tried here whatever the size.
@@ -604,9 +596,6 @@ impl Syntax {
     pub fn highlights(&mut self, d: &Rc<RefCell<Document>>, language: &str, from: usize, to: usize, faces: &mut Faces) -> Vec<FaceRange> {
         let Some((language, _)) = self.languages.get_key_value(language) else { return Vec::new() };
         let language = language.clone();
-        if d.borrow().len() > MAX {
-            return Vec::new();
-        }
         // The language's queries compiled the first time it colours, and
         // not on its budget: compiling one takes longer than a snapshot's
         // budget, which would then give up and leave the text plain.
@@ -695,9 +684,6 @@ impl Syntax {
     fn tree(&mut self, d: &Rc<RefCell<Document>>, language: &str) -> Result<(Tree, Rope), String> {
         let Some((language, _)) = self.languages.get_key_value(language) else { return Err(format!("no language {language}")) };
         let language = language.clone();
-        if d.borrow().len() > MAX {
-            return Err("syntax: the text is too long to parse".into());
-        }
         // As for a snapshot: parsed here only within its budget, a big
         // document's first parse left to the worker. A command never
         // waits seconds on the main thread for a tree: it takes the one
