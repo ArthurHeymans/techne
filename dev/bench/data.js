@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796837387938,
+  "lastUpdate": 1796837389954,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -76220,6 +76220,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 418836897,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 111558,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "709bdb1185c5fe9c22baf52b0511dc81f5252104",
+          "message": "Merge pull request #468 from ArthurHeymans/verify/runner\n\nverify: run what CI runs from one Scheme runner",
+          "timestamp": "2026-12-09T18:04:14+01:00",
+          "tree_id": "21dfb2550121e7b3db19b45eeb5f5409d5a86d86",
+          "url": "https://github.com/ArthurHeymans/techne/commit/709bdb1185c5fe9c22baf52b0511dc81f5252104"
+        },
+        "date": 1796837389873,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 486046138,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 418836758,
             "unit": "instructions"
           },
           {
