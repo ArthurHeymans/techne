@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796802626165,
+  "lastUpdate": 1796802627927,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -74833,6 +74833,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor Lisp loaded",
             "value": 111523,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "c780a7eb2f90938fec1aeb519fb43530659e100b",
+          "message": "Merge pull request #463 from ArthurHeymans/packages/phase-1-identity\n\npackages: adopt (owner pkg) identity and version clause",
+          "timestamp": "2026-12-09T08:46:30+01:00",
+          "tree_id": "5a407a57cb3898170f1665e23af5431a2e3d84d2",
+          "url": "https://github.com/ArthurHeymans/techne/commit/c780a7eb2f90938fec1aeb519fb43530659e100b"
+        },
+        "date": 1796802627867,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 479076898,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 411847648,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 111558,
             "unit": "data"
           }
         ]
