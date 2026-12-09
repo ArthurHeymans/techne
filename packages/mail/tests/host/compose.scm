@@ -4,7 +4,7 @@
 (test-file #:ignore #t)
 (require "../../../../lisp/editor/main.scm")
 (require "../../../../lisp/editor/dispatch.scm")
-(import (techne editor) (mail store))
+(import (techne editor) (techne mail store))
 (provide run-compose-case compose-cases)
 
 (define s (current-session))

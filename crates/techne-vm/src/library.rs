@@ -28,15 +28,18 @@ use crate::{
 
 type R<T> = Result<T, Error>;
 
+/// A canonical 2-part `(owner pkg)` package prefix.
+pub(crate) type PackagePrefix = (Box<str>, Box<str>);
+
 /// What the files of a package may import (`Vm::declare_imports`).
 #[derive(Clone)]
 pub(crate) struct PackageImports {
     /// The package's directory.
     root: PathBuf,
-    package: Box<str>,
+    package: PackagePrefix,
     /// The packages whose libraries its files import: itself and those
     /// its manifest depends on.
-    names: Vec<Box<str>>,
+    names: Vec<PackagePrefix>,
 }
 
 fn err<T>(msg: impl Into<String>) -> R<T> {
@@ -552,14 +555,14 @@ impl Vm {
         }
     }
 
-    /// Find the libraries whose names begin with `name` under `dir`, and
-    /// nowhere else: `(name a b)` is `dir/name/a/b.sld`. A package's
+    /// Find the libraries whose names begin with `(owner pkg)` under `dir`,
+    /// and nowhere else: `(owner pkg a)` is `dir/owner/pkg/a.sld`. A package's
     /// manifest says so of its own (`(techne package)`); the libraries are
     /// the world's, shared by every importer. `dir` need not be there yet,
     /// in a directory that is: a package without libraries owns its name
     /// all the same, and its first library is found once written. It is
     /// an error if another directory provides them already.
-    pub fn provide_libraries(&mut self, name: &str, dir: &Path) -> R<()> {
+    pub fn provide_libraries(&mut self, owner: &str, pkg: &str, dir: &Path) -> R<()> {
         self.check_loading()?;
         let missing = || Error::new(format!("{}: no such directory", dir.display()));
         let resolved = match dir.canonicalize() {
@@ -567,32 +570,38 @@ impl Vm {
             Err(_) => dir.parent().and_then(|parent| Some(parent.canonicalize().ok()?.join(dir.file_name()?))),
         };
         let dir = resolved.filter(|d| self.may_read(d.parent().unwrap_or(d))).ok_or_else(missing)?;
-        if let Some(conflict) = self.library_conflict(name, &dir) {
+        if let Some(conflict) = self.library_conflict(owner, pkg, &dir) {
             return err(conflict);
         }
-        if self.library_provider(name).is_none() {
-            self.library_providers.push((name.into(), dir));
+        if self.library_provider(owner, pkg).is_none() {
+            self.library_providers.push(((owner.into(), pkg.into()), dir));
         }
         Ok(())
     }
 
-    /// Why the libraries whose names begin with `name` cannot be provided
-    /// from `dir` (`provide_libraries`), or None if they can: another
-    /// directory provides them, `dir` is something else than a directory,
-    /// or one of them is loaded from elsewhere already, which importers
-    /// would go on finding whatever `dir` holds. What makes several
-    /// packages known at once asks before it changes anything.
-    pub fn library_conflict(&self, name: &str, dir: &Path) -> Option<String> {
+    /// Why the libraries whose names begin with `(owner pkg)` cannot be
+    /// provided from `dir` (`provide_libraries`), or None if they can:
+    /// another directory provides them, `dir` is something else than a
+    /// directory, or one of them is loaded from elsewhere already, which
+    /// importers would go on finding whatever `dir` holds. What makes
+    /// several packages known at once asks before it changes anything.
+    pub fn library_conflict(&self, owner: &str, pkg: &str, dir: &Path) -> Option<String> {
         let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-        match self.library_provider(name) {
+        match self.library_provider(owner, pkg) {
             Some(old) if old == dir => return None,
-            Some(old) => return Some(format!("libraries ({name} ...) are provided from {} already", old.display())),
+            Some(old) => return Some(format!("libraries ({owner} {pkg} ...) are provided from {} already", old.display())),
             None => {}
         }
         if dir.exists() && !dir.is_dir() {
             return Some(format!("{} is not a directory", dir.display()));
         }
-        self.library_loaded_outside(name, &dir).map(|library| format!("library {library} is loaded from elsewhere already"))
+        if owner == "techne" {
+            let core = lisp_dir().join("techne");
+            if matches!(pkg, "editor" | "process") || core.join(format!("{pkg}.sld")).is_file() || core.join(pkg).is_dir() {
+                return Some(format!("({owner} {pkg}) is a core Techne library"));
+            }
+        }
+        self.library_loaded_outside(owner, pkg, &dir).map(|library| format!("library {library} is loaded from elsewhere already"))
     }
 
     /// The files under `root`, the directory of the package `package`,
@@ -601,11 +610,15 @@ impl Vm {
     /// packages its manifest depends on. Libraries no package provides
     /// (Techne's own, those beside the importing file) are not concerned.
     /// Declared again for a directory, this replaces what was declared.
-    pub fn declare_imports(&mut self, root: &Path, package: &str, names: &[String]) -> R<()> {
+    pub fn declare_imports(&mut self, root: &Path, package: (&str, &str), names: &[(String, String)]) -> R<()> {
         self.check_loading()?;
         let missing = || Error::new(format!("{}: no such directory", root.display()));
         let root = root.canonicalize().ok().filter(|d| d.is_dir() && self.may_read(d)).ok_or_else(missing)?;
-        let declared = PackageImports { root, package: package.into(), names: names.iter().map(|n| n.as_str().into()).collect() };
+        let declared = PackageImports {
+            root,
+            package: (package.0.into(), package.1.into()),
+            names: names.iter().map(|(o, p)| (o.as_str().into(), p.as_str().into())).collect(),
+        };
         match self.package_imports.iter_mut().find(|p| p.root == declared.root) {
             Some(old) => *old = declared,
             None => self.package_imports.push(declared),
@@ -619,32 +632,35 @@ impl Vm {
     /// The innermost package holding `dir` is the file's; an empty `dir`
     /// is that of no file (`Vm::import_dir`), and no package's.
     fn check_declared(&self, parts: &[String], dir: &Path) -> R<()> {
-        if dir.as_os_str().is_empty() {
+        if dir.as_os_str().is_empty() || self.package_imports.is_empty() || parts.len() < 2 {
             return Ok(());
         }
-        let Some(first) = parts.first().filter(|first| !self.package_imports.is_empty() && self.library_provider(first).is_some()) else {
+        let (owner, pkg) = (parts[0].as_str(), parts[1].as_str());
+        if self.library_provider(owner, pkg).is_none() {
             return Ok(());
-        };
+        }
         let Ok(dir) = dir.canonicalize() else { return Ok(()) };
         match self.package_imports.iter().filter(|p| dir.starts_with(&p.root)).max_by_key(|p| p.root.as_os_str().len()) {
-            Some(p) if !p.names.iter().any(|n| **n == **first) => err(format!(
-                "import: {}: the package {} does not depend on {first} (its techne-package.scm says what it depends on)",
+            Some(p) if !p.names.iter().any(|(o, n)| &**o == owner && &**n == pkg) => err(format!(
+                "import: {}: the package ({} {}) does not depend on ({owner} {pkg}) (its techne-package.scm says what it depends on)",
                 module_name(parts),
-                p.package
+                p.package.0,
+                p.package.1
             )),
             _ => Ok(()),
         }
     }
 
-    /// The directory providing the libraries whose names begin with `name`.
-    pub fn library_provider(&self, name: &str) -> Option<&Path> {
-        self.library_providers.iter().find(|(n, _)| &**n == name).map(|(_, dir)| &**dir)
+    /// The directory providing the libraries whose names begin with `(owner pkg)`.
+    pub fn library_provider(&self, owner: &str, pkg: &str) -> Option<&Path> {
+        self.library_providers.iter().find(|((o, p), _)| &**o == owner && &**p == pkg).map(|(_, dir)| &**dir)
     }
 
     /// Where library `parts` is defined: under its provider's directory if
     /// its name has one, else where [`library_file`] finds it.
     pub(crate) fn library_file(&self, parts: &[String], dir: &Path) -> Option<PathBuf> {
-        match parts.first().and_then(|name| self.library_provider(name)) {
+        let provider = (parts.len() >= 2).then(|| self.library_provider(&parts[0], &parts[1])).flatten();
+        match provider {
             Some(provider) => {
                 Some(provider.join(format!("{}.sld", parts.join("/")))).filter(|p| p.is_file()).and_then(|p| p.canonicalize().ok())
             }

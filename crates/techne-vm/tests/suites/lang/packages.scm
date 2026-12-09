@@ -242,19 +242,20 @@
 ;; while a package is staged still owns its tasks/registrations in root scope.
 (define sync-lib-dir (string-append path ".sync-lib"))
 (make-directory sync-lib-dir)
-(make-directory (string-append sync-lib-dir "/synclib"))
-(define sync-lib-file (string-append sync-lib-dir "/synclib/shared.sld"))
+(make-directory (string-append sync-lib-dir "/acme"))
+(make-directory (string-append sync-lib-dir "/acme/synclib"))
+(define sync-lib-file (string-append sync-lib-dir "/acme/synclib/shared.sld"))
 (write-forms! sync-lib-file
-              '(define-library (synclib shared)
+              '(define-library (acme synclib shared)
                  (export sync-worker)
                  (import (techne))
                  (begin
                    (define sync-worker (spawn (lambda () (let loop () (sleep 1) (loop)))))
                    (registry-add! (eval 'demo-commands "root") 'from-sync-lib (lambda () sync-worker)))))
-(%provide-libraries! "synclib" sync-lib-dir)
+(%provide-libraries! '(acme synclib) sync-lib-dir)
 (make-directory (package-dir 'sync-pkg))
 (write-forms! (package-main 'sync-pkg)
-              '(eval '(import (synclib shared)))
+              '(eval '(import (acme synclib shared)))
               '(registry-add! demo-commands 'sync-pkg (lambda () 'ok)))
 (load-package 'sync-pkg (package-main 'sync-pkg))
 (define sw (command 'from-sync-lib))
@@ -347,10 +348,10 @@
 
 ;; A synchronous library load (via `eval`) that fails mid-load rolls back the
 ;; tasks and registrations it created in the root scope, and a retry succeeds.
-(define fail-sync-file (string-append sync-lib-dir "/synclib/flaky.sld"))
+(define fail-sync-file (string-append sync-lib-dir "/acme/synclib/flaky.sld"))
 (eval '(define flaky-task (box #f)) "root")
 (write-forms! fail-sync-file
-              '(define-library (synclib flaky)
+              '(define-library (acme synclib flaky)
                  (export flaky-worker)
                  (import (techne))
                  (begin
@@ -359,14 +360,14 @@
                    (registry-add! (eval 'demo-commands "root") 'from-flaky-lib (lambda () flaky-worker))
                    (error "sync library init failed"))))
 (make-directory (package-dir 'flaky-pkg))
-(write-forms! (package-main 'flaky-pkg) '(eval '(import (synclib flaky))))
+(write-forms! (package-main 'flaky-pkg) '(eval '(import (acme synclib flaky))))
 (test-error (load-package 'flaky-pkg (package-main 'flaky-pkg)))
 (sleep 5)
 (test #t (task-done? (unbox (eval 'flaky-task "root"))))
 (test #f (command 'from-flaky-lib))
 ;; Once fixed, the library loads cleanly on retry and outlives the package.
 (write-forms! fail-sync-file
-              '(define-library (synclib flaky)
+              '(define-library (acme synclib flaky)
                  (export flaky-worker)
                  (import (techne))
                  (begin

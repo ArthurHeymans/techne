@@ -11,12 +11,12 @@ In an editor Scheme session:
 `(git "https://…")`, or `(local "/absolute/path/to/git/repository")`. Append
 `(branch "name")`, `(tag "name")`, or `(commit "full-object-id")` to select a
 revision. The default is the repository's HEAD. To give a source a catalog
-name, `(register-package-recipe! '(recipe rust-mode (github "alice/techne-rust")))`
-then `(package-install! 'rust-mode)`. The name must match the manifest.
+name, `(register-package-recipe! '(recipe (alice rust-mode) (github "alice/techne-rust")))`
+then `(package-install! '(alice rust-mode))`. The name must match the manifest.
 
 A repository may hold several packages, each in a directory of its own (below).
-Of such a one, say which to install with `(package NAME)` after the place:
-`(github "alice/techne-tools" (tag "v0.3") (package rust-mode))`. A catalog
+Of such a one, say which to install with `(package (OWNER NAME))` after the place:
+`(github "alice/techne-tools" (tag "v0.3") (package (alice rust-mode)))`. A catalog
 name says so too, and a repository holding one package needs neither. The
 packages it depends on must be beside it in the same repository: they come
 with the checkout, at the commit pinned, and are made known with it, their
@@ -43,7 +43,8 @@ In the package's directory, the root of a repository holding one package,
 put **one datum**, `techne-package.scm`:
 
 ```scheme
-(package rust-mode
+(package (alice rust-mode)
+  (version "0.1.0")
   (editor "rust.scm"
     (commands (rust-check "Check the Rust project."))
     (options (rust-edition "2024" string "Edition used for new projects."))))
@@ -60,7 +61,7 @@ in `emacs-map` or edit `package-emacs-map`). `rust.scm` imports `(techne editor)
 `define-command`; it need not redeclare its early options. Neither installation
 nor completion evaluates this file. First use runs **trusted Scheme code** in
 the editor, not in a package sandbox. Review the source before installing.
-The form this was first written in, `(package rust-mode "rust.scm" (COMMAND
+The form this was first written in, `(package (alice rust-mode) "rust.scm" (COMMAND
 ...) (OPTION ...))`, is still read and means the same.
 
 ## Package directories
@@ -73,25 +74,28 @@ package's directory holds no other package.
 ```
 mail/
   techne-package.scm
-  lib/mail/imap.sld      (mail imap)
-  editor.scm             the editor's entry, if it has one
+  lib/techne/mail/imap.sld  (techne mail imap)
+  editor.scm                the editor's entry, if it has one
   tests/
 ```
 
-- **Libraries.** The package `mail` owns the libraries whose names begin with
-  `mail`: `(mail imap)` is `lib/mail/imap.sld` in its directory and nowhere
-  else. They belong to the world, not to a generation: one instance,
-  whoever imports them, staying when the package is reloaded or unloaded.
-  A package cannot take the names `techne`, `srfi` or `scheme`, nor one
-  another directory already has.
-- **Dependencies.** `(depends (mail (path "../mail")))` names the packages
-  whose libraries this one imports, each by its directory relative to this
-  one, which must hold a package of that name. A package's files import
-  its own libraries and those of the packages it depends on itself: an
-  import of another package's, one a dependency depends on included, is
+- **Identity & libraries.** A package is named `(owner name)` — two ASCII
+  component symbols (printed as `owner/name`), with an optional
+  `(version "...")` string. The package `(techne mail)` owns the libraries
+  whose names begin with `(techne mail)`: `(techne mail imap)` is
+  `lib/techne/mail/imap.sld` in its directory and nowhere else. They belong
+  to the world, not to a generation: one instance, whoever imports them,
+  staying when the package is reloaded or unloaded. A package cannot use the
+  reserved owners `scheme` or `srfi`, shadow a core library under
+  `lisp/techne/`, or take a name another directory already has.
+- **Dependencies.** `(depends ((techne mail) (path "../mail")))` names the
+  packages whose libraries this one imports, each by its directory relative
+  to this one, which must hold a package of that name. A package's files
+  import its own libraries and those of the packages it depends on itself:
+  an import of another package's, one a dependency depends on included, is
   refused, saying what the manifest lacks. Libraries no package provides
-  (Techne's own) and files in no package are not concerned. There are no
-  versions and no fetching of dependencies in this version.
+  (Techne's own) and files in no package are not concerned. There is no
+  fetching of dependencies in this version.
 - **Without the editor.** `techne run FILE` looks for the nearest manifest
   above FILE and uses that package and what it depends on first, so a
   package's programs and tests import its libraries and its dependencies'.
@@ -106,8 +110,10 @@ mail/
   commands, modes, and actions are offered lazily, and global keys are
   bound in `package-emacs-map` / `package-modal-map` beneath user bindings
   in `emacs-map` / `modal-map` (`advertise-package!`). Installed packages
-  and every built-in package under `packages/` (`compile`, `dired`,
-  `ibuffer`, `mail`, `markdown-preview`, `org`, `terminal`, `vc`) use the
+  and every built-in package under `packages/` (`(techne compile)`,
+  `(techne dired)`, `(techne ibuffer)`, `(techne mail)`,
+  `(techne markdown-preview)`, `(techne org)`, `(techne terminal)`,
+  `(techne vc)`) use the
   same declarative manifest with no bootstrap code.
   The entry and the files it requires from its directory, other than `lib/`,
   load as a generation and reload with the package. The packages Techne

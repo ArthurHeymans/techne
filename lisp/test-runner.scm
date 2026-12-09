@@ -17,7 +17,7 @@
     "Environments select natives; vm is not a filesystem sandbox.\n"
     "\n"
     "Options:\n"
-    "  -p, --package NAME      Run tests only for package NAME (repeatable)\n"
+    "  -p, --package OWNER/PKG Run tests only for package OWNER/PKG (repeatable)\n"
     "      --all, --workspace  Run all workspace packages and test directories\n"
     "  -k, --filter PATTERN    Filter by file path or test name substring (repeatable)\n"
     "      --environment ENV    Run only test files in ENV (vm, host, editor)\n"
@@ -219,7 +219,7 @@
 (define (discover-package pkg-dir ws-root)
   (let* ((canon (file-truename pkg-dir))
          (m (read-package-manifest canon))
-         (name (symbol->string (manifest-name m)))
+         (name (package-name->string (manifest-name m)))
          (tests-dir (path-join canon "tests"))
          (files (collect-scm-files tests-dir)))
     (filter (lambda (s) (not (meta-ref (spec-meta s) 'ignore)))
@@ -273,7 +273,7 @@
       ((regular-file? canon)
        (let* ((pkg-dir (find-upward (path-parent canon) "techne-package.scm"))
               (ws-dir (find-upward (path-parent canon) "techne-workspace.scm"))
-              (pkg-name (and pkg-dir (symbol->string (manifest-name (read-package-manifest pkg-dir)))))
+              (pkg-name (and pkg-dir (package-name->string (manifest-name (read-package-manifest pkg-dir)))))
               (id (cond
                     (pkg-dir (string-append pkg-name ":" (path-relative-to pkg-dir canon)))
                     (ws-dir (path-relative-to ws-dir canon))

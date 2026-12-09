@@ -4,14 +4,16 @@
 ;;; run from a package's directory (`techne run`) and the editor's
 ;;; packages resolve their libraries the same way.
 ;;;
-;;;   (package mail
-;;;     (depends (authinfo (path "../authinfo")))
+;;;   (package (techne mail)
+;;;     (version "0.1.0")
+;;;     (depends ((techne authinfo) (path "../authinfo")))
 ;;;     (editor "editor.scm"
 ;;;       (commands (mail "Open the mail dashboard."))
 ;;;       (options (mail-prefer-html #t boolean "Whether to show HTML."))))
 ;;;
-;;; The package NAME owns the libraries whose names begin with it: `(mail
-;;; imap)` is `lib/mail/imap.sld` in its directory and nowhere else. They
+;;; The package (OWNER PKG) owns the libraries whose names begin with it:
+;;; `(techne mail imap)` is `lib/techne/mail/imap.sld` in its directory
+;;; and nowhere else. They
 ;;; are the world's, one instance whoever imports them. `depends` names the
 ;;; packages whose libraries this one imports, each by the directory it is
 ;;; in, relative to this one. `editor` is what the editor loads on first
@@ -20,7 +22,8 @@
 ;;; documentation).
 
 (define-library (techne package)
-  (export package-manifest-file read-package-manifest package-manifest? manifest-name manifest-directory
+  (export package-manifest-file package-name? package-name->string
+          read-package-manifest package-manifest? manifest-name manifest-version manifest-directory
           manifest-dependencies manifest-editor editor-entry editor-commands editor-options
           editor-modes editor-actions editor-keys
           use-package-directory! package-closure package-directories)
@@ -31,9 +34,10 @@
       "The name of the file in a package's directory holding its manifest.")
 
     (define-record-type manifest
-      (%manifest name directory dependencies editor)
+      (%manifest name version directory dependencies editor)
       package-manifest?
       (name manifest-name)
+      (version manifest-version)
       (directory manifest-directory)
       (dependencies manifest-dependencies)
       (editor manifest-editor))
@@ -62,9 +66,39 @@
 
     ;; A name that is one path component and nothing a shell or a path
     ;; could take otherwise.
+    (define (ascii-component? s)
+      (and (string? s) (positive? (string-length s))
+           (let* ((cs (string->list s)) (n0 (char->integer (car cs))))
+             (and (or (<= 97 n0 122) (<= 48 n0 57))
+                  (every (lambda (c)
+                           (let ((n (char->integer c)))
+                             (or (<= 97 n 122) (<= 48 n 57) (memv c '(#\- #\_)))))
+                         (cdr cs))))))
+
+    (define (version-string? s)
+      (and (string? s) (positive? (string-length s)) (not (string-contains s ".."))
+           (let* ((cs (string->list s)) (n0 (char->integer (car cs))))
+             (and (or (<= 48 n0 57) (<= 65 n0 90) (<= 97 n0 122))
+                  (every (lambda (c)
+                           (let ((n (char->integer c)))
+                             (or (<= 48 n 57) (<= 65 n 90) (<= 97 n 122) (memv c '(#\. #\- #\_ #\+)))))
+                         (cdr cs))))))
+
     (define (component? s)
       (and (string? s) (positive? (string-length s)) (not (member s '("." "..")))
            (every (lambda (c) (or (char-alphabetic? c) (char-numeric? c) (memv c '(#\- #\_ #\.)))) (string->list s))))
+
+    (define (package-name? x)
+      "Return whether X is a canonical two-symbol package name (owner pkg)."
+      (and (list? x) (= 2 (length x))
+           (symbol? (car x)) (symbol? (cadr x))
+           (ascii-component? (symbol->string (car x)))
+           (ascii-component? (symbol->string (cadr x)))))
+
+    (define (package-name->string name)
+      "Format canonical package name NAME, (owner pkg), as owner/pkg."
+      (unless (package-name? name) (error "Expected a canonical package name (owner pkg)" name))
+      (string-append (symbol->string (car name)) "/" (symbol->string (cadr name))))
 
     (define (relative? path)
       (and (string? path) (every component? (string-split path "/"))))
@@ -92,11 +126,11 @@
 
     (define (dependencies root name clause)
       (map (lambda (d)
-             (unless (and (list? d) (= 2 (length d)) (symbol? (car d)) (component? (symbol->string (car d)))
+             (unless (and (list? d) (= 2 (length d)) (package-name? (car d))
                           (list? (cadr d)) (= 2 (length (cadr d))) (eq? 'path (car (cadr d)))
                           (string? (cadr (cadr d))) (not (path-absolute? (cadr (cadr d)))))
-               (bad "expected a dependency (NAME (path \"relative/directory\"))" d))
-             (when (eq? (car d) name) (bad "a package cannot depend on itself" name))
+               (bad "expected a dependency ((OWNER PKG) (path \"relative/directory\"))" d))
+             (when (equal? (car d) name) (bad "a package cannot depend on itself" name))
              (cons (car d) (path-join root (cadr (cadr d)))))
            clause))
 
@@ -288,30 +322,36 @@ is an error if the manifest is missing or is not one."
       (let* ((found (or (%package-manifest directory) (bad "none to read in" directory)))
              (root (car found))
              (d (one-datum (cadr found))))
-        (unless (and (list? d) (pair? d) (pair? (cdr d)) (eq? (car d) 'package) (symbol? (cadr d))
-                     (component? (symbol->string (cadr d))))
-          (bad "expected (package NAME clause ...)"))
+        (unless (and (list? d) (pair? d) (pair? (cdr d)) (eq? (car d) 'package) (package-name? (cadr d)))
+          (bad "expected (package (OWNER PKG) clause ...)"))
         (let* ((name (cadr d))
-               ;; As first written: (package NAME ENTRY COMMANDS OPTIONS).
+               ;; Shorthand: (package (OWNER PKG) ENTRY COMMANDS OPTIONS).
                (clauses (if (and (pair? (cddr d)) (string? (caddr d)))
                             (if (and (= 5 (length d)) (list? (cadddr d)) (list? (list-ref d 4)))
                                 `((editor ,(caddr d) (commands ,@(cadddr d)) (options ,@(list-ref d 4))))
-                                (bad "expected (package NAME \"entry.scm\" (COMMAND ...) (OPTION ...))"))
+                                (bad "expected (package (OWNER PKG) \"entry.scm\" (COMMAND ...) (OPTION ...))"))
                             (cddr d)))
                (clause (lambda (head)
                          (let ((found (assq head clauses))) (and found (cdr found))))))
-          (unless (every (lambda (c) (and (pair? c) (list? c) (memq (car c) '(depends editor)))) clauses)
-            (bad "expected (depends ...) and (editor ...) clauses" (map (lambda (c) (if (pair? c) (car c) c)) clauses)))
+          (unless (every (lambda (c) (and (pair? c) (list? c) (memq (car c) '(version depends editor)))) clauses)
+            (bad "expected (version ...), (depends ...) and (editor ...) clauses"
+                 (map (lambda (c) (if (pair? c) (car c) c)) clauses)))
           (distinct! "clause given twice" (map car clauses))
-          (let ((depends (dependencies root name (or (clause 'depends) '()))))
+          (let ((ver (let ((v (clause 'version)))
+                       (and v
+                            (begin
+                              (unless (and (= 1 (length v)) (version-string? (car v)))
+                                (bad "expected (version \"version\") with ASCII version characters" v))
+                              (car v)))))
+                (depends (dependencies root name (or (clause 'depends) '()))))
             (distinct! "dependency declared twice" (map car depends))
             (let ((ed (and (clause 'editor) (editor root (clause 'editor)))))
-              (%manifest name root depends ed))))))
+              (%manifest name ver root depends ed))))))
 
     ;; The manifest of each directory used.
     (define used (make-hash-table equal?))
     ;; The directory each package name was used from.
-    (define names (make-hash-table eq?))
+    (define names (make-hash-table equal?))
 
     ;; The manifests of the package in ROOT and of those it depends on
     ;; that are not used yet, each after the ones it depends on. Everything
@@ -334,15 +374,15 @@ is an error if the manifest is missing or is not one."
         (define (check-name! m above)
           (let* ((name (manifest-name m))
                  (dir (manifest-directory m))
-                 (same (filter (lambda (entry) (eq? name (manifest-name (cdr entry)))) found))
-                 (visiting (filter (lambda (entry) (eq? name (cdr entry))) above))
+                 (same (filter (lambda (entry) (equal? name (manifest-name (cdr entry)))) found))
+                 (visiting (filter (lambda (entry) (equal? name (cdr entry))) above))
                  (other (or (hash-table-ref/default names name #f) (and (pair? same) (caar same))
                             (and (pair? visiting) (caar visiting))))
                  ;; Asked now: refused when the libraries are provided, a
                  ;; set of packages would be left half made known.
-                 (conflict (%library-conflict (symbol->string name) (library-directory m))))
-            (when (memq name '(scheme srfi techne))
-              (error "A package cannot take the name of Techne's own libraries" name))
+                 (conflict (%library-conflict name (library-directory m))))
+            (when (memq (car name) '(scheme srfi))
+              (error "A package cannot take the reserved owner name" name))
             (when (and other (not (equal? other dir)))
               (error "Another directory holds a package of this name" name other dir))
             (when conflict
@@ -368,7 +408,7 @@ is an error if the manifest is missing or is not one."
                               (error "No package where a dependency says" (car dependency) (cdr dependency)))
                             (let ((name (manifest-name (visit (%loadable-path (cdr dependency))
                                                               (cons (cons root (manifest-name m)) above)))))
-                              (unless (eq? name (car dependency))
+                              (unless (equal? name (car dependency))
                                 (error "A dependency names another package than its directory holds" (car dependency) name))))
                           (manifest-dependencies m))
                 (set! found (cons (cons root m) found))
@@ -413,9 +453,8 @@ repository's packages depend on each other, not on what is beside it)."
         (for-each (lambda (m)
                     (let ((dir (manifest-directory m))
                           (name (manifest-name m)))
-                      (%provide-libraries! (symbol->string name) (library-directory m))
-                      (%package-imports! dir (symbol->string name)
-                                         (map symbol->string (cons name (map car (manifest-dependencies m)))))
+                      (%provide-libraries! name (library-directory m))
+                      (%package-imports! dir name (cons name (map car (manifest-dependencies m))))
                       (hash-table-set! names name dir)
                       (hash-table-set! used dir m)))
                   (package-closure root #:within within))

@@ -1,5 +1,6 @@
 ;;; Compilation buffers and error navigation.
-(package compile
+(package (techne compile)
+  (version "0.1.0")
   (editor "editor.scm"
     (commands
       (compile "Run a command in the project's root; show its output as it comes.")

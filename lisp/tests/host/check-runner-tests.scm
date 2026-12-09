@@ -21,11 +21,11 @@
     (call-with-temporary-directory
       (lambda (root)
         (let ((pkg (path-join root "greeter")))
-          (make-directory (path-join pkg "lib/greeter"))
-          (write-file (path-join pkg "techne-package.scm") "(package greeter)\n")
-          (write-file (path-join pkg "lib/greeter/core.sld")
+          (make-directory (path-join pkg "lib/acme/greeter"))
+          (write-file (path-join pkg "techne-package.scm") "(package (acme greeter))\n")
+          (write-file (path-join pkg "lib/acme/greeter/core.sld")
             (string-append
-              "(define-library (greeter core)\n"
+              "(define-library (acme greeter core)\n"
               "  (export greet)\n"
               "  (import (scheme base))\n"
               "  (begin\n"
@@ -38,11 +38,11 @@
             (assert-equal 'ok (cadr (assq 'status data)))
             (assert-equal 0 (cadr (assq 'problems data))))
           ;; Non-matching -p fails cleanly (even alongside a matching -p)
-          (let ((other (run-techne-check pkg "-p" "greeter" "-p" "nope")))
+          (let ((other (run-techne-check pkg "-p" "acme/greeter" "-p" "nope")))
             (assert-equal 1 (car other))
             (assert-contains "package not found: nope" (cadr other)))
           ;; Explicit .sld file check works using declared library name
-          (let ((one (run-techne-check pkg (path-join pkg "lib/greeter/core.sld"))))
+          (let ((one (run-techne-check pkg (path-join pkg "lib/acme/greeter/core.sld"))))
             (assert-equal 0 (car one)))
           ;; Unsupported extension fails with exit 2
           (write-file (path-join pkg "README.txt") "not scheme\n")
@@ -50,9 +50,9 @@
             (assert-equal 2 (car unsup))
             (assert-contains "unsupported file extension" (caddr unsup)))
           ;; Break the docstring and verify `techne check` catches it
-          (write-file (path-join pkg "lib/greeter/core.sld")
+          (write-file (path-join pkg "lib/acme/greeter/core.sld")
             (string-append
-              "(define-library (greeter core)\n"
+              "(define-library (acme greeter core)\n"
               "  (export greet)\n"
               "  (import (scheme base))\n"
               "  (begin\n"
@@ -65,27 +65,27 @@
     (call-with-temporary-directory
       (lambda (root)
         (let ((pkg (path-join root "packages/myed")))
-          (make-directory (path-join pkg "lib/myed"))
+          (make-directory (path-join pkg "lib/acme/myed"))
           (write-file (path-join root "techne-workspace.scm") "(workspace (packages \"packages\"))\n")
           (write-file (path-join pkg "techne-package.scm")
-            "(package myed (editor \"editor.scm\" (commands (myed-hello \"Say hello.\"))))\n")
-          (write-file (path-join pkg "lib/myed/util.sld")
+            "(package (acme myed) (editor \"editor.scm\" (commands (myed-hello \"Say hello.\"))))\n")
+          (write-file (path-join pkg "lib/acme/myed/util.sld")
             (string-append
-              "(define-library (myed util)\n"
+              "(define-library (acme myed util)\n"
               "  (export greeting)\n"
               "  (import (scheme base))\n"
               "  (begin (define (greeting) \"Return a greeting.\" \"hi\")))\n"))
           (write-file (path-join pkg "editor.scm")
             (string-append
-              "(import (techne editor) (myed util))\n"
+              "(import (techne editor) (acme myed util))\n"
               "(define-command (myed-hello s n) \"Say hello.\" (greeting))\n"))
           ;; Clean workspace + non-built-in editor package passes
           (let ((ok (run-techne-check root "--all")))
             (assert-equal 0 (car ok))
-            (assert-contains "OK   package:myed (editor)" (cadr ok)))
+            (assert-contains "OK   package:acme/myed (editor)" (cadr ok)))
           ;; Missing advertised command fails editor check
           (write-file (path-join pkg "editor.scm")
-            "(import (techne editor) (myed util))\n")
+            "(import (techne editor) (acme myed util))\n")
           (let ((missing (run-techne-check root "--all")))
             (assert-equal 1 (car missing))
             (assert-contains "advertised in techne-package.scm" (cadr missing))))))))

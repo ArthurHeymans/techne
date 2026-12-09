@@ -4,9 +4,9 @@
 (require "../../lisp/editor/session.scm")
 (require "../../lisp/editor/remote.scm")
 (require "../../lisp/editor/operations.scm")
-(require "../../lisp/editor/terminal-render.scm")
+(require "terminal-render.scm")
 (require "../../lisp/editor/terminal-integration.scm")
-(require "../../lisp/editor/terminal-graphics.scm")
+(require "terminal-graphics.scm")
 
 (define-record-type terminal-session
   (%terminal screen projection directory process reader drawer dirty writer pending size status input pane-size graphics password-probe)

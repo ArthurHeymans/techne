@@ -24,14 +24,14 @@
     (call-with-temporary-directory
       (lambda (root)
         (let ((pkg (path-join root "demo")))
-          (make-directory (path-join pkg "lib/demo"))
+          (make-directory (path-join pkg "lib/acme/demo"))
           (make-directory (path-join pkg "tests"))
-          (write-file (path-join pkg "techne-package.scm") "(package demo)\n")
-          (write-file (path-join pkg "lib/demo/math.sld")
-            "(define-library (demo math)\n  (export double)\n  (import (scheme base))\n  (begin (define (double x) (* 2 x))))\n")
+          (write-file (path-join pkg "techne-package.scm") "(package (acme demo))\n")
+          (write-file (path-join pkg "lib/acme/demo/math.sld")
+            "(define-library (acme demo math)\n  (export double)\n  (import (scheme base))\n  (begin (define (double x) (* 2 x))))\n")
           (write-file (path-join pkg "tests/math-test.scm")
             (string-append
-              "(import (techne test) (demo math))\n"
+              "(import (techne test) (acme demo math))\n"
               "(define-test \"doubles integers\"\n"
               "  (assert-equal 8 (double 4)))\n"
               "(define-test \"skipped case\" #:skip \"not yet\"\n"
@@ -39,7 +39,7 @@
           ;; --list discovers the package test with package-prefixed id
           (let ((listed (run-techne-test pkg "--list")))
             (assert-equal 0 (car listed))
-            (assert-contains "demo:tests/math-test.scm" (cadr listed)))
+            (assert-contains "acme/demo:tests/math-test.scm" (cadr listed)))
           ;; --format sexp runs and reports counts
           (let* ((res (run-techne-test pkg "--format" "sexp"))
                  (data (read (open-input-string (cadr res)))))
@@ -54,7 +54,7 @@
       (lambda (root)
         (let ((pkg (path-join root "sample")))
           (make-directory (path-join pkg "tests"))
-          (write-file (path-join pkg "techne-package.scm") "(package sample)\n")
+          (write-file (path-join pkg "techne-package.scm") "(package (acme sample))\n")
           (write-file (path-join pkg "tests/cases-test.scm")
             (string-append
               "(import (techne test))\n"
@@ -86,7 +86,7 @@
       (lambda (root)
         (let ((pkg (path-join root "caps")))
           (make-directory (path-join pkg "tests"))
-          (write-file (path-join pkg "techne-package.scm") "(package caps)\n")
+          (write-file (path-join pkg "techne-package.scm") "(package (acme caps))\n")
           (write-file (path-join pkg "tests/no-env-test.scm")
             (string-append
               "(import (techne test))\n"
@@ -113,7 +113,7 @@
       (lambda (root)
         (let ((pkg (path-join root "badmeta")))
           (make-directory (path-join pkg "tests"))
-          (write-file (path-join pkg "techne-package.scm") "(package badmeta)\n")
+          (write-file (path-join pkg "techne-package.scm") "(package (acme badmeta))\n")
           (write-file (path-join pkg "tests/misplaced-test.scm")
             (string-append
               "(import (techne test))\n"
@@ -141,7 +141,7 @@
       (lambda (root)
         (let ((pkg (path-join root "solo")))
           (make-directory (path-join pkg "tests"))
-          (write-file (path-join pkg "techne-package.scm") "(package solo)\n")
+          (write-file (path-join pkg "techne-package.scm") "(package (acme solo))\n")
           (write-file (path-join pkg "tests/edge-test.scm")
             (string-append
               "(import (techne test))\n"
@@ -157,7 +157,7 @@
             (assert-equal 1 (car other))
             (assert-contains "no test files found" (caddr other)))
           ;; -p matching the standalone package runs its tests
-          (let* ((res (run-techne-test pkg "-p" "solo" "--format" "sexp"))
+          (let* ((res (run-techne-test pkg "-p" "acme/solo" "--format" "sexp"))
                  (data (read (open-input-string (cadr res)))))
             (assert-equal 1 (car res))
             (assert-equal 0 (cadr (assq 'passed data)))
@@ -169,7 +169,7 @@
       (lambda (root)
         (let ((pkg (path-join root "edge")))
           (make-directory (path-join pkg "tests"))
-          (write-file (path-join pkg "techne-package.scm") "(package edge)\n")
+          (write-file (path-join pkg "techne-package.scm") "(package (acme edge))\n")
           ;; Load error containing ESC byte (\x1b;) must not crash worker formatting
           (write-file (path-join pkg "tests/esc-err-test.scm")
             "(import (techne test))\n(error (string-append \"esc \" (string (integer->char 27)) \" boom\"))\n")
@@ -205,7 +205,7 @@
         (let ((pkg (path-join root "scope"))
               (marker (path-join root "cleaned.txt")))
           (make-directory (path-join pkg "tests/sub"))
-          (write-file (path-join pkg "techne-package.scm") "(package scope)\n")
+          (write-file (path-join pkg "techne-package.scm") "(package (acme scope))\n")
           (write-file (path-join pkg "tests/root-test.scm")
             "(import (techne test))\n(define-test \"root\" (assert-true #t))\n")
           (write-file (path-join pkg "tests/sub/timeout-test.scm")
@@ -252,7 +252,7 @@
       (let ((script (path-join root "tests/script.scm"))
             (marker (path-join root "script-ran")))
         (make-directory (path-join root "tests"))
-        (write-file (path-join root "techne-package.scm") "(package selection)")
+        (write-file (path-join root "techne-package.scm") "(package (acme selection))")
         (write-file script
           (string-append "(import (techne) (techne test))\n(test-file #:script #t)\n"
                          "(call-with-output-file \""
@@ -261,7 +261,7 @@
           "(import (techne test))\n(test-file #:requires '(program \"techne-test-program-that-does-not-exist\"))\n(define-test \"gated body\" (error \"must not run\"))\n")
         (let ((listed (run-techne-test root "--list-tests")))
           (assert-equal 0 (car listed))
-          (assert-contains "selection:tests/script.scm" (cadr listed))
+          (assert-contains "acme/selection:tests/script.scm" (cadr listed))
           (assert-contains "gated body" (cadr listed)))
         (assert-false (file-exists? marker))
         (let* ((no-match (run-techne-test root "-k" "zzz-nomatch" "--format" "sexp"))
@@ -282,7 +282,7 @@
   (call-with-temporary-directory
     (lambda (root)
       (make-directory (path-join root "tests"))
-      (write-file (path-join root "techne-package.scm") "(package gated)")
+      (write-file (path-join root "techne-package.scm") "(package (acme gated))")
       (write-file (path-join root "tests/needs-program.scm")
         "(import (techne test))\n(test-file #:requires '(program \"techne-test-program-that-does-not-exist\"))\n(error \"cannot load without the program\")\n")
       (write-file (path-join root "tests/plain.scm")
@@ -350,7 +350,7 @@
   (call-with-temporary-directory
     (lambda (root)
       (make-directory (path-join root "tests"))
-      (write-file (path-join root "techne-package.scm") "(package environments)")
+      (write-file (path-join root "techne-package.scm") "(package (acme environments))")
       (write-file (path-join root "root-marker") "root")
       (write-file (path-join root "tests/vm.scm")
         "(import (techne) (techne test))\n(define-test \"runs at package root\" (assert-equal \"root\" (file->string \"root-marker\")))\n")

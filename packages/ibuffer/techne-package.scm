@@ -1,5 +1,6 @@
 ;;; Grouped interactive buffer list.
-(package ibuffer
+(package (techne ibuffer)
+  (version "0.1.0")
   (editor "editor.scm"
     (commands
       (ibuffer "Show the buffers, grouped by project, to act on."))

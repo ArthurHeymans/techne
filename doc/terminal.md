@@ -96,8 +96,8 @@ independent cell grid and incremental VT parser, cached row projections
 into a read-only editor document, and asynchronous PTY I/O. The parser
 works in bounded slices, while a separate Scheme task batches output into
 one projection roughly every 16 ms during a burst. EOF flushes the last
-update immediately. The screen, parser and key encoder can be used
-without the editor as `(techne terminal)`.
+update immediately. The screen, parser and key encoder live in `packages/terminal` and can be used
+without the editor as `(techne terminal)` (after `(use-package-directory! "packages/terminal")`).
 
 ## Benchmarks
 

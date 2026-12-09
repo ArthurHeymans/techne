@@ -1,6 +1,6 @@
 ;;; Cached row projection. History offsets are absolute in a virtual log,
 ;;; so evicting its first row does not move the remaining index entries.
-(require "faces.scm")
+(require "../../lisp/editor/faces.scm")
 (import (techne terminal))
 (provide make-terminal-projection terminal-project! terminal-layers terminal-live-start terminal-caret terminal-prompt-position terminal-link-position terminal-grid-offset)
 

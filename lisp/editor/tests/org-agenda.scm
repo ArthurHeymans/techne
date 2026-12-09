@@ -13,8 +13,8 @@
 (define (editing filename text)
   (let ((s (start-session (make-view (make-document text) "user") "emacs"))
         (m (mode-for-file filename)))
-    (when (and (eq? m 'org-mode) (not (find-package 'org)))
-      (activate-command-package! 'org))
+    (when (and (eq? m 'org-mode) (not (find-package '(techne org))))
+      (activate-command-package! '(techne org)))
     (set-buffer-mode! (current-buffer s) m)
     s))
 

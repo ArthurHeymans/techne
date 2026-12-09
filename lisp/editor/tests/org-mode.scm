@@ -11,8 +11,8 @@
 (define (editing profile filename text)
   (let ((s (start-session (make-view (make-document text) "user") profile))
         (m (mode-for-file filename)))
-    (when (and (eq? m 'org-mode) (not (find-package 'org)))
-      (activate-command-package! 'org))
+    (when (and (eq? m 'org-mode) (not (find-package '(techne org))))
+      (activate-command-package! '(techne org)))
     (set-buffer-mode! (current-buffer s) m)
     s))
 

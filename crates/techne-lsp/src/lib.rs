@@ -25,26 +25,41 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn package_id(sexp: &techne_vm::reader::Syntax) -> Option<(String, String)> {
+    let items = list(sexp)?;
+    if items.len() != 2 {
+        return None;
+    }
+    Some((ident(&items[0])?.0, ident(&items[1])?.0))
+}
+
 /// Where a file in `dir` finds library `parts` if a package provides it,
 /// as the runtime does once the file's package is used (`(techne
 /// package)`): the package the file is in, by the nearest manifest above,
 /// `techne-package.scm`, for the libraries of its own name, under its
-/// `lib`; or a package that manifest depends on, `(depends (NAME (path
-/// "directory")) ...)`, for those of that name, under its `lib`. Some:
-/// the library is such a package's, found there or, None inside, missing:
-/// it is looked for nowhere else, whatever the library path holds. None:
-/// no package the file may import from provides it. The manifest is read
-/// as data; a file of another name under a `lib` is no library of that
-/// package's, and the packages a dependency depends on are not a file's
-/// to import.
+/// `lib`; or a package that manifest depends on, `(depends ((OWNER PKG)
+/// (path "directory")) ...)`, for those of that name, under its `lib`.
+/// Some: the library is such a package's, found there or, None inside,
+/// missing: it is looked for nowhere else, whatever the library path
+/// holds. None: no package the file may import from provides it. The
+/// manifest is read as data; a file of another name under a `lib` is no
+/// library of that package's, and the packages a dependency depends on are
+/// not a file's to import.
 fn package_library(parts: &[String], dir: &Path) -> Option<Option<PathBuf>> {
+    if parts.len() < 2 {
+        return None;
+    }
     let root = dir.ancestors().find(|d| d.join("techne-package.scm").is_file())?;
     let text = std::fs::read_to_string(root.join("techne-package.scm")).ok()?;
     let forms = techne_vm::reader::read_syntax(&text).ok()?;
     let manifest = list(forms.first()?)?;
-    let (first, file) = (parts.first()?, format!("{}.sld", parts.join("/")));
+    let (owner, pkg) = (parts[0].as_str(), parts[1].as_str());
+    let file = format!("{}.sld", parts.join("/"));
     let under = |package: PathBuf| Some(package.join("lib").join(&file)).filter(|p| p.is_file());
-    if ident(manifest.get(1)?)?.0 == *first {
+    if let Some((mo, mp)) = package_id(manifest.get(1)?)
+        && mo == owner
+        && mp == pkg
+    {
         return Some(under(root.to_path_buf()));
     }
     let depends = manifest.iter().filter_map(list).filter(|clause| head(clause).as_deref() == Some("depends"));
@@ -52,8 +67,9 @@ fn package_library(parts: &[String], dir: &Path) -> Option<Option<PathBuf>> {
         .flat_map(|clause| clause.iter().skip(1))
         .filter_map(|dependency| {
             let dependency = list(dependency)?;
+            let (do_, dp) = package_id(dependency.first()?)?;
             let place = list(dependency.get(1)?)?;
-            let named = ident(dependency.first()?)?.0 == *first && head(place).as_deref() == Some("path");
+            let named = do_ == owner && dp == pkg && head(place).as_deref() == Some("path");
             named.then(|| string_lit(place.get(1)?)).flatten()
         })
         .next()

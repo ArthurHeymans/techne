@@ -1,5 +1,6 @@
 ;;; Version control status, staging, history, Jujutsu, and GitHub forge views.
-(package vc
+(package (techne vc)
+  (version "0.1.0")
   (editor "editor.scm"
     (commands
       (vc-status "Show the state of the repository of this buffer's file.")

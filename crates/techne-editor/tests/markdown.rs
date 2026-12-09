@@ -240,7 +240,7 @@ fn a_line_break_inside_a_link_or_image_breaks_the_line() {
 #[test]
 fn a_killed_preview_stops_following() {
     let (_dir, mut rt) = preview("text\n");
-    let live = "(length (filter (lambda (r) (guard (e (#t #f)) (not (task-done? r)))) (scope-resources (package-scope (find-package 'markdown-preview)))))";
+    let live = "(length (filter (lambda (r) (guard (e (#t #f)) (not (task-done? r)))) (scope-resources (package-scope (find-package '(techne markdown-preview))))))";
     assert_eq!(rt.eval(live).unwrap(), "1", "the follower");
     rt.eval("(drop-buffer! (current-session) (buffer-named \"*preview README.md*\"))").unwrap();
     for _ in 0..10 {

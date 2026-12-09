@@ -14,7 +14,7 @@
     "Note: `techne check` loads and evaluates trusted package/module code.\n"
     "\n"
     "Options:\n"
-    "  -p, --package NAME      Check only package NAME (repeatable)\n"
+    "  -p, --package OWNER/PKG Check only package OWNER/PKG (repeatable)\n"
     "      --all, --workspace  Check all workspace packages and core libraries\n"
     "      --editor            Use the editor world when checking explicit files\n"
     "      --no-editor         Skip editor-world checks\n"
@@ -158,7 +158,7 @@
       (set! manifest (read-package-manifest canon)))
     (if err
         (list (list (string-append "package:" canon) #f (list (string-append "manifest error: " err))))
-        (let* ((name (symbol->string (manifest-name manifest)))
+        (let* ((name (package-name->string (manifest-name manifest)))
                (lib-dir (path-join canon "lib"))
                (slds (guard (e (#t (set! err (condition/report-string e)) '()))
                        (collect-files lib-dir ".sld")))
@@ -289,7 +289,7 @@
 
 (define (safe-manifest-name pdir)
   (guard (e (#t #f))
-    (symbol->string (manifest-name (read-package-manifest pdir)))))
+    (package-name->string (manifest-name (read-package-manifest pdir)))))
 
 (define (techne-source-workspace? ws-dir)
   (and (regular-file? (path-join ws-dir "lisp/editor/main.scm"))

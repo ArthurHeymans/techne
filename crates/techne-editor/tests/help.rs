@@ -139,7 +139,7 @@ fn the_manual() {
     assert!(manual.contains("keys are written ~\\\\[command]~"), "{manual}");
     // Also check the manual's references to commands local to lazy VC views.
     let vc = techne_editor::runtime::lisp_dir().join("../../packages/vc/editor.scm");
-    rt.eval(&format!("(load-package 'vc {:?})", vc.display().to_string())).unwrap();
+    rt.eval(&format!("(load-package '(techne vc) {:?})", vc.display().to_string())).unwrap();
     let problems = rt
         .eval("(map (lambda (p) (string-append (symbol->string (problem-name p)) \": \" (problem-text p))) (manual-problems (call-with-input-file (manual-file) read-string-all)))")
         .unwrap();
