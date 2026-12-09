@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796811016968,
+  "lastUpdate": 1796811019315,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -75524,6 +75524,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 410982064,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 111558,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "e66b118c0f4f529563be6fb0060a3238f6cabf6d",
+          "message": "Merge pull request #465 from ArthurHeymans/packages/phase-3-bundle-cloud\n\npackages: add BundleVfs and packaged cloud deployments",
+          "timestamp": "2026-12-09T10:52:17+01:00",
+          "tree_id": "d5cf0ce93d1bd5fe4a84858e28b0281f0a7a5bcd",
+          "url": "https://github.com/ArthurHeymans/techne/commit/e66b118c0f4f529563be6fb0060a3238f6cabf6d"
+        },
+        "date": 1796811019252,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 486053430,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 418845699,
             "unit": "instructions"
           },
           {
