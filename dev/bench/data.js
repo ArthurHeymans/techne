@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796848119235,
+  "lastUpdate": 1796848121033,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -77264,6 +77264,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 419223000,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 111682,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "c5441847a71b00e301c1e9bb28f772356020ea90",
+          "message": "Merge pull request #470 from ArthurHeymans/typestate/supervisor-wake\n\nhost: a supervisor asleep, waking or awake is one state",
+          "timestamp": "2026-12-09T21:24:37+01:00",
+          "tree_id": "49e1342a69b3da33e21f20b2c4c4c48673257fc2",
+          "url": "https://github.com/ArthurHeymans/techne/commit/c5441847a71b00e301c1e9bb28f772356020ea90"
+        },
+        "date": 1796848120970,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 486429518,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 419222726,
             "unit": "instructions"
           },
           {
