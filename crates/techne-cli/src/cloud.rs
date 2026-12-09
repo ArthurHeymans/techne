@@ -99,34 +99,35 @@ use techne_vm::{
     vm::{Error, ROOT_MODULE, Vm},
 };
 
-const USAGE: &str = "usage: techne cloud dev FILE [--port PORT] [--ops PORT] [--nrepl PORT [--debug] [--auth]]
-       techne cloud deployments FILE
-       techne cloud deploy FILE
-       techne cloud rollback FILE [ID]
+const USAGE: &str = "usage: techne cloud dev TARGET [--port PORT] [--ops PORT] [--nrepl PORT [--debug] [--auth]]
+       techne cloud deployments TARGET
+       techne cloud deploy TARGET
+       techne cloud rollback TARGET [ID]
        techne cloud serve --state DIR --domain DOMAIN [--port PORT] [--ops PORT] [--nrepl PORT] [--live N] [--idle SECONDS] [--unconfined]
        techne cloud invite --state DIR TENANT
-       techne cloud deploy FILE --to URL --tenant TENANT --project PROJECT
+       techne cloud deploy TARGET --to URL --tenant TENANT --project PROJECT
        techne cloud deployments|rollback [ID]|secret NAME --to URL --tenant TENANT --project PROJECT
 
-Serve the deployment whose entry module is FILE on 127.0.0.1:PORT (8787
-by default; 0 picks one), deploying again whenever a Lisp file under
-FILE's directory changes. With --nrepl, serve it from a world kept across
-requests, with an nREPL server into it on that port. With --debug too,
-serve it as in production, and put the nREPL server in a debug instance
-beside, which serves the requests carrying the header techne-debug-route
-with the credential printed. With --auth, an nREPL client must
-authenticate first, with a token such as the one printed. With --ops,
-serve the operations on its deployments on that port, which the other
-commands ask of it: the deployments published, deploying again, and
-going back to the one before or to ID.
+Serve the deployment at TARGET (a package directory with techne-package.scm,
+or an entry module file) on 127.0.0.1:PORT (8787 by default; 0 picks one),
+deploying again whenever a Lisp file or techne.lock under its directory
+changes. With --nrepl, serve it from a world kept across requests, with an
+nREPL server into it on that port. With --debug too, serve it as in
+production, and put the nREPL server in a debug instance beside, which serves
+the requests carrying the header techne-debug-route with the credential
+printed. With --auth, an nREPL client must authenticate first, with a token
+such as the one printed. With --ops, serve the operations on its deployments
+on that port, which the other commands ask of it: the deployments published,
+deploying again, and going back to the one before or to ID.
 
 serve runs a cloud of tenants, kept in DIR: each project invited tenants
 deploy is served at PROJECT.TENANT.DOMAIN on PORT, by a worker for each
-tenant, stopped when idle. invite gives a tenant a token for its
-projects. With --to, the address of a serve's operations, the commands
-ask it, with the token in TECHNE_TOKEN: deploy uploads FILE's directory,
-secret reads the value of NAME from standard input. URL is on this
-machine: no TLS is spoken, and no token sent in the clear to another.";
+tenant, stopped when idle. invite gives a tenant a token for its projects.
+With --to, the address of a serve's operations, the commands ask it, with
+the token in TECHNE_TOKEN: deploy uploads TARGET (caching immutable package
+trees by tree-sha256 for packaged apps), secret reads the value of NAME from
+standard input. URL is on this machine: no TLS is spoken, and no token sent
+in the clear to another.";
 
 /// How long a deployment may take, loading and all.
 const DEPLOYING: Duration = Duration::from_secs(90);
@@ -280,33 +281,34 @@ fn serve_fleet(args: &[String]) -> Result<(), String> {
         fleet.install_control(&mut front);
         let sessions = techne_host::ask::install(&mut front, "debug", AUTHENTICATING);
         let lisp = techne_vm::library::lisp_dir();
-        let file = |name: &str| lisp.join(name).display().to_string();
+        let file = |name: &str| techne_vm::reader::string_repr(&lisp.join(name).display().to_string());
+        let state_str = techne_vm::reader::string_repr(&state.display().to_string());
+        let kv_str = techne_vm::reader::string_repr(&state.join("kv").display().to_string());
+        let domain_str = techne_vm::reader::string_repr(&domain);
         front
             .eval_source(&format!(
-                r#"(require {:?} {:?} {:?} {:?})
-                   (define cloud (make-cloud {:?}))
-                   (spawn (lambda () (kv-serve-tenants {:?})))
+                r#"(require {} {} {} {})
+                   (define cloud (make-cloud {state_str}))
+                   (spawn (lambda () (kv-serve-tenants {kv_str})))
                    (spawn (lambda () (cloud-debug-serve cloud)))
                    (spawn (lambda ()
                             (cloud-restore! cloud)
                             (let ((ops (tcp-listen {ops})) (listener (tcp-listen {port})))
                               (display (string-append "Operations on http://127.0.0.1:"
                                                       (number->string (cadr (tcp-local-address ops))) "\n"))
-                              (display (string-append "Serving " {domain:?} " on http://127.0.0.1:"
+                              (display (string-append "Serving " {domain_str} " on http://127.0.0.1:"
                                                       (number->string (cadr (tcp-local-address listener))) "\n"))
                               (flush-output-port)
                               (spawn (lambda () (http-serve ops (cloud-ops-handler cloud) #:max-body (* 32 1024 1024)
                                                             #:max-connections 64 #:stream-bodies #t)))
                               (http-serve listener
-                                          (cloud-front-handler cloud {domain:?}
+                                          (cloud-front-handler cloud {domain_str}
                                                                (lambda (target request debug) (host-fetch target request #:debug debug)))
                                           #:stream-bodies #t))))"#,
                 file("cloud/serve.scm"),
                 file("cloud/kv.scm"),
                 file("cloud/hosts.scm"),
                 file("http/server.scm"),
-                state.display().to_string(),
-                state.join("kv").display().to_string(),
             ))
             .map_err(failed)?;
         if let Some(port) = nrepl {
@@ -327,9 +329,11 @@ fn invite_tenant(args: &[String]) -> Result<String, String> {
     let [tenant] = &args[..] else { return Err(String::new()) };
     let mut vm = Vm::new();
     let failed = |e: Error| e.msg.clone();
-    let serve = techne_vm::library::lisp_dir().join("cloud/serve.scm").display().to_string();
-    vm.eval_source(&format!("(require {serve:?})")).map_err(failed)?;
-    let token = vm.eval_source(&format!("(cloud-invite! (make-cloud {state:?}) {tenant:?})")).map_err(failed)?;
+    let serve = techne_vm::reader::string_repr(&techne_vm::library::lisp_dir().join("cloud/serve.scm").display().to_string());
+    let state_str = techne_vm::reader::string_repr(&state);
+    let tenant_str = techne_vm::reader::string_repr(tenant);
+    vm.eval_source(&format!("(require {serve})")).map_err(failed)?;
+    let token = vm.eval_source(&format!("(cloud-invite! (make-cloud {state_str}) {tenant_str})")).map_err(failed)?;
     vm.get::<String>(&token).map_err(failed)
 }
 
@@ -348,6 +352,11 @@ fn json_string(s: &str) -> String {
     out
 }
 
+fn base64(bytes: &[u8]) -> String {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    STANDARD.encode(bytes)
+}
+
 /// A command with `--to URL --tenant TENANT --project PROJECT`: the
 /// operation `op` asked of the `techne cloud serve` whose operations
 /// are at URL (`http://HOST:PORT`), with the token in `TECHNE_TOKEN`:
@@ -357,6 +366,7 @@ fn json_string(s: &str) -> String {
 /// TLS: URL is on this machine, or it is refused, the token not sent in
 /// the clear to another (reach one through a tunnel).
 fn operate_remote(op: &str, args: &[String]) -> Result<String, String> {
+    use techne_host::package::{CloudTarget, prepare_packaged_bundle, resolve_cloud_target, validate_manifest_contract};
     let mut args = args.to_vec();
     let need = |args: &mut Vec<String>, name: &str| flag(args, name).ok_or(String::new());
     let (to, tenant, project) = (need(&mut args, "--to")?, need(&mut args, "--tenant")?, need(&mut args, "--project")?);
@@ -365,7 +375,12 @@ fn operate_remote(op: &str, args: &[String]) -> Result<String, String> {
     if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
         return Err(format!("--to {to} is not on this machine, and this speaks no TLS: the token is not sent there (use a tunnel to it)"));
     }
+    let named = |name: &str| !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if !(named(&tenant) && named(&project)) {
+        return Err("not a tenant's or a project's name".into());
+    }
     let token = std::env::var("TECHNE_TOKEN").map_err(|_| "no token: set TECHNE_TOKEN")?;
+    let target_header = format!("{tenant}/{project}");
     let mut fields = vec![("tenant", json_string(&tenant)), ("project", json_string(&project))];
     match (op, &args[..]) {
         ("deployments", []) | ("rollback", []) => fields.push(("op", json_string(op))),
@@ -376,25 +391,114 @@ fn operate_remote(op: &str, args: &[String]) -> Result<String, String> {
             let value = value.strip_suffix('\n').unwrap_or(&value);
             fields.extend([("op", json_string("secret-put")), ("name", json_string(name)), ("value", json_string(value))])
         }
-        ("deploy", [file]) => {
-            let entry = Path::new(file).canonicalize().map_err(|e| format!("{file}: {e}"))?;
-            let dir = entry.parent().ok_or("an entry in no directory")?;
-            let name = entry.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            use base64::{Engine as _, engine::general_purpose::STANDARD};
-            let files: Vec<String> = techne_host::supervisor::bundle(dir)?
-                .iter()
-                .map(|(p, b)| format!("{}:{}", json_string(p), json_string(&STANDARD.encode(b))))
-                .collect();
-            fields.extend([("op", json_string(op)), ("entry", json_string(&name)), ("files", format!("{{{}}}", files.join(",")))]);
-        }
+        ("deploy", [file]) => match resolve_cloud_target(Path::new(file))? {
+            CloudTarget::Legacy { entry } => {
+                let dir = entry.parent().ok_or("an entry in no directory")?;
+                let name = entry.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let files: Vec<String> = techne_host::supervisor::bundle(dir)?
+                    .iter()
+                    .map(|(p, b)| format!("{}:{}", json_string(p), json_string(&base64(b))))
+                    .collect();
+                fields.extend([("op", json_string(op)), ("entry", json_string(&name)), ("files", format!("{{{}}}", files.join(",")))]);
+            }
+            CloudTarget::Package { root_dir, explicit_entry } => {
+                let app = prepare_packaged_bundle(&root_dir, explicit_entry.as_deref(), None)?;
+                // Fail fast on manifest.scm contract mismatches before uploading
+                // (without requiring server-side .secrets.scm to exist locally).
+                validate_manifest_contract(&app.root_dir, &app.declared_bindings)?;
+
+                // Query which package tree-sha256s the server already caches.
+                let mut unique_trees: Vec<&str> = app.packages.iter().map(|p| p.tree_sha256.as_str()).collect();
+                unique_trees.sort();
+                unique_trees.dedup();
+                let trees_json: Vec<String> = unique_trees.iter().map(|sha| json_string(sha)).collect();
+                let check_body = format!(
+                    r#"{{"op":"has-trees","tenant":{},"project":{},"trees":[{}]}}"#,
+                    json_string(&tenant),
+                    json_string(&project),
+                    trees_json.join(",")
+                );
+                let have_reply = post(&addr, &token, Some(&target_header), &check_body)?;
+                let have = parse_have_trees(&have_reply)?;
+
+                let mut pkgs_json = Vec::with_capacity(app.packages.len());
+                for pkg in &app.packages {
+                    let deps: Vec<String> = pkg.depends.iter().map(|(o, p)| format!("[{},{}]", json_string(o), json_string(p))).collect();
+                    let mut pkg_fields = vec![
+                        format!("\"owner\":{}", json_string(&pkg.owner)),
+                        format!("\"pkg\":{}", json_string(&pkg.pkg)),
+                        format!("\"tree_sha256\":{}", json_string(&pkg.tree_sha256)),
+                        format!("\"depends\":[{}]", deps.join(",")),
+                    ];
+                    if !have.contains(&pkg.tree_sha256) {
+                        let files: Vec<String> =
+                            pkg.files.iter().map(|(p, b)| format!("{}:{}", json_string(p), json_string(&base64(b)))).collect();
+                        pkg_fields.push(format!("\"files\":{{{}}}", files.join(",")));
+                    }
+                    pkgs_json.push(format!("{{{}}}", pkg_fields.join(",")));
+                }
+                let package_json = format!(
+                    "{{\"root\":[{},{}],\"packages\":[{}]}}",
+                    json_string(&app.root_package.0),
+                    json_string(&app.root_package.1),
+                    pkgs_json.join(",")
+                );
+                fields.extend([("op", json_string(op)), ("entry", json_string(&app.entry)), ("package", package_json)]);
+            }
+        },
         _ => return Err(String::new()),
     }
     let body: Vec<String> = fields.iter().map(|(k, v)| format!("{}:{v}", json_string(k))).collect();
-    let named = |name: &str| !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-    if !(named(&tenant) && named(&project)) {
-        return Err("not a tenant's or a project's name".into());
+    post(&addr, &token, Some(&target_header), &format!("{{{}}}", body.join(",")))
+}
+
+/// Parse the `"have"` tree-sha256 array from a `has-trees` reply, failing
+/// loudly on malformed JSON, unexpected response shapes, error statuses, or
+/// invalid digests.
+fn parse_have_trees(reply: &str) -> Result<std::collections::HashSet<String>, String> {
+    let mut vm = Vm::new();
+    vm.set_memory_limit(16 << 20);
+    vm.set_locked_libraries(true);
+    let parser = vm
+        .eval_source(
+            r#"(lambda (text)
+                 (let ((arr (string->json text)))
+                   (unless (and (vector? arr) (>= (vector-length arr) 1))
+                     (error "has-trees reply is not a non-empty JSON array"))
+                   (let ((obj (vector-ref arr 0)))
+                     (unless (dict? obj)
+                       (error "has-trees reply element is not a JSON object"))
+                     (let ((status (dict-ref obj "status" #f)))
+                       (unless (vector? status)
+                         (error "has-trees reply missing status array"))
+                       (let ((statuses (vector->list status)))
+                         (when (member "error" statuses)
+                           (let ((msg (dict-ref obj "message" #f)))
+                             (error (string-append "has-trees failed: " (if (string? msg) msg "error")))))
+                         (unless (member "done" statuses)
+                           (error "has-trees reply status is not done"))))
+                     (let ((have (dict-ref obj "have" #f)))
+                       (unless (vector? have)
+                         (error "has-trees reply missing have array"))
+                       (vector->list have)))))"#,
+        )
+        .map_err(|e| format!("has-trees: {}", e.msg))?;
+    let arg = vm.from_data(&Data::String(reply.into())).map_err(|e| format!("has-trees: {}", e.msg))?;
+    let res = vm.call(&parser, &[arg]).map_err(|e| format!("has-trees: {}", e.msg))?;
+    let Data::List(items) = vm.to_data(&res, 1 << 20).map_err(|e| format!("has-trees: {}", e.msg))? else {
+        return Err("has-trees reply did not decode to a list".into());
+    };
+    let mut out = std::collections::HashSet::with_capacity(items.len());
+    for item in items {
+        let Data::String(s) = item else {
+            return Err("has-trees reply contains a non-string digest".into());
+        };
+        if !techne_host::package::is_sha256_hex(&s) {
+            return Err(format!("has-trees reply contains invalid sha256 digest: {s:?}"));
+        }
+        out.insert(s);
     }
-    post(&addr, &token, Some(&format!("{tenant}/{project}")), &format!("{{{}}}", body.join(",")))
+    Ok(out)
 }
 
 /// POST `body`, an operation, to the operations at `addr`, with `token`,
@@ -432,12 +536,13 @@ fn post(addr: &str, token: &str, project: Option<&str>, body: &str) -> Result<St
     }
 }
 
-/// Ask the `techne cloud dev --ops` serving `file` for operation `op`
-/// (on deployment `id`, if given), with the token in `TECHNE_TOKEN` or
-/// the one it keeps: its answer, JSON, or why there is none.
+/// Ask the `techne cloud dev --ops` serving `file` (a legacy entry file or
+/// package directory) for operation `op` (on deployment `id`, if given), with
+/// the token in `TECHNE_TOKEN` or the one it keeps: its answer, JSON, or why
+/// there is none.
 fn operate(op: &str, file: &Path, id: Option<&str>) -> Result<String, String> {
-    let entry = file.canonicalize().map_err(|e| format!("{}: {e}", file.display()))?;
-    let kept = entry.parent().unwrap_or(Path::new("/")).join(".techne");
+    let target = techne_host::package::resolve_cloud_target(file)?;
+    let kept = target.dir().join(".techne");
     let read = |name: &str| std::fs::read_to_string(kept.join(name)).map(|s| s.trim().to_string());
     let port: u16 =
         read("ops-port").ok().and_then(|p| p.parse().ok()).ok_or("no techne cloud dev --ops serves it (no .techne/ops-port)")?;
@@ -496,8 +601,9 @@ fn parse(args: &[String]) -> Option<Options> {
 /// Serve with a worker, as the module says.
 fn dev_serve(options: &Options) -> Result<(), Error> {
     use techne_host::supervisor::{Options as WorkerOptions, ResourceConfinement, Sandboxing, Supervisor};
-    let entry = options.file.canonicalize().map_err(|e| Error::new(format!("{}: {e}", options.file.display())))?;
-    let dir = entry.parent().unwrap_or(Path::new("/")).to_path_buf();
+    let target = techne_host::package::resolve_cloud_target(&options.file).map_err(Error::new)?;
+    let target_path = target.target_path().to_path_buf();
+    let dir = target.dir().to_path_buf();
     // The files as they were loaded: a save from now on deploys again.
     let seen = lisp_files(&dir);
     let program = std::env::current_exe().map_err(|e| Error::new(e.to_string()))?;
@@ -524,13 +630,14 @@ fn dev_serve(options: &Options) -> Result<(), Error> {
         supervisor.install_control(&mut front);
         let control = techne_host::ask::install(&mut front, "control", 4);
         let cloud = techne_vm::library::lisp_dir().join("cloud");
+        let name_scm = techne_vm::reader::string_repr(NAME);
         front.eval_source(&format!(
-            r#"(require {:?})
-               (define control (make-control {NAME:?} {:?} {:?}))
+            r#"(require {})
+               (define control (make-control {name_scm} {} {}))
                (spawn (lambda () (control-serve control)))"#,
-            cloud.join("control.scm").display().to_string(),
-            entry.display().to_string(),
-            dir.join(".techne").display().to_string(),
+            techne_vm::reader::string_repr(&cloud.join("control.scm").display().to_string()),
+            techne_vm::reader::string_repr(&target_path.display().to_string()),
+            techne_vm::reader::string_repr(&dir.join(".techne").display().to_string()),
         ))?;
         let deploy = || Data::List(vec![Data::String("deploy".into())]);
         // The first deployment, the front world driven until it is
@@ -552,25 +659,25 @@ fn dev_serve(options: &Options) -> Result<(), Error> {
         }
         if let Some(port) = options.ops {
             front.eval_source(&format!(
-                r#"(require {:?})
+                r#"(require {})
                    (let ((listener (tcp-listen {port})))
-                     (replace-file {:?} (number->string (cadr (tcp-local-address listener))))
+                     (replace-file {} (number->string (cadr (tcp-local-address listener))))
                      (display (string-append "Operations on http://127.0.0.1:"
                                              (number->string (cadr (tcp-local-address listener))) "\n"))
                      (flush-output-port)
                      (spawn (lambda () (http-serve listener (control-ops-handler control token-key)))))"#,
-                techne_vm::library::lisp_dir().join("http/server.scm").display().to_string(),
-                dir.join(".techne/ops-port").display().to_string(),
+                techne_vm::reader::string_repr(&techne_vm::library::lisp_dir().join("http/server.scm").display().to_string()),
+                techne_vm::reader::string_repr(&dir.join(".techne/ops-port").display().to_string()),
             ))?;
         }
         if let Some(port) = options.nrepl {
             let addr = format!("127.0.0.1:{port}");
             let bound = match auth {
                 Some(auth) => {
-                    let scope = if options.debug { "prod" } else { "eval" };
+                    let scope = techne_vm::reader::string_repr(if options.debug { "prod" } else { "eval" });
                     front.eval_source(&format!(
-                        r#"(require {:?}) (spawn (lambda () (auth-serve token-key {NAME:?} {scope:?})))"#,
-                        cloud.join("auth.scm").display().to_string()
+                        r#"(require {}) (spawn (lambda () (auth-serve token-key {name_scm} {scope})))"#,
+                        techne_vm::reader::string_repr(&cloud.join("auth.scm").display().to_string())
                     ))?;
                     serve_repl_authenticated(supervisor.clone(), &addr, auth).await
                 }
@@ -581,13 +688,13 @@ fn dev_serve(options: &Options) -> Result<(), Error> {
             let _ = std::fs::write(dir.join(".nrepl-port"), bound.port().to_string());
             println!("nREPL server started on port {} on host {} - nrepl://{bound}", bound.port(), bound.ip());
         }
-        serve_front(&mut front, port, &entry, options.debug)?;
+        serve_front(&mut front, port, &dir, &target_path, options.debug)?;
         tokio::task::spawn_local(watch_files(dir, seen, move || {
-            let (control, entry) = (control.clone(), entry.clone());
+            let (control, target_path) = (control.clone(), target_path.clone());
             async move {
-                eprintln!("techne cloud: loading {}", entry.display());
+                eprintln!("techne cloud: loading {}", target_path.display());
                 match control.ask(deploy(), DEPLOYING).await {
-                    Ok(_) => eprintln!("techne cloud: deployed {}", entry.display()),
+                    Ok(_) => eprintln!("techne cloud: deployed {}", target_path.display()),
                     Err(e) => eprintln!("techne cloud: not deployed, the last deployment keeps serving: {e}"),
                 }
             }
@@ -603,18 +710,19 @@ fn dev_serve(options: &Options) -> Result<(), Error> {
 /// too, for the commands that ask this one.
 fn tokens(front: &mut Vm, dir: &Path) -> Result<(), Error> {
     let cloud = techne_vm::library::lisp_dir().join("cloud");
+    let name_scm = techne_vm::reader::string_repr(NAME);
     front.eval_source(&format!(
-        r#"(require {:?} {:?})
-           (define token-key (token-key-in {:?}))
-           (let ((token (make-token token-key "dev" #:projects (list {NAME:?}) #:scopes token-scopes
+        r#"(require {} {})
+           (define token-key (token-key-in {}))
+           (let ((token (make-token token-key "dev" #:projects (list {name_scm}) #:scopes token-scopes
                                     #:expires (+ (current-second) (* 30 24 3600)))))
-             (replace-file {:?} token)
+             (replace-file {} token)
              (display (string-append "Token: " token "\n"))
              (flush-output-port))"#,
-        cloud.join("auth.scm").display().to_string(),
-        cloud.join("tokens.scm").display().to_string(),
-        dir.join(".techne").display().to_string(),
-        dir.join(".techne/token").display().to_string(),
+        techne_vm::reader::string_repr(&cloud.join("auth.scm").display().to_string()),
+        techne_vm::reader::string_repr(&cloud.join("tokens.scm").display().to_string()),
+        techne_vm::reader::string_repr(&dir.join(".techne").display().to_string()),
+        techne_vm::reader::string_repr(&dir.join(".techne/token").display().to_string()),
     ))?;
     Ok(())
 }
@@ -800,35 +908,36 @@ async fn serve_debug_sessions(
 /// deployment's debug instance (`lisp/http/debug-route.scm`). A task
 /// keeps the deployment's KV namespaces under `.techne/kv` beside its
 /// entry (`lisp/cloud/kv.scm`).
-fn serve_front(front: &mut Vm, port: u16, entry: &Path, debug: bool) -> Result<(), Error> {
+fn serve_front(front: &mut Vm, port: u16, dir: &Path, target: &Path, debug: bool) -> Result<(), Error> {
     let http = techne_vm::library::lisp_dir().join("http");
-    let kv = entry.parent().unwrap_or(Path::new("/")).join(".techne/kv");
+    let kv = dir.join(".techne/kv");
+    let name_scm = techne_vm::reader::string_repr(NAME);
     front.eval_source(&format!(
-        r#"(require {:?})
-           (spawn (lambda () (kv-serve (make-kv-store {:?}))))"#,
-        techne_vm::library::lisp_dir().join("cloud/kv.scm").display().to_string(),
-        kv.display().to_string(),
+        r#"(require {})
+           (spawn (lambda () (kv-serve (make-kv-store {}))))"#,
+        techne_vm::reader::string_repr(&techne_vm::library::lisp_dir().join("cloud/kv.scm").display().to_string()),
+        techne_vm::reader::string_repr(&kv.display().to_string()),
     ))?;
     front.eval_source(&format!(
-        r#"(require {:?} {:?} {:?})
+        r#"(require {} {} {})
            (let* ((listener (tcp-listen {port}))
                   (credential (and {} (make-debug-credential)))
-                  (serve (lambda (request debug) (host-fetch {NAME:?} request #:debug debug)))
+                  (serve (lambda (request debug) (host-fetch {name_scm} request #:debug debug)))
                   (handler (if credential
                                (debug-routing serve credential)
                                (lambda (request) (serve request #f)))))
-             (display (string-append "Serving " {:?} " on http://127.0.0.1:"
+             (display (string-append "Serving " {} " on http://127.0.0.1:"
                                      (number->string (cadr (tcp-local-address listener))) "\n"))
              (when credential
                (display (string-append "Debug instance: it serves requests with the header "
                                        debug-route-header ": " credential "\n")))
              (flush-output-port)
              (spawn (lambda () (http-serve listener handler #:stream-bodies #t))))"#,
-        http.join("http.scm").display().to_string(),
-        http.join("server.scm").display().to_string(),
-        http.join("debug-route.scm").display().to_string(),
+        techne_vm::reader::string_repr(&http.join("http.scm").display().to_string()),
+        techne_vm::reader::string_repr(&http.join("server.scm").display().to_string()),
+        techne_vm::reader::string_repr(&http.join("debug-route.scm").display().to_string()),
         if debug { "#t" } else { "#f" },
-        entry.display().to_string(),
+        techne_vm::reader::string_repr(&target.display().to_string()),
     ))?;
     Ok(())
 }
@@ -875,7 +984,10 @@ fn lisp_files(dir: &Path) -> Vec<(PathBuf, Option<u64>)> {
                         dirs.push(path);
                     }
                 }
-                Ok(_) if path.extension().is_some_and(|e| e == "scm" || e == "sld") => {
+                Ok(_)
+                    if path.extension().is_some_and(|e| e == "scm" || e == "sld")
+                        || path.file_name().is_some_and(|n| n == "techne.lock") =>
+                {
                     let hash = std::fs::read(&path).ok().map(|bytes| {
                         let mut h = std::hash::DefaultHasher::new();
                         std::hash::Hash::hash(&bytes, &mut h);
@@ -1140,5 +1252,57 @@ impl Attached for DevRepl {
         {
             server.reap(vm);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_have_trees;
+
+    #[test]
+    fn parse_have_trees_fails_loudly_on_malformed_and_error_replies() {
+        let sha_a = "a".repeat(64);
+        let sha_b = "0123456789abcdef".repeat(4);
+
+        // Valid reply succeeds and returns the exact set of 64-hex digests.
+        let valid = format!(r#"[{{"status":["done"],"have":["{sha_a}","{sha_b}"],"missing":[]}}]"#);
+        let have = parse_have_trees(&valid).unwrap();
+        assert_eq!(have.len(), 2);
+        assert!(have.contains(&sha_a));
+        assert!(have.contains(&sha_b));
+
+        // Empty `have` array with status ["done"] succeeds.
+        let empty = parse_have_trees(r#"[{"status":["done"],"have":[],"missing":[]}]"#).unwrap();
+        assert!(empty.is_empty());
+
+        // Malformed JSON fails loudly.
+        assert!(parse_have_trees("not json").is_err());
+
+        // Non-array JSON fails loudly.
+        assert!(parse_have_trees(r#"{"status":["done"],"have":[]}"#).is_err());
+
+        // Empty array fails loudly.
+        assert!(parse_have_trees("[]").is_err());
+
+        // Non-object first element fails loudly.
+        assert!(parse_have_trees("[123]").is_err());
+
+        // Server error status fails loudly with the error message.
+        let err = parse_have_trees(r#"[{"status":["error","done"],"message":"unauthenticated"}]"#).unwrap_err();
+        assert!(err.contains("unauthenticated"), "{err}");
+
+        // Missing "done" status fails loudly.
+        assert!(parse_have_trees(r#"[{"status":["pending"],"have":[]}]"#).is_err());
+
+        // Missing `have` array fails loudly.
+        assert!(parse_have_trees(r#"[{"status":["done"]}]"#).is_err());
+
+        // Non-string entry in `have` fails loudly.
+        assert!(parse_have_trees(r#"[{"status":["done"],"have":[42]}]"#).is_err());
+
+        // Non-64-hex digest in `have` (wrong length or uppercase) fails loudly.
+        assert!(parse_have_trees(r#"[{"status":["done"],"have":["deadbeef"]}]"#).is_err());
+        let upper = "A".repeat(64);
+        assert!(parse_have_trees(&format!(r#"[{{"status":["done"],"have":["{upper}"]}}]"#)).is_err());
     }
 }

@@ -110,6 +110,13 @@ impl Vm {
         self.release_unheld_files();
         self.drop_stale_timers();
         self.at_rest().map_err(|e| Error::new(format!("snapshot: {e}")))?;
+        if self.bundle.is_some() || !self.grants.has(super::Capability::Loading) {
+            self.library_providers.clear();
+            self.package_imports.clear();
+        }
+        if self.bundle.is_some() || (!self.grants.has(super::Capability::Loading) && !self.grants.has(super::Capability::Files)) {
+            self.reading_access = super::ReadingAccess::DenyAll;
+        }
         Ok(Snapshot(Rc::new(Vm::freeze(self))))
     }
 
@@ -269,9 +276,11 @@ impl Vm {
             library_providers,
             package_imports,
             locked_libraries,
+            bundle,
             current_module,
             grants,
-            reading_root,
+            reading_access,
+            native_caller_code: _,
             clock_resolution,
             files,
             file_codes,
@@ -369,7 +378,8 @@ impl Vm {
         vm.library_providers.clone_from(library_providers);
         vm.package_imports.clone_from(package_imports);
         vm.locked_libraries = *locked_libraries;
-        vm.reading_root.clone_from(reading_root);
+        vm.bundle.clone_from(bundle);
+        vm.reading_access.clone_from(reading_access);
         vm.current_module = *current_module;
         vm.files.clone_from(files);
         vm.file_codes.clone_from(file_codes);

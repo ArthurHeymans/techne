@@ -877,6 +877,7 @@ fn now_micros(vm: &Vm, who: &str) -> Result<u64, Error> {
 
 fn file_to_string(vm: &mut Vm, args: usize, _: usize) -> R {
     let path = string(vm, arg(vm, args, 0), "file->string")?;
+    vm.check_os_files("file->string")?;
     let text = vm.read_file_admitted(&path, 2)?;
     Ok(vm.make_string_raw(&text))
 }
@@ -1276,6 +1277,9 @@ pub fn install(vm: &mut Vm) {
         "(%package-manifest directory)" => |vm: &mut Vm, a, _| {
             let directory = string(vm, arg(vm, a, 0), "%package-manifest")?;
             vm.check_loading()?;
+            if vm.bundle().is_some() || vm.is_reading_denied() {
+                return Ok(Value::FALSE);
+            }
             let Some(dir) = std::path::Path::new(&directory).canonicalize().ok() else { return Ok(Value::FALSE) };
             let file = dir.join("techne-package.scm");
             if !file.is_file() || !vm.may_read(&file) {
@@ -1288,6 +1292,9 @@ pub fn install(vm: &mut Vm) {
         "(%loadable-path path)" => |vm: &mut Vm, a, _| {
             let path = string(vm, arg(vm, a, 0), "%loadable-path")?;
             vm.check_loading()?;
+            if vm.bundle().is_some() || vm.is_reading_denied() {
+                return Ok(Value::FALSE);
+            }
             match std::path::Path::new(&path).canonicalize().ok().filter(|p| vm.may_read(p)) {
                 Some(p) => Ok(vm.make_string_raw(&p.display().to_string())),
                 None => Ok(Value::FALSE),
@@ -1343,9 +1350,34 @@ pub fn install(vm: &mut Vm) {
         // Name the current module as a library, e.g. `(techne editor)`, for
         // a host to give its own interface a library name.
         "(%name-library name)" => |vm: &mut Vm, a, _| {
-            let name = crate::builtins::repr(arg(vm, a, 0));
+            let items = list_values(arg(vm, a, 0)).ok_or_else(|| Error::new("%name-library: expected a library name list"))?;
+            if items.is_empty() {
+                return Err(Error::new("%name-library: expected a non-empty library name"));
+            }
+            let mut parts = Vec::with_capacity(items.len());
+            for item in items {
+                if item.is_symbol() {
+                    parts.push(reader::symbol_name(item.as_symbol()).to_string());
+                } else if item.is_int() && item.as_int() >= 0 {
+                    parts.push(item.as_int().to_string());
+                } else {
+                    return Err(Error::new("%name-library: expected identifiers or non-negative integers"));
+                }
+            }
             let m = vm.current_module();
+            let provenance = vm.current_eval_provenance();
+            let under_lisp = matches!(provenance, crate::vm::SourceProvenance::Stdlib(_));
+            if parts.first().is_some_and(|s| matches!(s.as_str(), "scheme" | "srfi")) && !under_lisp {
+                return Err(Error::new(format!("%name-library: namespace ({} ...) is reserved", parts[0])));
+            }
+            vm.check_library_ownership(&parts, &provenance, "%name-library")?;
+            let name = crate::library::module_name(&parts);
+            if vm.loaded_module_by_parts(&parts).is_some_and(|existing| existing != m) {
+                return Err(Error::new(format!("%name-library: {name} is already defined")));
+            }
             vm.modules[m as usize].name = name.into();
+            vm.modules[m as usize].library_parts = Some(parts.into_iter().map(Into::into).collect());
+            vm.recharge_module(m);
             Ok(Value::VOID) };
         "(%environment import-sets)" => |vm: &mut Vm, a, _| {
             let sets = list_values(arg(vm, a, 0)).ok_or_else(|| Error::new("environment: expected import sets"))?;
@@ -1374,10 +1406,14 @@ pub fn install(vm: &mut Vm) {
             /// Delete the file at PATH.
             "(delete-file path)" => |vm: &mut Vm, a, _| {
                 let path = string(vm, arg(vm, a, 0), "delete-file")?;
+                vm.check_os_files("delete-file")?;
                 std::fs::remove_file(&path).map_err(|e| Error::new(format!("{path}: {e}")).with_kind(crate::vm::ErrorKind::File))?;
                 Ok(Value::VOID) };
             /// Return #t if a file exists at PATH.
-            "(file-exists? path)" => |vm: &mut Vm, a, _| Ok(Value::bool(std::path::Path::new(&string(vm, arg(vm, a, 0), "file-exists?")?).exists()));
+            "(file-exists? path)" => |vm: &mut Vm, a, _| {
+                let path = string(vm, arg(vm, a, 0), "file-exists?")?;
+                vm.check_os_files("file-exists?")?;
+                Ok(Value::bool(std::path::Path::new(&path).exists())) };
         }
         #[cfg(unix)]
         files(vm);
@@ -1412,85 +1448,137 @@ fn files(vm: &mut Vm) {
     techne_vm::procedures! { vm;
         /// Return the entries of DIRECTORY, sorted.
         /// Subdirectories have a slash after their name.
-        "(directory-list directory)" => |dir: String| files::list(Path::new(&dir)).map_err(|e| format!("{dir}: {e}"));
+        #[vm]
+        "(directory-list directory)" => |vm: &mut Vm, dir: String| -> Result<Vec<String>, Error> {
+            vm.check_os_files("directory-list")?;
+            files::list(Path::new(&dir)).map_err(|e| Error::new(format!("{dir}: {e}")))
+        };
         /// Return what is at PATH, or #f if nothing is there.
         /// It is (kind size modified mode target): KIND `file`,
         /// `directory`, `symlink` or `other`, a symbolic link not
         /// followed; MODIFIED in seconds since the epoch; MODE the
         /// permission bits; TARGET a link's target, else #f.
-        "(file-attributes path)" => |path: String| files::attributes(Path::new(&path)).map_err(|e| format!("{path}: {e}"));
+        #[vm]
+        "(file-attributes path)" => |vm: &mut Vm, path: String| -> Result<Option<crate::data::Data>, Error> {
+            vm.check_os_files("file-attributes")?;
+            files::attributes(Path::new(&path)).map_err(|e| Error::new(format!("{path}: {e}")))
+        };
         /// Move the file or directory FROM to TO, which must not exist.
         /// Where the system cannot refuse to replace TO as it renames, it
         /// checks first, and what appears at TO in between is replaced.
-        "(rename-file from to)" => |from: String, to: String| files::rename(Path::new(&from), Path::new(&to)).map_err(|e| format!("{from} to {to}: {e}"));
+        #[vm]
+        "(rename-file from to)" => |vm: &mut Vm, from: String, to: String| -> Result<(), Error> {
+            vm.check_os_files("rename-file")?;
+            files::rename(Path::new(&from), Path::new(&to)).map_err(|e| Error::new(format!("{from} to {to}: {e}")))
+        };
         /// Write TEXT to the file PATH in place of what is there, at once:
         /// whole to a new file beside it, readable by its user only, then
         /// renamed over it. A write that fails leaves the file as it was.
-        "(replace-file path text)" => |path: String, text: String| files::replace(Path::new(&path), &text).map_err(|e| format!("{path}: {e}"));
+        #[vm]
+        "(replace-file path text)" => |vm: &mut Vm, path: String, text: String| -> Result<(), Error> {
+            vm.check_os_files("replace-file")?;
+            files::replace(Path::new(&path), &text).map_err(|e| Error::new(format!("{path}: {e}")))
+        };
         /// Copy the file or directory FROM to TO, which must not exist.
         /// A directory is copied with all it holds, a symbolic link as
         /// a link.
-        "(copy-file from to)" => |from: String, to: String| files::copy(Path::new(&from), Path::new(&to)).map_err(|e| format!("{from} to {to}: {e}"));
+        #[vm]
+        "(copy-file from to)" => |vm: &mut Vm, from: String, to: String| -> Result<(), Error> {
+            vm.check_os_files("copy-file")?;
+            files::copy(Path::new(&from), Path::new(&to)).map_err(|e| Error::new(format!("{from} to {to}: {e}")))
+        };
         /// Return PATH absolute, its symbolic links and . and .. resolved.
         /// A file that does not exist yet is named in its directory's
         /// true name. Raises an error if the canonical path is not valid UTF-8.
-        "(file-truename path)" => |path: String| files::truename_utf8(Path::new(&path)).map_err(|e| format!("{path}: {e}"));
+        #[vm]
+        "(file-truename path)" => |vm: &mut Vm, path: String| -> Result<String, Error> {
+            vm.check_os_files("file-truename")?;
+            files::truename_utf8(Path::new(&path)).map_err(|e| Error::new(format!("{path}: {e}")))
+        };
         /// Return canonical UTF-8 directory path for absolute local PATH.
         /// Requires paths containing .. to resolve to an existing directory,
         /// rejects dangling symlinks, non-directories, and non-UTF-8 targets.
-        "(canonical-dir-path path)" => |path: String| files::canonical_dir_path(Path::new(&path)).map_err(|e| format!("{path}: {e}"));
+        #[vm]
+        "(canonical-dir-path path)" => |vm: &mut Vm, path: String| -> Result<String, Error> {
+            vm.check_os_files("canonical-dir-path")?;
+            files::canonical_dir_path(Path::new(&path)).map_err(|e| Error::new(format!("{path}: {e}")))
+        };
         /// Make the directory PATH, and those above it that are missing.
         /// One already there is left as it is.
-        "(make-directory path)" => |path: String| std::fs::create_dir_all(&path).map_err(|e| format!("{path}: {e}"));
+        #[vm]
+        "(make-directory path)" => |vm: &mut Vm, path: String| -> Result<(), Error> {
+            vm.check_os_files("make-directory")?;
+            std::fs::create_dir_all(&path).map_err(|e| Error::new(format!("{path}: {e}")))
+        };
         /// Make the directory PATH, with permission bits MODE (less the
         /// process's umask), in a directory that is there: an error if
         /// anything is at PATH, so that a directory made is this call's.
-        "(create-directory path mode)" => |path: String, mode: usize| -> Result<(), String> {
-            let mode = u32::try_from(mode).ok().filter(|m| *m <= 0o7777).ok_or_else(|| format!("create-directory: {mode} is not a mode"))?;
-            files::create_directory(Path::new(&path), mode).map_err(|e| format!("{path}: {e}"))
+        #[vm]
+        "(create-directory path mode)" => |vm: &mut Vm, path: String, mode: usize| -> Result<(), Error> {
+            vm.check_os_files("create-directory")?;
+            let mode = u32::try_from(mode).ok().filter(|m| *m <= 0o7777).ok_or_else(|| Error::new(format!("create-directory: {mode} is not a mode")))?;
+            files::create_directory(Path::new(&path), mode).map_err(|e| Error::new(format!("{path}: {e}")))
         };
         /// Set the permission bits of the file or directory PATH to MODE.
-        "(set-file-mode! path mode)" => |path: String, mode: usize| -> Result<(), String> {
+        #[vm]
+        "(set-file-mode! path mode)" => |vm: &mut Vm, path: String, mode: usize| -> Result<(), Error> {
             use std::os::unix::fs::PermissionsExt;
-            let mode = u32::try_from(mode).map_err(|_| format!("set-file-mode!: {mode} is not a mode"))?;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).map_err(|e| format!("{path}: {e}"))
+            vm.check_os_files("set-file-mode!")?;
+            let mode = u32::try_from(mode).map_err(|_| Error::new(format!("set-file-mode!: {mode} is not a mode")))?;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).map_err(|e| Error::new(format!("{path}: {e}")))
         };
         /// Delete the file or directory at PATH.
         /// A directory must be empty unless RECURSIVE; a symbolic link
         /// is deleted, not what it points to.
-        "(delete-path path recursive)" => |path: String, recursive: bool| files::delete(Path::new(&path), recursive).map_err(|e| format!("{path}: {e}"));
+        #[vm]
+        "(delete-path path recursive)" => |vm: &mut Vm, path: String, recursive: bool| -> Result<(), Error> {
+            vm.check_os_files("delete-path")?;
+            files::delete(Path::new(&path), recursive).map_err(|e| Error::new(format!("{path}: {e}")))
+        };
         /// Return the first BYTES bytes of the file at PATH, as text.
         /// What is not UTF-8 is replaced; a character cut at the end is
         /// left out.
-        "(file-head path bytes)" => |path: String, bytes: usize| files::head(Path::new(&path), bytes).map_err(|e| format!("{path}: {e}"));
+        #[vm]
+        "(file-head path bytes)" => |vm: &mut Vm, path: String, bytes: usize| -> Result<String, Error> {
+            vm.check_os_files("file-head")?;
+            files::head(Path::new(&path), bytes).map_err(|e| Error::new(format!("{path}: {e}")))
+        };
         /// Read at most MAX-BYTES raw bytes from regular file LEAF in ROOT.
         /// Returns a bytevector, or #f if ROOT or LEAF does not exist; refuses
         /// symlinks, parent components, and non-regular files.
-        "(read-confined-bytes-nofollow root leaf max-bytes)" => |root: String, leaf: String, max_bytes: usize| {
+        #[vm]
+        "(read-confined-bytes-nofollow root leaf max-bytes)" => |vm: &mut Vm, root: String, leaf: String, max_bytes: usize| -> Result<Option<crate::api::Bytes>, Error> {
+            vm.check_os_files("read-confined-bytes-nofollow")?;
             files::read_confined_bytes_nofollow(Path::new(&root), Path::new(&leaf), max_bytes)
                 .map(|o| o.map(crate::api::Bytes))
-                .map_err(|e| format!("{root}/{leaf}: {e}"))
+                .map_err(|e| Error::new(format!("{root}/{leaf}: {e}")))
         };
         /// Atomically write BYTES to private regular file LEAF in ROOT.
         /// Creates missing directories when CREATE-DIRS is true. Writes with
         /// mode 0600 and refuses symlinks and parent components.
-        "(write-confined-file-private-nofollow! root leaf bytes create-dirs)" => |root: String, leaf: String, bytes: crate::api::Bytes, create_dirs: bool| {
+        #[vm]
+        "(write-confined-file-private-nofollow! root leaf bytes create-dirs)" => |vm: &mut Vm, root: String, leaf: String, bytes: crate::api::Bytes, create_dirs: bool| -> Result<(), Error> {
+            vm.check_os_files("write-confined-file-private-nofollow!")?;
             files::write_confined_file_private_nofollow(Path::new(&root), Path::new(&leaf), &bytes.0, create_dirs)
-                .map_err(|e| format!("{root}/{leaf}: {e}"))
+                .map_err(|e| Error::new(format!("{root}/{leaf}: {e}")))
         };
         /// Delete regular file LEAF in ROOT without following symlinks.
         /// Returns #t if LEAF was removed, #f if ROOT or LEAF did not exist.
-        "(delete-confined-file-nofollow! root leaf)" => |root: String, leaf: String| {
+        #[vm]
+        "(delete-confined-file-nofollow! root leaf)" => |vm: &mut Vm, root: String, leaf: String| -> Result<bool, Error> {
+            vm.check_os_files("delete-confined-file-nofollow!")?;
             files::delete_confined_file_nofollow(Path::new(&root), Path::new(&leaf))
-                .map_err(|e| format!("{root}/{leaf}: {e}"))
+                .map_err(|e| Error::new(format!("{root}/{leaf}: {e}")))
         };
         /// Open directory ROOT without following symlinks and return a handle.
         /// When CREATE-DIRS is true, creates missing directories with mode 0700;
         /// when false, returns #f if ROOT does not exist.
-        "(open-pinned-dir root create-dirs)" => |root: String, create_dirs: bool| {
+        #[vm]
+        "(open-pinned-dir root create-dirs)" => |vm: &mut Vm, root: String, create_dirs: bool| -> Result<Option<Foreign<RefCell<files::PinnedDir>>>, Error> {
+            vm.check_os_files("open-pinned-dir")?;
             files::PinnedDir::open(Path::new(&root), create_dirs)
                 .map(|o| o.map(|d| Foreign::new(RefCell::new(d))))
-                .map_err(|e| format!("{root}: {e}"))
+                .map_err(|e| Error::new(format!("{root}: {e}")))
         };
         /// Close the pinned directory handle DIR.
         "(pinned-dir-close! dir)" => |dir: Foreign<RefCell<files::PinnedDir>>| {
