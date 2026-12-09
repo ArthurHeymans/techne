@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796841756859,
+  "lastUpdate": 1796841758761,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -76916,6 +76916,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 419221742,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 111682,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "18f9d73c69c5c9809e8fc1c3b471481d1066b27f",
+          "message": "Merge pull request #474 from ArthurHeymans/test/suspended-stacks-warm\n\ntechne-vm: warm what suspended_stacks_count's tasks call before measuring",
+          "timestamp": "2026-12-09T19:29:35+01:00",
+          "tree_id": "471f3b16c089776c07710e3cdc319180944c66b9",
+          "url": "https://github.com/ArthurHeymans/techne/commit/18f9d73c69c5c9809e8fc1c3b471481d1066b27f"
+        },
+        "date": 1796841758702,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 486429267,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 419223000,
             "unit": "instructions"
           },
           {
