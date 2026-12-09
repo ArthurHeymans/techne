@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796850929667,
+  "lastUpdate": 1796850931597,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -77612,6 +77612,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 419222726,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 111682,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "cb099a907fb51cac3ac60ca01d01e7ee639451b2",
+          "message": "Merge pull request #471 from ArthurHeymans/typestate/service-activity\n\neditor: a service's activity and fate are enums",
+          "timestamp": "2026-12-09T21:25:03+01:00",
+          "tree_id": "36de3c88cfb092447314ac3928ca37fb612a6949",
+          "url": "https://github.com/ArthurHeymans/techne/commit/cb099a907fb51cac3ac60ca01d01e7ee639451b2"
+        },
+        "date": 1796850931538,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 486430603,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 419223523,
             "unit": "instructions"
           },
           {
