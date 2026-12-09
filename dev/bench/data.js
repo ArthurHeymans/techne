@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796833199763,
+  "lastUpdate": 1796833203043,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -75872,6 +75872,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 418845699,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 111558,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "bf42e4a5288857ac118950c0044355699bbe1c40",
+          "message": "Merge pull request #467 from ArthurHeymans/deps/serde-yank\n\ndeps: update serde past the yanked 1.0.229",
+          "timestamp": "2026-12-09T16:12:56+01:00",
+          "tree_id": "62f31e010e527b88b727ec703e0adc9a0960d835",
+          "url": "https://github.com/ArthurHeymans/techne/commit/bf42e4a5288857ac118950c0044355699bbe1c40"
+        },
+        "date": 1796833202964,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 486045672,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 418836897,
             "unit": "instructions"
           },
           {
