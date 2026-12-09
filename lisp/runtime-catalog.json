@@ -2197,35 +2197,35 @@
       "is_macro": false
     },
     "service-close!": {
-      "description": "(service-close! service)  built-in procedure, @source@/crates/techne-editor/src/service.rs:559\n\nClose SERVICE: its world is stopped, and requests fail from now\non. What shutting the scope that made it does.",
+      "description": "(service-close! service)  built-in procedure, @source@/crates/techne-editor/src/service.rs:595\n\nClose SERVICE: its world is stopped, and requests fail from now\non. What shutting the scope that made it does.",
       "is_macro": false
     },
     "service-closed?": {
-      "description": "(service-closed? service)  built-in procedure, @source@/crates/techne-editor/src/service.rs:561\n\nReturn #t if SERVICE was closed.",
+      "description": "(service-closed? service)  built-in procedure, @source@/crates/techne-editor/src/service.rs:597\n\nReturn #t if SERVICE was closed.",
       "is_macro": false
     },
     "service-info": {
-      "description": "(service-info service)  built-in procedure, @source@/crates/techne-editor/src/service.rs:573\n\nReturn what SERVICE is, a dict: its name; its state (starting,\nidle, running a request, failed to load its file, ended by\nitself, stopped or closed); how many\ntimes its world started and ended; how long the request running\nhas run (running-ms); the bytes its world held after its last\nrequest (held), and may hold (memory); its deadline; the grants\nit holds; and how its last request failed and why its last\nworld ended, if they did.",
+      "description": "(service-info service)  built-in procedure, @source@/crates/techne-editor/src/service.rs:609\n\nReturn what SERVICE is, a dict: its name; its state (starting,\nidle, running a request, failed to load its file, ended by\nitself, stopped or closed); how many\ntimes its world started and ended; how long the request running\nhas run (running-ms); the bytes its world held after its last\nrequest (held), and may hold (memory); its deadline; the grants\nit holds; and how its last request failed and why its last\nworld ended, if they did.",
       "is_macro": false
     },
     "service-name": {
-      "description": "(service-name service)  built-in procedure, @source@/crates/techne-editor/src/service.rs:549\n\nReturn SERVICE's name.",
+      "description": "(service-name service)  built-in procedure, @source@/crates/techne-editor/src/service.rs:585\n\nReturn SERVICE's name.",
       "is_macro": false
     },
     "service-restart!": {
-      "description": "(service-restart! service)  built-in procedure, @source@/crates/techne-editor/src/service.rs:556\n\nStop SERVICE's world, and start another now.",
+      "description": "(service-restart! service)  built-in procedure, @source@/crates/techne-editor/src/service.rs:592\n\nStop SERVICE's world, and start another now.",
       "is_macro": false
     },
     "service-starts": {
-      "description": "(service-starts service)  built-in procedure, @source@/crates/techne-editor/src/service.rs:547\n\nReturn how many times SERVICE's world was started.",
+      "description": "(service-starts service)  built-in procedure, @source@/crates/techne-editor/src/service.rs:583\n\nReturn how many times SERVICE's world was started.",
       "is_macro": false
     },
     "service-stop!": {
-      "description": "(service-stop! service)  built-in procedure, @source@/crates/techne-editor/src/service.rs:554\n\nStop SERVICE's world: what it runs is killed, and its queued\nrequests fail. It starts again, a new world, at the next\nrequest; documents granted to the stopped one are not the new\none's.",
+      "description": "(service-stop! service)  built-in procedure, @source@/crates/techne-editor/src/service.rs:590\n\nStop SERVICE's world: what it runs is killed, and its queued\nrequests fail. It starts again, a new world, at the next\nrequest; documents granted to the stopped one are not the new\none's.",
       "is_macro": false
     },
     "services": {
-      "description": "(services)  built-in procedure, @source@/crates/techne-editor/src/service.rs:577\n\nReturn the services made, but closed ones, oldest first.",
+      "description": "(services)  built-in procedure, @source@/crates/techne-editor/src/service.rs:613\n\nReturn the services made, but closed ones, oldest first.",
       "is_macro": false
     },
     "session-buffer": {

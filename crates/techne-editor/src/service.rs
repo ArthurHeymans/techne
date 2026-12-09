@@ -89,24 +89,57 @@ struct Request {
     cancelled: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// What a service's world is doing, as the execution doing it, since when.
+#[derive(Clone, Copy, Default)]
+enum Activity {
+    #[default]
+    Idle,
+    /// Loading its file.
+    Loading { exec: ExecId, since: Instant },
+    /// Answering request `id`.
+    Answering { id: u64, exec: ExecId, since: Instant },
+}
+
+impl Activity {
+    fn exec(self) -> Option<ExecId> {
+        match self {
+            Activity::Idle => None,
+            Activity::Loading { exec, .. } | Activity::Answering { exec, .. } => Some(exec),
+        }
+    }
+
+    fn since(self) -> Option<Instant> {
+        match self {
+            Activity::Idle => None,
+            Activity::Loading { since, .. } | Activity::Answering { since, .. } => Some(since),
+        }
+    }
+}
+
+/// How a service's world fared, once its file was loaded or not.
+#[derive(Default)]
+enum Fate {
+    #[default]
+    Serving,
+    /// Its file did not load: it answers each request so.
+    Unloaded,
+    /// It ended by itself, retired for this.
+    Retired(String),
+}
+
 /// What the service's thread shares with the asking world.
 #[derive(Default)]
 struct Running {
-    /// The request running, as the execution running it, and since when.
-    now: Option<(u64, ExecId)>,
-    since: Option<Instant>,
+    activity: Activity,
     /// Stops what the service runs.
     stop: Option<InterruptHandle>,
     /// What its world held after its last request (`Vm::held`).
     held: usize,
     /// How its last request failed, if it did.
     failed: Option<String>,
-    /// Why its world ended, if it did by itself.
-    ended: Option<String>,
+    fate: Fate,
     /// Stopped: what it has queued fails, and it ends.
     stopped: bool,
-    /// Its file did not load: it answers each request so.
-    unloaded: bool,
 }
 
 /// A service: its file, and its thread while it runs.
@@ -213,8 +246,11 @@ impl Service {
                     // Its thread ended, and moved the generation on.
                     request = r;
                     self.queue.borrow_mut().take();
-                    let why = self.running.borrow().lock().expect("the service").ended.clone();
-                    *self.ended.borrow_mut() = Some(why.unwrap_or_else(|| "its thread ended".into()));
+                    let why = match &self.running.borrow().lock().expect("the service").fate {
+                        Fate::Retired(why) => why.clone(),
+                        Fate::Serving | Fate::Unloaded => "its thread ended".into(),
+                    };
+                    *self.ended.borrow_mut() = Some(why);
                 }
             }
         }
@@ -273,16 +309,14 @@ impl Service {
             "closed"
         } else if self.queue.borrow().is_none() && self.starts.get() > 0 {
             "stopped"
-        } else if r.ended.is_some() {
-            "ended"
-        } else if r.unloaded {
-            "failed"
-        } else if r.now.is_some_and(|(id, _)| id == 0) {
-            "starting"
-        } else if r.now.is_some() {
-            "running"
         } else {
-            "idle"
+            match (&r.fate, r.activity) {
+                (Fate::Retired(_), _) => "ended",
+                (Fate::Unloaded, _) => "failed",
+                (Fate::Serving, Activity::Loading { .. }) => "starting",
+                (Fate::Serving, Activity::Answering { .. }) => "running",
+                (Fate::Serving, Activity::Idle) => "idle",
+            }
         };
         let int = |n: u64| Data::Int(i64::try_from(n).unwrap_or(i64::MAX));
         let text = |t: &Option<String>| t.clone().map_or(Data::Bool(false), Data::String);
@@ -292,7 +326,7 @@ impl Service {
             field("state", Data::Symbol(state.into())),
             field("starts", int(self.starts.get())),
             field("ended", int(self.generation.load(Ordering::SeqCst))),
-            field("running-ms", r.since.filter(|_| r.now.is_some()).map_or(Data::Bool(false), |s| int(s.elapsed().as_millis() as u64))),
+            field("running-ms", r.activity.since().map_or(Data::Bool(false), |s| int(s.elapsed().as_millis() as u64))),
             field("held", int(r.held as u64)),
             field("memory", int(self.memory as u64)),
             field("deadline-ms", int(self.deadline.as_millis() as u64)),
@@ -306,7 +340,7 @@ impl Service {
         let running = self.running.borrow();
         let mut r = running.lock().expect("the service");
         r.stopped = true;
-        if let (Some((_, exec)), Some(stop)) = (r.now, &r.stop) {
+        if let (Some(exec), Some(stop)) = (r.activity.exec(), &r.stop) {
             stop.stop(exec, Stop::Kill);
         }
     }
@@ -378,7 +412,7 @@ impl Drop for Cancel {
         // service takes to start a request: it has or will see this.
         let r = self.running.lock().expect("the service");
         self.cancelled.store(true, std::sync::atomic::Ordering::Release);
-        if let (Some((id, exec)), Some(stop)) = (r.now, &r.stop)
+        if let (Activity::Answering { id, exec, .. }, Some(stop)) = (r.activity, &r.stop)
             && id == self.id
         {
             stop.stop(exec, Stop::Kill);
@@ -416,7 +450,7 @@ fn serve(
         if running.stopped {
             return;
         }
-        (running.now, running.since) = (Some((0, exec)), Some(Instant::now()));
+        running.activity = Activity::Loading { exec, since: Instant::now() };
     }
     watch.arm(exec, Instant::now() + deadline);
     vm.enter_execution(exec);
@@ -426,9 +460,11 @@ fn serve(
     vm.leave_execution(exec);
     {
         let mut running = running.lock().expect("the service");
-        (running.now, running.held) = (None, vm.held().total());
+        (running.activity, running.held) = (Activity::Idle, vm.held().total());
         running.failed = loaded.as_ref().err().map(|e| format!("did not start: {e}"));
-        running.unloaded = loaded.is_err();
+        if loaded.is_err() {
+            running.fate = Fate::Unloaded;
+        }
     }
     if let Err(e) = loaded {
         requests.iter().for_each(|r| drop(r.reply.send(Err(format!("the service did not start: {e}")))));
@@ -447,7 +483,7 @@ fn serve(
                 vm.discard_execution(exec);
                 continue;
             }
-            (running.now, running.since) = (Some((r.id, exec)), Some(Instant::now()));
+            running.activity = Activity::Answering { id: r.id, exec, since: Instant::now() };
         }
         watch.arm(exec, Instant::now() + deadline);
         vm.enter_execution(exec);
@@ -456,10 +492,10 @@ fn serve(
         let answer = answer.map_err(|e| e.to_string());
         {
             let mut running = running.lock().expect("the service");
-            (running.now, running.held) = (None, vm.held().total());
+            (running.activity, running.held) = (Activity::Idle, vm.held().total());
             running.failed = answer.as_ref().err().map(|e| format!("{}: {e}", r.name));
             if let Some(why) = vm.poisoned() {
-                running.ended = Some(format!("its world was retired: {why}"));
+                running.fate = Fate::Retired(format!("its world was retired: {why}"));
             }
         }
         let _ = r.reply.send(answer);
