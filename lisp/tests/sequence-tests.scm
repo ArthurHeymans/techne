@@ -76,13 +76,13 @@
         (for (((k v) ht))
           (hash-table-set! ht "d" 4))))
     ;; Weak hash tables iterate without crashing.
-    (let ((wht (make-weak-hash-table eq?))
+    (let ((weak (make-weak-hash-table eq?))
           (k1 (list 'a))
           (k2 (list 'b)))
-      (hash-table-set! wht k1 10)
-      (hash-table-set! wht k2 20)
+      (hash-table-set! weak k1 10)
+      (hash-table-set! weak k2 20)
       (assert-equal 30
-        (for/fold ((sum 0)) (((k v) wht))
+        (for/fold ((sum 0)) (((k v) weak))
           (+ sum v)))))
 
   (define-test "in-lines over strings and input ports"
