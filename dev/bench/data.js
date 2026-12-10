@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796896586237,
+  "lastUpdate": 1796896588490,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -78308,6 +78308,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 419222534,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 111682,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "2a00f58c4c894587873a86f678ec2a4c71b80435",
+          "message": "regexp: avoid whole-string UTF-8 revalidation on each search step (#476)\n\n%regexp-search called str_arg, which runs std::str::from_utf8 over the\nentire string on every match step, making repeated searches over long\nUnicode strings (regexp-fold, in-matches) quadratic.\n\nBorrow the string's bytes via string_arg and check UTF-8 boundaries in\nO(1) inside StrChunks, matching cursors.rs. No unsafe is added.",
+          "timestamp": "2026-12-10T09:51:01Z",
+          "tree_id": "9ba50304cac7ede866ad81f636f320a11cb207b2",
+          "url": "https://github.com/ArthurHeymans/techne/commit/2a00f58c4c894587873a86f678ec2a4c71b80435"
+        },
+        "date": 1796896588402,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 486428567,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 419222209,
             "unit": "instructions"
           },
           {
