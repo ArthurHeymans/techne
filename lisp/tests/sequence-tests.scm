@@ -50,6 +50,8 @@
     (assert-equal '(10 7 4 1) (for/list ((i (in-range 10 0 -3))) i))
     (assert-equal '() (for/list ((i (in-range 5 2))) i))
     (assert-raises "step must not be zero" (in-range 0 5 0))
+    (assert-raises "non-NaN" (in-range 1.0 0.0 +nan.0))
+    (assert-raises "non-NaN" (in-range +nan.0 5.0 1.0))
     (assert-raises "step does not advance"
       (for ((x (in-range 1e20 2e20 1))) x)))
 

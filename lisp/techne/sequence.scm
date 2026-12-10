@@ -69,8 +69,9 @@ With one argument A, iterates 0, 1, ..., A - 1. With A and B, iterates
 from A toward B (exclusive) by STEP (default 1)."
   (let* ((start (if b a 0))
          (stop (if b b a)))
-    (unless (and (real? start) (real? stop) (real? step))
-      (error "in-range: expected real bounds and step" start stop step))
+    (unless (and (real? start) (real? stop) (real? step)
+                 (not (nan? start)) (not (nan? stop)) (not (nan? step)))
+      (error "in-range: expected non-NaN real bounds and step" start stop step))
     (when (zero? step)
       (error "in-range: step must not be zero"))
     (let ((cur start)
@@ -274,10 +275,10 @@ Each step returns two values: the entry's key and value."
 (define (in-lines source #:from [from 0] #:chunk-size [chunk-size 64] #:close? [close? #f])
   "Return a cursor over the line strings of SOURCE.
 SOURCE may be a string, an input port, or an editor document. For
-documents, iteration starts at the line containing byte offset FROM
-(clamped to the last line if past the end) and reads CHUNK-SIZE lines at
-a time. CLOSE? closes an input port when iteration finishes or exits
-early."
+documents, iteration starts from byte offset FROM (as `document-lines-from`
+does) and reads CHUNK-SIZE lines at a time. With CLOSE? #t, `cursor-close!`
+closes an input port (loop forms call it automatically; direct callers of
+`cursor-next!` must call `cursor-close!` themselves)."
   (cond ((string? source) (%string-lines-cursor source))
         ((input-port? source) (%port-lines-cursor source close?))
         ((%editor-document? source)
@@ -286,10 +287,9 @@ early."
 
 (define (in-document-lines doc #:from [from 0] #:chunk-size [chunk-size 64])
   "Return a cursor over lines of editor document DOC from FROM.
-Starts at the line containing byte offset FROM (clamped to the last line
-if past the end), reads at most CHUNK-SIZE lines at a time, and yields
-three values per line: start byte offset, line text without line break,
-and 1-based line number."
+Starts from byte offset FROM (as `document-lines-from` does), reads at
+most CHUNK-SIZE lines at a time, and yields three values per line: start
+byte offset, line text without line break, and 1-based line number."
   (unless (%editor-document? doc)
     (error "in-document-lines: expected an editor document" doc))
   (%document-lines-cursor
