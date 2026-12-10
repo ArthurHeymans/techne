@@ -682,7 +682,8 @@ needs it, not before:
     syntax as a plain library. Searches are interruptible.
     *Acceptance:* traversing a non-ASCII string is linear; a match spanning
     rope chunks is found; a search over a large rope stops on interrupt.
-13. **Sequences and iteration.** A small sequence protocol (next element,
+13. **Sequences and iteration** (done: `lisp/techne/sequence.sld`,
+    `lisp/techne/sequence.scm`). A small sequence protocol (next element,
     end, early exit with cleanup) and `for`, `for/list`, `for/fold` over
     lists, vectors, strings, hash tables, rope lines and matches, without
     building intermediate lists. No general lazy-stream framework.
