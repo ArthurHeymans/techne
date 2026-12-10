@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796893304423,
+  "lastUpdate": 1796893306326,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -77960,6 +77960,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 419223523,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 111682,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "74f32ee8319a71290c02feb761d521fbc750b4a0",
+          "message": "sequence: add cursor protocol and for/list/fold iteration (#475)\n\n* sequence: add cursor protocol and for/list/fold iteration\n\nImplement PLAN.md step 13 in pure Scheme as (techne sequence):\n\n- Generic sequence-start protocol returning an external cursor record\n  (next! / idempotent close!) with a unique sequence-end sentinel.\n- Built-in methods for lists, vectors, bytevectors, strings (SRFI 130\n  cursors), hash tables (native slot vectors with weak-table fallback),\n  and explicit constructors for ranges, lines (strings, ports, and\n  chunked document ropes), and regex matches (SRFI 115 strings and\n  document ropes).\n- for, for/list, and for/fold macros over one dynamic-wind core with\n  #:when, #:unless, and #:break, guaranteeing cleanup on normal exit,\n  break, error, or escape without breaking task suspension.\n- Export regexp-search-from and cursor match bounds from (srfi 115) so\n  string match iteration stays linear on Unicode text.\n\n* sequence: rename wht to weak in test to satisfy typos\n\n* sequence: reject NaN in in-range and clarify cursor/bounds docstrings",
+          "timestamp": "2026-12-10T09:56:32+01:00",
+          "tree_id": "1f7a89c753318df2a116fcc14edd27a4beb706b4",
+          "url": "https://github.com/ArthurHeymans/techne/commit/74f32ee8319a71290c02feb761d521fbc750b4a0"
+        },
+        "date": 1796893306230,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 486429526,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 419222534,
             "unit": "instructions"
           },
           {
