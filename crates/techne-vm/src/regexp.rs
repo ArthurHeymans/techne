@@ -25,7 +25,7 @@ use regex_cursor::{
 };
 
 use crate::{
-    builtins::{str_arg, type_error},
+    builtins::{str_arg, string_arg, type_error},
     cursors::offset,
     value::Value,
     vm::{Error, Vm},
@@ -123,29 +123,35 @@ impl<C: Cursor> Cursor for Interruptible<'_, C> {
     }
 }
 
-/// A string in chunks of about `CHUNK` bytes, each whole characters, so
-/// that searching a long string can be interrupted.
+/// A string's UTF-8 bytes in chunks of about `CHUNK` bytes, each whole
+/// characters, so searching a long string can be interrupted without
+/// revalidating the whole string on every step.
 struct StrChunks<'a> {
-    text: &'a str,
+    text: &'a [u8],
     start: usize,
     end: usize,
 }
 
 const CHUNK: usize = 1 << 16;
 
+#[inline(always)]
+fn is_boundary(bytes: &[u8], at: usize) -> bool {
+    at == bytes.len() || bytes.get(at).is_some_and(|&b| (b as i8) >= -0x40)
+}
+
 impl<'a> StrChunks<'a> {
     /// The chunks of `text` from the one holding the character before `at`
     /// (for the look-behind of `\b` and the like).
-    fn at(text: &'a str, at: usize) -> Self {
+    fn at(text: &'a [u8], at: usize) -> Self {
         let mut start = at.saturating_sub(4);
-        while !text.is_char_boundary(start) {
+        while start > 0 && !is_boundary(text, start) {
             start -= 1;
         }
         StrChunks { text, start, end: Self::after(text, start) }
     }
-    fn after(text: &str, at: usize) -> usize {
+    fn after(text: &[u8], at: usize) -> usize {
         let mut end = (at + CHUNK).min(text.len());
-        while !text.is_char_boundary(end) {
+        while end < text.len() && !is_boundary(text, end) {
             end += 1;
         }
         end
@@ -154,7 +160,7 @@ impl<'a> StrChunks<'a> {
 
 impl Cursor for StrChunks<'_> {
     fn chunk(&self) -> &[u8] {
-        &self.text.as_bytes()[self.start..self.end]
+        &self.text[self.start..self.end]
     }
     fn advance(&mut self) -> bool {
         if self.end == self.text.len() {
@@ -170,7 +176,7 @@ impl Cursor for StrChunks<'_> {
         // Not necessarily the chunk advancing gave: any whole characters
         // before this chunk will do.
         let mut start = self.start.saturating_sub(CHUNK);
-        while !self.text.is_char_boundary(start) {
+        while start > 0 && !is_boundary(self.text, start) {
             start -= 1;
         }
         (self.start, self.end) = (start, self.start);
@@ -223,7 +229,7 @@ fn search(vm: &mut Vm, args: usize, _: usize) -> R {
         return Err(Error::new(format!("{who}: bad range {start}..{from}..{end}")));
     }
     let whole = arg(vm, args, 5).is_truthy();
-    let text = &str_arg(vm, arg(vm, args, 1), who)?[start..end];
+    let text = &string_arg(vm, arg(vm, args, 1), who)?[start..end];
     let found = re.search(StrChunks::at(text, from - start), from - start, end - start, whole, &vm.interrupt);
     let caps = match found {
         Err(Stop::Stopped) => return Err(vm.take_interrupt()),
@@ -294,14 +300,15 @@ mod tests {
     #[test]
     fn long_strings_are_searched_in_chunks_that_an_interrupt_stops() {
         let text = format!("{}needle", "é".repeat(100_000));
+        let bytes = text.as_bytes();
         let re = Regexp::new("needle", String::new(), Vec::new()).unwrap();
         let (stop, go) = (AtomicBool::new(true), AtomicBool::new(false));
-        assert!(matches!(re.search(StrChunks::at(&text, 0), 0, text.len(), false, &stop), Err(Stop::Stopped)));
-        let found = re.search(StrChunks::at(&text, 0), 0, text.len(), false, &go).unwrap().unwrap();
+        assert!(matches!(re.search(StrChunks::at(bytes, 0), 0, bytes.len(), false, &stop), Err(Stop::Stopped)));
+        let found = re.search(StrChunks::at(bytes, 0), 0, bytes.len(), false, &go).unwrap().unwrap();
         assert_eq!(found.get_match().unwrap().range(), 200_000..200_006);
         // A match across chunks, and one searched for backward over them.
         let across = Regexp::new("é{3}needle", String::new(), Vec::new()).unwrap();
-        assert!(across.search(StrChunks::at(&text, 0), 0, text.len(), false, &go).unwrap().is_some());
-        assert!(across.search(StrChunks::at(&text, 0), 0, text.len(), true, &go).is_ok());
+        assert!(across.search(StrChunks::at(bytes, 0), 0, bytes.len(), false, &go).unwrap().is_some());
+        assert!(across.search(StrChunks::at(bytes, 0), 0, bytes.len(), true, &go).is_ok());
     }
 }
