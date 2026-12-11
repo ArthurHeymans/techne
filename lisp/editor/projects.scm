@@ -5,6 +5,7 @@
 ;;; keys nor frames, and typing cancels the search for the input before.
 
 (require "session.scm")
+(require "keymaps.scm")
 (require "dispatch.scm")
 (require "modes.scm")
 (require "commands.scm")
@@ -40,6 +41,27 @@ machine: its endpoint looks, in one request."
         ;; Superseded inputs still cancel the service call immediately.
         (set! %search (make-service "search" (string-append (directory-of %here) "services/search.scm") 60000 #:files #t))
         %search)))
+
+(define-command (project-find-file s n)
+  "Find a file by its project-relative name, matching parts in any order.
+List the files once per prompt. Typing filters the names, not file contents."
+  (let ((dir (default-directory s)))
+    (completing-read s "Project file: "
+      (async-source
+       (lambda (_)
+         (let* ((root (project-root dir))
+                (listed (if (remote-path? root) (remote-project-files root)
+                            (service-call (search-service) "list-project" root '())))
+                (base (car listed)) (m (make-matcher (cdr listed))))
+           (candidate-table m
+             (lambda (entry)
+               (let ((name (matcher-text m entry)))
+                 (candidate name #:target (target 'file (string-append base name))))))))
+       #:once #t #:fresh-only #t)
+      #:keymap project-file-map)))
+
+(define project-file-map (make-keymap))
+(define-key! project-file-map "C-c C-r" 'minibuffer-retry)
 
 ;; The candidates searching shows at most.
 (define search-limit 1000)

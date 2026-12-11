@@ -312,7 +312,7 @@ After a yank, it replaces the text yanked."
             ("C-l" recenter-top-bottom) ("M-:" eval-expression)
             ("M-!" shell-command) ("M-&" async-shell-command) ("M-|" shell-command-on-region)
             ;; Doom's leader key without evil: C-c.
-            ("C-c a" act-at-point) ("C-c f f" find-file)
+            ("C-c a" act-at-point) ("C-c f f" find-file) ("C-c p f" project-find-file) ("C-c SPC" project-find-file)
             ("C-c s s" search-lines) ("C-c s b" search-lines) ("C-c s B" search-all-buffers) ("C-c s p" search-project)))
 
 ;; Help, under C-h as in Emacs and SPC h as in Doom.
@@ -331,6 +331,7 @@ After a yank, it replaces the text yanked."
 (for-each (lambda (b) (define-key! modal-map (car b) (cadr b)))
           '(("SPC :" execute-extended-command) ("SPC f f" find-file) ("SPC ." find-file)
             ("SPC b b" switch-to-buffer) ("SPC ," switch-to-buffer) ("SPC b k" kill-current-buffer)
+            ("SPC SPC" project-find-file) ("SPC p f" project-find-file)
             ("SPC a" act-at-point) ("SPC s s" search-lines) ("SPC s b" search-lines) ("SPC s B" search-all-buffers) ("SPC s p" search-project)
             ("SPC w s" split-window-below) ("SPC w v" split-window-right) ("SPC w w" other-window) ("SPC w d" delete-window)
             ;; evil's paging and z keys.
@@ -365,9 +366,9 @@ After a yank, it replaces the text yanked."
 
 ;; Prefix names, as which-key shows them (Doom's for its leader keys).
 (for-each (lambda (n) (name-prefix! emacs-map (car n) (cadr n)))
-          '(("C-x" "C-x") ("C-c" "leader") ("C-c c" "code") ("C-c f" "file") ("C-c s" "search")
+          '(("C-x" "C-x") ("C-c" "leader") ("C-c c" "code") ("C-c f" "file") ("C-c p" "project") ("C-c s" "search")
             ("C-h" "help") ("M-g" "goto") ("M-s" "search")))
 (name-prefix! (mode-map 'scheme-mode) "C-c C-d" "documentation")
 (for-each (lambda (n) (name-prefix! modal-map (car n) (cadr n)))
-          '(("SPC" "leader") ("SPC b" "buffer") ("SPC c" "code") ("SPC h" "help") ("z" "scroll") ("SPC f" "file") ("SPC s" "search") ("SPC w" "window")
+          '(("SPC" "leader") ("SPC b" "buffer") ("SPC c" "code") ("SPC h" "help") ("z" "scroll") ("SPC f" "file") ("SPC p" "project") ("SPC s" "search") ("SPC w" "window")
             ("[" "previous") ("]" "next")))

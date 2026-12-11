@@ -15,7 +15,7 @@
 (require "dispatch.scm")
 (require "commands.scm")
 
-(provide read-remote-project-search checked-place)
+(provide read-remote-project-search checked-place remote-project-files)
 
 (define (trim-line text)
   (let* ((n (string-length text))
@@ -44,6 +44,30 @@
       (if (eof-object? chunk) tail
           (let* ((text (string-append tail chunk)) (n (string-length text)))
             (loop (substring text (max 0 (- n 2048)) n)))))))
+
+(define (remote-project-files root)
+  "Return remote ROOT and its relative file names in one bounded listing."
+  (let ((node (location-endpoint root)))
+    (call-with-process "rg" '("--no-config" "--files" "--null" "--sort" "path")
+      (lambda (p)
+        (process-close-input p)
+        (let ((stderr (spawn (lambda () (drain-errors p)) #:child #t)))
+          (let loop ((chunks '()) (size 0))
+            (when (> size (* 4 1024 1024)) (error "Remote project file list too large"))
+            (let ((part (process-read p 'stdout)))
+              (if (eof-object? part)
+                  (let* ((why (task-join stderr)) (status (process-wait p))
+                         (out (apply string-append (reverse chunks))))
+                    (when (node-lost node) (error "Remote file listing disconnected"))
+                    (unless (memv status '(0 1)) (error "Remote ripgrep failed" status why))
+                    (when (or (> (process-dropped p) 0) (string-contains out "\xfffd;")
+                              (not (or (string=? out "") (string-suffix? "\x0;" out))))
+                      (error "Incomplete remote project file list"))
+                    (cons root (filter (lambda (name)
+                                         (not (any (lambda (p) (member p '("" "." ".."))) (string-split name "/"))))
+                                       (string-split out "\x0;"))))
+                  (loop (cons part chunks) (+ size (string-length part))))))))
+      #:node node #:directory (location-path root))))
 
 (define (read-hits p endpoint root parts limit open stderr)
   (let ((skipped #f))

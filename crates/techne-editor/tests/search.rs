@@ -96,6 +96,25 @@ fn searching_a_project_as_you_type() {
 }
 
 #[test]
+fn find_project_file_filters_one_listing_and_opens_the_selected_path() {
+    let dir = project();
+    let (mut rt, _) = Runtime::open(&dir.path().join("a.txt"), &dir.path().join("journal"), "emacs").unwrap();
+    keys(&mut rt, "C-c p f");
+    let rows = candidates(&mut rt);
+    assert!(rows.iter().all(|r| !r.text(0).starts_with("target/")));
+    std::fs::write(dir.path().join("sub/new.scm"), "new").unwrap();
+    keys(&mut rt, "s c m M-SPC s u b");
+    let rows = candidates(&mut rt);
+    assert_eq!(rows.iter().map(|r| r.text(0)).collect::<Vec<_>>(), ["sub/b.scm"]);
+    keys(&mut rt, "RET");
+    assert!(rt.snapshot().pane().text.to_string().contains("(define Beta 2)"));
+    keys(&mut rt, "C-c SPC n e w");
+    assert_eq!(candidates(&mut rt)[0].text(0), "sub/new.scm");
+    keys(&mut rt, "C-g");
+    assert!(rt.snapshot().pane().text.to_string().contains("(define Beta 2)"));
+}
+
+#[test]
 fn exporting_a_search_refuses_a_disk_line_that_moved() {
     let dir = project();
     let (mut rt, _) = Runtime::open(&dir.path().join("a.txt"), &dir.path().join("journal"), "emacs").unwrap();
