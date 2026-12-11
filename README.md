@@ -31,6 +31,20 @@ schemas (`(techne schema)`) and HTTP requests and responses
 (`(techne http)`). A deployment imports them too, though it reads no
 other file outside its own.
 
+## Try the editor
+
+```sh
+nix develop .#window
+cargo build -p techne-cli
+target/debug/techne window README.md  # or: target/debug/techne term README.md
+```
+
+With the default Emacs keys, type `C-c s p` to search the project. Type
+`search-project`, move through the matches to preview them, then press
+`C-c C-e` to edit the matching lines in a lens. The edits change the source
+buffers. Save them explicitly. To inspect the command, type `C-h k C-c s p`.
+See the [manual](doc/manual.org) for evaluating Scheme in the running editor.
+
 ## Crates
 
 | crate | what |

@@ -995,13 +995,9 @@ In order, one change each:
    after a checkpoint, `sqlite3` reads the committed rows and
    `PRAGMA integrity_check` passes.
 
-Iteration (language step 13), in Racket's forms, which agents know, comes
-when the first library or example needs it.
-
-Then, each when its consumer comes: JSON-RPC over streams (the language
-server client, MCP both ways, the service's JSON operations), project
-search with ripgrep's crates into a lens, diffs (imara-diff), tree-sitter
-highlighting layers, the data notation (step 9).
+The editor now uses JSON-RPC for language servers and can export project
+search results into a lens. Stage 2 builds on both for remote development
+and staged edits. The MCP adapter comes after the authority checks.
 
 **Exit:** develop Techne's Lisp in Techne for a working session (EDITOR.md,
 section 12), in both key profiles and both frontends; crash the runtime and
@@ -1018,8 +1014,8 @@ instruction budget (slice 7).
 
 ### Stage 2 — A daily-use hosted slice
 
-Build the shared primitives in vertical slices, running hosted in a window,
-and in a terminal once that frontend exists.
+Build the shared primitives in vertical slices, in both the window and
+terminal frontends.
 
 - Document editing, save/reload/conflict handling, undo, multiple views and
   bounded local history, with sensitive-resource exclusions applied before
@@ -1044,7 +1040,7 @@ and in a terminal once that frontend exists.
   dependencies and capabilities, interfaces marked stable or experimental
   (EDITOR.md, section 11).
 
-*Under way*, local first: project search (`search-project`), directory
+*Under way:* local and remote project search (`search-project`), directory
 and buffer listings (dired, dirvish and ibuffer, `packages/`),
 shell commands with bounded output (`lisp/editor/shell.scm`),
 minibuffer histories, and compiling (`packages/compile/`):
