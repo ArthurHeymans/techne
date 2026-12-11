@@ -145,17 +145,10 @@ Its mode is MODE, `rows-mode` or one extending it, keeping DATA."
 
 (define (pop-to-buffer! s b)
   "Show the buffer B in a pane of S and focus it, keeping the focused one.
-That is the pane showing B already, else the next pane, else a new one
-below, which \\[quit-window] closes, as Emacs shows help."
-  (let* ((panes (session-panes s))
-         (shown (list-index (lambda (v) (document=? (view-document v) (buffer-document b))) panes)))
-    (cond (shown (sset! s 'focus shown))
-          ((> (length panes) 1)
-           (sset! s 'focus (modulo (+ (session-focus s) 1) (length panes)))
-           (show-buffer! s b))
-          (else
-           (show-in-other-pane! s (buffer-document b))
-           (sset! s 'popped (pane-view s))))))
+Reuse the output pane or open one below, which \\[quit-window] closes."
+  (let ((d (buffer-document b)))
+    (display-buffer! s d)
+    (sset! s 'focus (list-index (lambda (v) (document=? (view-document v) d)) (session-panes s)))))
 
 (define-command (quit-window s n)
   "Leave this buffer: close its pane if one was opened for it.

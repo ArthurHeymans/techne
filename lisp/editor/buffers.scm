@@ -833,6 +833,9 @@ with ~ for the home directory, as Emacs abbreviates it."
 
 (define-hook buffer-killed "After a buffer is taken off the buffer list: (session buffer).")
 
+(define (without-popup s b)
+  (remove (lambda (x) (eq? x b)) (or (sget s 'popups) '())))
+
 (define (drop-buffer! s b)
   "Take the buffer B off the buffer list, in session S.
 Panes showing it, in S and in every other attached session, show the
@@ -841,6 +844,7 @@ would bring back. A file's document stays open, with its unsaved edits."
   (let ((rest (remove (lambda (x) (eq? x b)) (buffer-list))))
     (when (null? rest) (error "The only buffer"))
     (for-each (lambda (s)
+                (sset! s 'popups (without-popup s b))
                 (let ((focus (session-focus s)))
                   (for-each (lambda (i)
                               (when (document=? (view-document (list-ref (session-panes s) i)) (buffer-document b))
@@ -884,13 +888,54 @@ That is its file's when it is Scheme, else \"user\"."
   (let ((b (document-buffer d)) (path (document-path d)))
     (if (and path b (derived-mode? (buffer-mode b) 'scheme-mode)) path "user")))
 
+;; Remember buffers for cycling, but only close the specific view we split
+;; off. A user switching that pane to a source file takes it out of service.
+(define (popup-index s)
+  (let ((v (sget s 'popped)))
+    (and v (> (length (session-panes s)) 1)
+         (list-index (lambda (p) (view=? p v)) (session-panes s)))))
+
+(define (show-popup! s b)
+  (let ((i (popup-index s)))
+    (if i
+        (begin (sset! s 'focus i) (show-buffer! s b))
+        (show-in-other-pane! s (buffer-document b)))
+    (sset! s 'popped (pane-view s))
+    (sset! s 'popups (cons b (without-popup s b)))))
+
 (define (display-buffer! s d)
   "Show the document D in a pane of S without leaving the focused one.
-That is the pane showing it already, else a new one below."
+Reuse the output pane or open one below. Never replace the focused pane."
   (unless (any (lambda (v) (document=? (view-document v) d)) (session-panes s))
     (let ((focus (session-focus s)))
-      (show-in-other-pane! s d)
+      (when (eqv? focus (popup-index s)) (sset! s 'popped #f))
+      (show-popup! s (or (document-buffer d) (add-buffer! d)))
       (sset! s 'focus focus))))
+
+(define-command (popup-toggle s n)
+  "Hide the output pane or focus its last buffer without stopping its process."
+  (let ((i (popup-index s)) (bs (sget s 'popups)) (v (pane-view s)))
+    (cond (i (sset! s 'popped #f) (delete-pane! s i) (focus-view! s v))
+          ((pair? bs) (show-popup! s (car bs)))
+          (else (message! s "No popup buffers")))))
+
+(define-command (popup-cycle s n)
+  "Show the next popup buffer in this session's output pane."
+  (let ((bs (sget s 'popups)))
+    (if (and (pair? bs) (pair? (cdr bs)))
+        (let ((next (append (cdr bs) (list (car bs)))))
+          (show-popup! s (car next))
+          (sset! s 'popups next))
+        (if (pair? bs) (show-popup! s (car bs)) (message! s "No popup buffers")))))
+
+(define-command (popup-toggle-type s n)
+  "Add the current buffer to popup cycling or remove it and keep its pane."
+  (let ((b (current-buffer s)) (bs (or (sget s 'popups) '())))
+    (if (memq b bs)
+        (begin (sset! s 'popups (without-popup s b))
+               (when (eqv? (session-focus s) (popup-index s)) (sset! s 'popped #f))
+               (message! s "Removed from popups"))
+        (begin (sset! s 'popups (cons b bs)) (message! s "Added to popups")))))
 
 ;;; Searching lines
 
