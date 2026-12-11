@@ -558,11 +558,7 @@ fn daemon(args: Vec<String>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    let daemon = Daemon::start(|rt| {
-        if let Err(e) = rt.keep_histories(None) {
-            eprintln!("techne daemon: history: {e}");
-        }
-    });
+    let daemon = Daemon::start(|rt| rt.setup_user_session());
     let listener = match daemon.listen(&socket) {
         Ok(Some(listener)) => listener,
         Ok(None) => {
