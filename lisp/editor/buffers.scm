@@ -903,13 +903,21 @@ That is its file's when it is Scheme, else \"user\"."
     (sset! s 'popped (pane-view s))
     (sset! s 'popups (cons b (without-popup s b)))))
 
-(define (display-buffer! s d)
-  "Show the document D in a pane of S without leaving the focused one.
-Reuse the output pane or open one below. Never replace a source pane."
-  (unless (any (lambda (v) (document=? (view-document v) d)) (session-panes s))
-    (let ((focus (session-focus s)))
-      (show-popup! s (or (document-buffer d) (add-buffer! d)))
-      (sset! s 'focus focus))))
+(define (display-buffer! s d #:select [select #f])
+  "Show document D in session S, preserving the focused view by default.
+SELECT focuses D and permits replacing a focused output buffer with
+another output buffer. File visits never join the popup cycle."
+  (let* ((focus (session-focus s))
+         (shown (list-index (lambda (v) (document=? (view-document v) d)) (session-panes s))))
+    (cond (shown (when select (sset! s 'focus shown)))
+          (else
+           (cond ((document-path d) (show-in-other-pane! s d))
+                 (else
+                  ;; A preview belongs beside its caller, even when the caller
+                  ;; is itself an output buffer (e.g. VC recovery evidence).
+                  (when (and (not select) (eqv? focus (popup-index s))) (sset! s 'popped #f))
+                  (show-popup! s (or (document-buffer d) (add-buffer! d)))))
+           (unless select (sset! s 'focus focus))))))
 
 (define-command (popup-toggle s n)
   "Hide or reopen the output pane without stopping its process."
