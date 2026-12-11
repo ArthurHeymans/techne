@@ -637,12 +637,17 @@ fn until(rt: &mut Runtime, what: &str, done: impl Fn(&Snapshot) -> bool) -> Snap
 
 #[test]
 fn remote_project_file_keeps_the_route() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::create_dir_all(root.join(".jj")).unwrap();
+    std::fs::create_dir_all(root.join("target")).unwrap();
+    std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
+    std::fs::write(root.join("target/space.txt"), "ignored").unwrap();
+    std::fs::write(root.join(OsStr::from_bytes(b"with space\xff.txt")), "invalid").unwrap();
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("src/open.txt"), "start").unwrap();
-    std::fs::write(root.join("with space.txt"), "found").unwrap();
+    std::fs::write(root.join("with space\u{fffd}.txt"), "found").unwrap();
     let mut rt = runtime();
     rt.attach(techne_editor::runtime::Client(0), None, "emacs").unwrap();
     let loc = format!("/pipe::{}/src/open.txt", root.display());
