@@ -12,6 +12,14 @@ read here in the editor, \[find-file] is the key that opens a file.
 Both take ~--modal~ for the modal profile, Vim's keys; without it the
 keys are Emacs's.
 
+The window, terminal and daemon load =$HOME/.config/techne/init.scm= once
+per runtime, before opening files. With an absolute =XDG_CONFIG_HOME=,
+use =XDG_CONFIG_HOME/techne/init.scm= instead. This is trusted Scheme
+code, not project configuration. Start with ~(import (techne editor))~.
+Save changes and run \[reload-init] to replace the previous package's
+bindings and hooks. A load error leaves its old registrations in place.
+Set =TECHNE_NO_INIT= to 1 to skip startup configuration for troubleshooting.
+
 Edits are written to a journal as you make them. If the editor stops
 before you save, the next start replays them: nothing typed is lost. A
 crashed runtime is restarted at once with its files, panes and carets.
