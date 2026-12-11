@@ -82,17 +82,26 @@ is, so that a docstring can show `\\[command]` itself; `\\=` keeps the
 character after it as it is, and goes, as in Emacs."
   (if (not (string-contains text "\\"))
       text
-      (let loop ((cs (string->list text)) (quoted #f) (acc '()))
-    (cond ((null? cs) (list->string (reverse acc)))
-          ((and (not quoted) (char=? (car cs) #\\) (pair? (cdr cs)) (char=? (cadr cs) #\=) (pair? (cddr cs)))
-           (loop (cdddr cs) quoted (cons (caddr cs) acc)))
-          ((char=? (car cs) #\`) (loop (cdr cs) (not quoted) (cons (car cs) acc)))
-          ((and (not quoted) (char=? (car cs) #\\) (pair? (cdr cs)) (char=? (cadr cs) #\[) (memv #\] (cddr cs)))
-           (let* ((rest (cddr cs))
-                  (after (cdr (memv #\] rest)))
-                  (name (list->string (take rest (- (length rest) (length after) 1)))))
-             (loop after quoted (append (reverse (string->list (command-key s (string->symbol name)))) acc))))
-          (else (loop (cdr cs) quoted (cons (car cs) acc)))))))
+      ;; Copy spans between substitutions. Avoid building a pair per character
+      ;; and walking the rest of the manual twice for each key reference.
+      (let ((out (open-output-string)) (n (string-length text)))
+        (define (closing i)
+          (cond ((= i n) #f) ((char=? (string-ref text i) #\]) i)
+                (else (closing (+ i 1)))))
+        (let loop ((start 0) (i 0) (quoted #f))
+          (cond ((= i n) (write-string text out start n) (get-output-string out))
+                ((char=? (string-ref text i) #\`) (loop start (+ i 1) (not quoted)))
+                ((or quoted (not (char=? (string-ref text i) #\\)) (>= (+ i 2) n))
+                 (loop start (+ i 1) quoted))
+                ((char=? (string-ref text (+ i 1)) #\=)
+                 (write-string text out start i)
+                 (loop (+ i 2) (+ i 3) quoted))
+                ((and (char=? (string-ref text (+ i 1)) #\[) (closing (+ i 2)))
+                 => (lambda (end)
+                      (write-string text out start i)
+                      (write-string (command-key s (string->symbol (substring text (+ i 2) end))) out)
+                      (loop (+ end 1) (+ end 1) quoted)))
+                (else (loop start (+ i 1) quoted)))))))
 
 ;;; Names
 
