@@ -107,6 +107,19 @@ fn exporting_a_search_refuses_a_disk_line_that_moved() {
     assert!(rt.snapshot().minibuffer.is_some(), "keep the search open instead of editing the wrong line");
 }
 
+#[test]
+fn narrowing_disk_reads_preserves_unsaved_hits_and_project_ignore_rules() {
+    let dir = project();
+    let file = dir.path().join("a.txt");
+    std::fs::write(dir.path().join(".rgignore"), "sub/\n").unwrap();
+    std::fs::write(dir.path().join("sub/hit.txt"), "needle\n").unwrap();
+    std::fs::write(dir.path().join("target/excluded.txt"), "needle\n").unwrap();
+    let (mut rt, _) = Runtime::open(&file, &dir.path().join("journal"), "emacs").unwrap();
+    keys(&mut rt, "n e e d l e RET C-c s p n e e d l e");
+    let rows = candidates(&mut rt);
+    assert_eq!(rows.iter().map(|r| r.text(1)).collect::<Vec<_>>(), ["a.txt:1", "long.txt:1", "sub/hit.txt:1"]);
+}
+
 /// The candidates the minibuffer shows, once the search answers.
 fn candidates(rt: &mut Runtime) -> std::sync::Arc<[techne_editor::present::Row]> {
     let start = Instant::now();
