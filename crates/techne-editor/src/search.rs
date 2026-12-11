@@ -201,8 +201,24 @@ fn project_files(vm: &Vm, root: &Path) -> Result<Vec<String>, String> {
     Ok(std::iter::once(root.join("").display().to_string()).chain(files).collect())
 }
 
-fn as_data(lines: Vec<(usize, usize, String)>) -> Vec<Data> {
-    lines.into_iter().map(|(line, at, text)| Data::List(vec![Data::Int(line as i64), Data::Int(at as i64), Data::String(text)])).collect()
+fn as_data(lines: Vec<(usize, usize, String)>, disk: Option<&[u8]>) -> Vec<Data> {
+    lines
+        .into_iter()
+        .map(|(line, at, text)| {
+            let mut fields = vec![Data::Int(line as i64), Data::Int(at as i64), Data::String(text)];
+            // Only this read has the original bytes. Never reopen the file
+            // to validate the part of a match beyond the display cutoff.
+            if let Some(bytes) = disk {
+                let rest = &bytes[at..];
+                let raw = &rest[..memchr::memchr(b'\n', rest).unwrap_or(rest.len())];
+                let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+                if raw.len() > LINE_BYTES {
+                    fields.push(Data::String(String::from_utf8_lossy(raw).into_owned()));
+                }
+            }
+            Data::List(fields)
+        })
+        .collect()
 }
 
 fn compile_parts(items: &[Data]) -> Result<Vec<Part>, String> {
@@ -225,7 +241,8 @@ pub(crate) fn install(vm: &mut Vm) {
             /// Return (line position text) of each line of the file at PATH
             /// that has all of PARTS, LIMIT at most. Each part is either a
             /// string (smart-case literal) or `(kind text fold?)` as
-            /// `orderless-filter-specs` produces. A binary file, one over
+            /// `orderless-filter-specs` produces. Clipped results include the
+            /// full line as a fourth field. A binary file, one over
             /// 8 MiB, or one that cannot be read has none.
             #[vm]
             "(search-file path parts limit)" => |vm: &mut Vm, path: String, ps: techne_vm::api::Value, limit: usize| -> Result<Vec<Data>, Error> {
@@ -237,7 +254,7 @@ pub(crate) fn install(vm: &mut Vm) {
                     return Err(Error::new("search-file: parts must be a list"));
                 };
                 let compiled = compile_parts(&items).map_err(Error::new)?;
-                Ok(read_text(p).map_or_else(Vec::new, |t| as_data(matching_lines(&t, &compiled, limit))))
+                Ok(read_text(p).map_or_else(Vec::new, |t| as_data(matching_lines(&t, &compiled, limit), Some(&t))))
             };
             /// Return (line position text) of each line of SNAPSHOT's text
             /// that has all of PARTS, as `search-file` does.
@@ -247,7 +264,7 @@ pub(crate) fn install(vm: &mut Vm) {
                     return Err(Error::new("search-snapshot: parts must be a list"));
                 };
                 let compiled = compile_parts(&items).map_err(Error::new)?;
-                Ok(as_data(matching_lines(s.0.text.to_string().as_bytes(), &compiled, limit)))
+                Ok(as_data(matching_lines(s.0.text.to_string().as_bytes(), &compiled, limit), None))
             };
         }
     });

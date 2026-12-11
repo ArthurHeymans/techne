@@ -5,13 +5,15 @@
 ;;; The files of a project are listed when a search starts (`fresh`) and
 ;;; kept for the requests after, a key each.
 
-;; The files under each root searched, by root: (canonical-root name ...).
-(define %files (make-hash-table))
+(import (only (techne crypto) sha-256 hex-encode))
+
+;; Retain at most one listing. Interleaved projects can relist on a miss.
+(define %files #f)
 
 (define (files-of root fresh)
-  (or (and (not fresh) (hash-table-ref/default %files root #f))
+  (or (and (not fresh) %files (string=? root (car %files)) (cdr %files))
       (let ((files (project-files root)))
-        (hash-table-set! %files root files)
+        (set! %files (cons root files))
         files)))
 
 (define (search-open argument snapshots)
@@ -34,7 +36,8 @@ SNAPSHOTS, in order, canonical, which are searched instead of those
 files; FRESH lists the root's files again. Return LIMIT matches at
 most, each (path name line position text id revision): PATH is
 canonical, NAME is it under the root, ID and REVISION are the
-snapshot's when it was one, else #f, and POSITION is a byte offset."
+snapshot's when it was one, else #f, and POSITION is a byte offset.
+A clipped disk match has an eighth field: the full line's SHA-256 in hex."
   (let* ((root (list-ref argument 0)) (parts (list-ref argument 1)) (limit (list-ref argument 2))
          (paths (list-ref argument 3)) (fresh (list-ref argument 4))
          (listed (files-of root fresh)) (base (car listed))
@@ -49,5 +52,10 @@ snapshot's when it was one, else #f, and POSITION is a byte offset."
                  (lines (if s (search-snapshot s parts left) (search-file path parts left)))
                  (id (and s (snapshot-id s))) (revision (and s (snapshot-revision s))))
             (loop (cdr todo)
-                  (fold (lambda (l found) (cons (list path name (car l) (cadr l) (caddr l) id revision) found)) found lines)
+                  (fold (lambda (l found)
+                          ;; Only the digest of a clipped line crosses worlds.
+                          (let ((hit (list path name (car l) (cadr l) (caddr l) id revision)))
+                            (cons (if (pair? (cdddr l))
+                                      (append hit (list (hex-encode (sha-256 (cadddr l))))) hit) found)))
+                        found lines)
                   (- left (length lines))))))))

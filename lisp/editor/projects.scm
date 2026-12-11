@@ -15,6 +15,7 @@
 (require "minibuffer.scm")
 (require "buffers.scm")
 (require "project-remote-search.scm")
+(require "lens.scm")
 
 (provide project-root search-project)
 
@@ -34,7 +35,9 @@ machine: its endpoint looks, in one request."
 (define (search-service)
   (or %search
       (begin
-        (set! %search (make-service "search" (string-append (directory-of %here) "services/search.scm") #:files #t))
+        ;; A cold scan of a large tree can exceed the default ten seconds.
+        ;; Superseded inputs still cancel the service call immediately.
+        (set! %search (make-service "search" (string-append (directory-of %here) "services/search.scm") 60000 #:files #t))
         %search)))
 
 ;; The candidates searching shows at most.
@@ -68,15 +71,33 @@ are, unsaved edits and all."
   (let* ((root (project-root dir))
          (documents (filter document-path (map buffer-document (buffer-list))))
          ;; The files are listed again for each search, not each key.
-         (fresh #t))
+         (fresh #t) (digests '()))
+    (define (make-hit m)
+      (let ((c (match-candidate documents m)))
+        (when (> (length m) 7) (set! digests (cons (cons c (list-ref m 7)) digests)))
+        c))
+    (define (resolve c)
+      (let ((h (assq c digests))) (checked-place c (and h (cdr h)))))
+    (define (export! s)
+      (let ((cs (minibuffer-candidates s)) (input (minibuffer-input s)))
+        (check-lens-size (length cs))
+        (if (null? cs) (message! s "No results to export yet")
+            (let* ((places (map resolve cs))
+                   (rows (line-rows (map (lambda (p) (cons (car p) (cadr p))) places))))
+              (abort-minibuffer! s)
+              (show-lens! s (string-append "*lens " input "*") rows)))))
     (completing-read s (string-append "Search " root ": ")
                      (async-source
                       (lambda (input)
+                        (when fresh (sleep 110))
                         (let ((found (service-call (search-service) "search"
                                                    (list root (orderless-filter-specs (orderless-parse input)) search-limit (map document-path documents) fresh)
                                                    documents)))
                           (set! fresh #f)
-                          (map (lambda (m) (match-candidate documents m)) found))))
+                          (set! digests '())
+                          (map make-hit found)))
+                      #:fresh-only #t)
+                     #:export export!
                      #:preview (lambda (s c) (act-default! s (candidate-target c)))
                      #:history 'search
                      #:remember 'input)))
