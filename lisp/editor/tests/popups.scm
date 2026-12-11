@@ -17,6 +17,15 @@
     (run-command s 'popup-toggle 1)
     (assert-equal '("A" "file") (map (lambda (v) (document-string (view-document v))) (session-panes s)))))
 
+(define-test "a preview opened from output leaves the calling view focused"
+  (let* ((s (start-session (make-view (make-document "source") "user") "emacs"))
+         (a (make-generated-buffer! "*evidence*" (make-document "A") 'log-mode))
+         (b (make-generated-buffer! "*preview*" (make-document "B") 'log-mode)))
+    (pop-to-buffer! s a)
+    (display-buffer! s (buffer-document b))
+    (assert-true (eq? a (current-buffer s)))
+    (assert-equal '("source" "A" "B") (map (lambda (v) (document-string (view-document v))) (session-panes s)))))
+
 (define-test "output cycling preserves split sources and ignores killed buffers"
   (let* ((s (start-session (make-view (make-document "source") "user") "emacs"))
          (a (make-generated-buffer! "*output a*" (make-document "A") 'log-mode))
