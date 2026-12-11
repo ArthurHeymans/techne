@@ -31,10 +31,9 @@
       ((active)
        (string-append "direnv active (" (abbreviate-path (or rc dir)) "): "
                       (format-delta-names (env-snapshot-delta snap))))
-      ((blocked)
-       (string-append "direnv blocked (" (abbreviate-path (or rc dir)) "): run M-x direnv-allow"))
-      ((denied)
-       (string-append "direnv denied (" (abbreviate-path (or rc dir)) ")"))
+      ((blocked denied)
+       (string-append "direnv " (symbol->string st) " (" (abbreviate-path (or rc dir))
+                      "): C-u M-x direnv-status to inspect; M-x direnv-allow to review approval"))
       ((error)
        (string-append "direnv error (" (abbreviate-path (or rc dir)) "): " (or msg "failed")))
       ((unavailable)
@@ -56,20 +55,28 @@
 (define-command (direnv-status s n)
   "Show the direnv execution-site status for the current directory.
 Lists changed variable names only; variable values are never displayed.
-Evaluates asynchronously when the cache is cold or stale."
+Evaluates asynchronously when the cache is cold or stale. With a prefix
+argument visit the resolved `.envrc` instead, without approving it."
   (let* ((dir (default-directory s))
          (cached (execution-site-cached-snapshot dir)))
-    (if (and cached (not (execution-site-needs-eval? dir)))
-        (message! s (format-snapshot-summary dir cached))
-        (begin
-          (when (execution-site-has-env-config? dir)
-            (note-effect! 'external))
-          (run-direnv-async! s
-                             "Checking direnv..."
-                             (lambda ()
-                               (execution-site-env-snapshot (execution-site-for dir #:policy 'project)))
-                             (lambda (snap)
-                               (message! s (format-snapshot-summary dir snap))))))))
+    (cond
+      ((current-prefix s)
+       (let ((source (current-buffer s)))
+         (note-effect! 'external)
+         (run-direnv-async! s "Finding .envrc..."
+                            (lambda () (execution-site-direnv-target dir))
+                            (lambda (path)
+                              (when (eq? source (current-buffer s))
+                                (if (not (member (file-name path) '(".envrc" ".env")))
+                                    (message! s "No .envrc in this directory or its parents")
+                                    (file-visit! s path)))))))
+      ((and cached (not (execution-site-needs-eval? dir)))
+       (message! s (format-snapshot-summary dir cached)))
+      (else
+       (when (execution-site-has-env-config? dir) (note-effect! 'external))
+       (run-direnv-async! s "Checking direnv..."
+                          (lambda () (execution-site-env-snapshot (execution-site-for dir #:policy 'project)))
+                          (lambda (snap) (message! s (format-snapshot-summary dir snap))))))))
 
 (define (confirm-and-allow! s dir target)
   (let* ((canon-target (guard (e (#t target)) (file-truename target)))
