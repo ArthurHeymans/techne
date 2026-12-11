@@ -190,6 +190,12 @@ fn direnv_status_allow_deny_save_invalidation_and_redaction() {
     mx(&mut rt, "direnv-reload");
     let s = until(&mut rt, "direnv reload status", |s| s.echo.contains("direnv denied"));
     assert!(s.echo.contains("direnv denied"));
+    assert!(s.echo.contains("C-u M-x direnv-status"));
+    rt.eval(&format!("(show-document! (current-session) (file-document {:?}))", file.to_string_lossy())).unwrap();
+    keys(&mut rt, "C-u");
+    mx(&mut rt, "direnv-status");
+    let s = until(&mut rt, "inspect denied file", |s| s.pane().status.contains(".envrc"));
+    assert!(s.pane().status.contains("direnv:denied"));
     assert!(rt.take_errors().is_empty());
 }
 
