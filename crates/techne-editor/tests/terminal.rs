@@ -86,6 +86,7 @@ fn scheme_terminal_scenarios() {
         "(initial-size)",
         "(split-size)",
         "(resize)",
+        "(project-popup)",
         "(shell-exit #f)",
         "(shell-exit #t)",
         "(redraw-retry)",

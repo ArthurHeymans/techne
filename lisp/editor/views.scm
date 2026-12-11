@@ -144,7 +144,7 @@ Its mode is MODE, `rows-mode` or one extending it, keeping DATA."
           (when (null? rows) (message! s "Nothing to show"))))))
 
 (define (pop-to-buffer! s b)
-  "Show the buffer B in a pane of S and focus it, keeping the focused one.
+  "Show the buffer B in a pane of S and focus it, keeping source panes.
 Reuse the output pane or open one below, which \\[quit-window] closes."
   (let ((d (buffer-document b)))
     (display-buffer! s d)

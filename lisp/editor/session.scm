@@ -70,6 +70,11 @@ the panes are stacked evenly. A view another attached session shows
 is split, so that S gets a view of its own."
   (sset! s 'panes (map (lambda (v) (if (shown-elsewhere? s v) (view-split v) v)) views))
   (sset! s 'focus focus)
+  ;; A buffer can reuse its last view in another pane. Retire ownership
+  ;; as soon as the output view leaves this layout, not on the next toggle.
+  (let ((v (sget s 'popped)))
+    (when (and v (or (null? (cdr views)) (not (any (lambda (p) (view=? p v)) (session-panes s)))))
+      (sset! s 'popped #f)))
   (unless (and (sget s 'tree) (= (length (tree-leaves (sget s 'tree))) (length views)))
     (sset! s 'tree (stacked (length views)))))
 
@@ -131,6 +136,8 @@ gets the focus."
          (heir (sget s 'heir))
          (panes (session-panes s)))
     (sset! s 'tree (tree-map tree (lambda (k) (if (> k i) (- k 1) k))))
+    (when (and (sget s 'popped) (view=? (list-ref panes i) (sget s 'popped)))
+      (sset! s 'popped #f))
     (sset! s 'panes (append (take panes i) (drop panes (+ i 1))))
     (sset! s 'focus (if (> heir i) (- heir 1) heir))))
 

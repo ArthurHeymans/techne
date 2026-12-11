@@ -4,6 +4,19 @@
 (require "../api.scm")
 (require "../session.scm")
 
+(define-test "reusing an output view cannot turn a source pane into a popup"
+  (let* ((s (start-session (make-view (make-document "source") "user") "emacs"))
+         (a (make-generated-buffer! "*first output*" (make-document "A") 'log-mode))
+         (b (make-generated-buffer! "*second output*" (make-document "B") 'log-mode)))
+    (pop-to-buffer! s a)
+    (show-document! s (make-document "file"))
+    (run-command s 'other-window 1)
+    (show-buffer! s a)
+    (display-buffer! s (buffer-document b))
+    (assert-true (eq? a (current-buffer s)))
+    (run-command s 'popup-toggle 1)
+    (assert-equal '("A" "file") (map (lambda (v) (document-string (view-document v))) (session-panes s)))))
+
 (define-test "output cycling preserves split sources and ignores killed buffers"
   (let* ((s (start-session (make-view (make-document "source") "user") "emacs"))
          (a (make-generated-buffer! "*output a*" (make-document "A") 'log-mode))

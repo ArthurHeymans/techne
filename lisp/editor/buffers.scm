@@ -905,15 +905,14 @@ That is its file's when it is Scheme, else \"user\"."
 
 (define (display-buffer! s d)
   "Show the document D in a pane of S without leaving the focused one.
-Reuse the output pane or open one below. Never replace the focused pane."
+Reuse the output pane or open one below. Never replace a source pane."
   (unless (any (lambda (v) (document=? (view-document v) d)) (session-panes s))
     (let ((focus (session-focus s)))
-      (when (eqv? focus (popup-index s)) (sset! s 'popped #f))
       (show-popup! s (or (document-buffer d) (add-buffer! d)))
       (sset! s 'focus focus))))
 
 (define-command (popup-toggle s n)
-  "Hide the output pane or focus its last buffer without stopping its process."
+  "Hide or reopen the output pane without stopping its process."
   (let ((i (popup-index s)) (bs (sget s 'popups)) (v (pane-view s)))
     (cond (i (sset! s 'popped #f) (delete-pane! s i) (focus-view! s v))
           ((pair? bs) (show-popup! s (car bs)))
