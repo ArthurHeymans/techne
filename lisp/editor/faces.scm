@@ -43,7 +43,7 @@
 
 (provide define-face register-face! find-face face-names face-doc
          set-face! unset-face! explain-face face-attributes
-         set-palette! palette-color load-theme unload-theme
+         set-palette! palette-color load-theme unload-theme with-init-themes
          face-table face-generation)
 
 ;;; The table's generation, bumped whenever a definition, a setting or
@@ -184,11 +184,22 @@ that scope's to take back."
   (when (any (lambda (e) (eq? (cdr e) (current-scope))) (registry-entries %face-settings name))
     (registry-remove! %face-settings name)))
 
+;; A theme is itself a package. Stage requests, not nested package loads.
+(define init-theme-request (make-parameter #f))
+
+(define (with-init-themes thunk)
+  "Run THUNK and load the themes it requested only after it succeeds."
+  (let ((requests '()))
+    (parameterize ((init-theme-request (lambda (name path) (set! requests (cons (cons name path) requests)))))
+      (thunk))
+    (for-each (lambda (r) (load-package (car r) (cdr r))) (reverse requests))))
+
 (define (load-theme name path)
   "Load the theme NAME from the file PATH.
 A theme is a package: this is `load-package'. Loading another theme
-does not unload this one; `unload-theme' does."
-  (load-package name path))
+does not unload this one; `unload-theme' does. In init.scm the theme
+loads after the configuration has loaded successfully."
+  ((or (init-theme-request) load-package) name path))
 
 (define (unload-theme name)
   "Unload the theme NAME: its face and palette settings go.

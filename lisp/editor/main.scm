@@ -64,17 +64,23 @@
           ((and home (string-prefix? "/" home)) (string-append home "/.config/techne/init.scm"))
           (else #f))))
 
+(define (load-init! path)
+  (with-init-themes (lambda () (load-package 'user-init path))))
+
 (define (editor-load-init!)
   "Load the user's init.scm at frontend startup, if it exists.
 Return the loaded path or #f. Skip startup with TECHNE_NO_INIT=1."
   (and (not (equal? (get-environment-variable "TECHNE_NO_INIT") "1"))
        (let ((path (init-path)))
-         (and path (file-exists? path) (load-package 'user-init path) path))))
+         (cond ((not path) (log-message! "Skipped init.scm: no trusted user configuration directory") #f)
+               ((file-exists? path) (load-init! path) path)
+               (else #f)))))
 
 (define-command (reload-init s n)
   "Reload the saved user init.scm and replace its owned registrations."
   (let ((path (or (init-path) (error "No trusted user configuration directory"))))
-    (load-package 'user-init path)
+    (unless (equal? (current-principal) "user") (error "Only the user may reload init.scm"))
+    (load-init! path)
     (message! s (string-append "Loaded " path))))
 
 (define (start-session view profile-name)
