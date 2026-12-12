@@ -134,12 +134,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
         }
     } else {
         let file = path.map(|path| File { path, journal: PathBuf::new() });
-        let keep_histories = |rt: &mut Runtime| {
-            if let Err(e) = rt.keep_histories(None) {
-                eprintln!("techne: history: {e}");
-            }
-        };
-        let host = Host::start(file, profile, keep_histories, deliver);
+        let host = Host::start(file, profile, Runtime::setup_user_session, deliver);
         let listener = server::listen_for(&host);
         (Link::Local(host), listener)
     };

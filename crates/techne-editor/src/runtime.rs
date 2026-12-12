@@ -1351,6 +1351,17 @@ impl Runtime {
         self.vm.eval_source(source).map(|v| self.vm.repr(&v))
     }
 
+    /// Frontend setup, once per runtime, before opening the first file.
+    /// A broken personal configuration must not prevent recovery.
+    pub fn setup_user_session(&mut self) {
+        if let Err(e) = self.call_within("editor-load-init!", &[], OPEN_DEADLINE) {
+            eprintln!("techne: init: {e}");
+        }
+        if let Err(e) = self.keep_histories(None) {
+            eprintln!("techne: history: {e}");
+        }
+    }
+
     /// Keep the minibuffer histories across runs, as Emacs's savehist
     /// (`keep-histories!`), in the file at `path`, else in the editor's
     /// state. The frontends keep them; a runtime made otherwise, a test's,

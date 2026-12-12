@@ -47,13 +47,35 @@
 (require "requests.scm")
 (require "remote.scm")
 
-(provide start-session editor-detach! editor-select! editor-open! %attach-file-document %attach-file-visit!
+(provide editor-load-init! start-session editor-detach! editor-select! editor-open! %attach-file-document %attach-file-visit!
          editor-take-opened! editor-take-failed! editor-take-done! editor-forget! editor-eval! editor-eval-ended!
          editor-press editor-viewport! editor-pointer! editor-focus-event! editor-click editor-message! session-quit?
          editor-panes editor-focus pane-status pane-display echo-line editor-completion pane-layers pane-inlays pane-projections pane-folds face-table face-generation cursor-shape editor-minibuffer
          editor-session-state editor-restore! editor-pane-places editor-key-hints editor-take-request! editor-paged! editor-clipboard! editor-clipboard-out
          editor-insert-text! bound-keys editor-unsendable! editor-take-violations! keep-histories!
          editor-capture-request! editor-take-captures! editor-captured! editor-cancel-capture! editor-cancel-captures! editor-record! editor-stop-record!)
+
+;; Look only in the user's configuration directory, never in the project
+;; or an environment supplied by its .envrc. Keep headless runtimes bare.
+(define (init-path)
+  (let* ((get (eval 'trusted-environment-variable (environment '(techne trusted-process))))
+         (xdg (get "XDG_CONFIG_HOME")) (home (get "HOME")))
+    (cond ((and xdg (string-prefix? "/" xdg)) (string-append xdg "/techne/init.scm"))
+          ((and home (string-prefix? "/" home)) (string-append home "/.config/techne/init.scm"))
+          (else #f))))
+
+(define (editor-load-init!)
+  "Load the user's init.scm at frontend startup, if it exists.
+Return the loaded path or #f. Skip startup with TECHNE_NO_INIT=1."
+  (and (not (equal? (get-environment-variable "TECHNE_NO_INIT") "1"))
+       (let ((path (init-path)))
+         (and path (file-exists? path) (load-package 'user-init path) path))))
+
+(define-command (reload-init s n)
+  "Reload the saved user init.scm and replace its owned registrations."
+  (let ((path (or (init-path) (error "No trusted user configuration directory"))))
+    (load-package 'user-init path)
+    (message! s (string-append "Loaded " path))))
 
 (define (start-session view profile-name)
   "Start a session for a frontend attaching, keys read by PROFILE-NAME.
