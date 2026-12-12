@@ -26,6 +26,19 @@
     (assert-true (eq? a (current-buffer s)))
     (assert-equal '("source" "A" "B") (map (lambda (v) (document-string (view-document v))) (session-panes s)))))
 
+(define-test "replacing an output retires the old buffer and a sole pane is not a popup"
+  (let* ((s (start-session (make-view (make-document "source") "user") "emacs"))
+         (a (make-generated-buffer! "*events*" (make-document "old") 'log-mode)))
+    (display-buffer! s (buffer-document a))
+    (let ((b (make-generated-buffer! "*events*" (make-document "new") 'log-mode)))
+      (display-buffer! s (buffer-document b))
+      (run-command s 'popup-cycle 1)
+      (assert-true (eq? b (current-buffer s)))
+      (assert-false (memq a (buffer-list)))
+      (run-command s 'other-window 1)
+      (run-command s 'delete-window 1)
+      (assert-false (sget s 'popped)))))
+
 (define-test "output cycling preserves split sources and ignores killed buffers"
   (let* ((s (start-session (make-view (make-document "source") "user") "emacs"))
          (a (make-generated-buffer! "*output a*" (make-document "A") 'log-mode))
