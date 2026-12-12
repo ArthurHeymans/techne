@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797084993331,
+  "lastUpdate": 1797084995018,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -78661,6 +78661,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor Lisp loaded",
             "value": 111682,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "eee169b0cc32a333d38882c2793a4fe9a9481ebc",
+          "message": "Keep source panes intact while switching between project shells, builds and search (#477)\n\n* docs: start with editing and update package and project search guidance\n\n* search: use Orderless remotely and check disk rows before lens edits\n\nOnly the Rust file reader sees bytes beyond the display cutoff. Supply\nthe original clipped lines to Scheme for digesting without reopening a\nfile that may already have changed. Keep only the latest file listing.\n\nA cold debug scan of coreboot hit the default ten second deadline. Delay\nthe initial scan until typing pauses and allow it a minute to complete.\n\n* editor: share the output pane and toggle or cycle its buffers per session\n\n* terminal: toggle project shells, group generated buffers and add opt-in daily keys\n\n* help: copy spans when substituting keys instead of rebuilding the manual as lists\n\n* vc tests: ignore global tag signing preferences in fixture repositories\n\n* editor: keep previews separate and retire replaced popup buffers\n\nBring the VC preview fix down to the first layer. Clear ownership when\none pane remains, fit popup shells before the PTY starts, and avoid\ncopying the whole manual per key substitution.\n\nStrip only actual CRLF endings in the Rust file reader, the only place\nthat has the line terminator before clipping. Compare against the editor's\nalready normalized line so a literal carriage return survives export.",
+          "timestamp": "2026-12-12T14:52:36+01:00",
+          "tree_id": "68217d651c57a7ad7a91cd752219ecd5272144a7",
+          "url": "https://github.com/ArthurHeymans/techne/commit/eee169b0cc32a333d38882c2793a4fe9a9481ebc"
+        },
+        "date": 1797084994958,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 489048220,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 421853236,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 112451,
             "unit": "data"
           }
         ]
