@@ -445,7 +445,8 @@ Press Return to send it; Escape or control-G cancels it."
             (unset-option! 'cursor-visible #:buffer b))))
       (document-limit-history! d log-history)
       (if root (pop-to-buffer! s b) (show-document! s d))
-      (render! s b state)
+      ;; The initial stty runs before the first live resize hook.
+      (if (equal? size (geometry s)) (render! s b state) (fit! s b state))
       (note-effect! 'external)
       (reader-set!
        state

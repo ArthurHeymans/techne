@@ -139,9 +139,12 @@ fn candidates(rt: &mut Runtime) -> std::sync::Arc<[techne_editor::present::Row]>
 fn a_long_line_found_is_shown() {
     let dir = project();
     let (mut rt, _) = Runtime::open(&dir.path().join("a.txt"), &dir.path().join("journal"), "emacs").unwrap();
+    let prefix = "x".repeat(301);
+    std::fs::write(dir.path().join("long.txt"), format!("{prefix} needle\r\r\n{prefix} needle\r\n{prefix} needle\n{prefix} needle\r"))
+        .unwrap();
     keys(&mut rt, "C-c s p n e e d l e");
     let rows = candidates(&mut rt);
-    assert_eq!(rows.iter().map(|r| r.text(1)).collect::<Vec<_>>(), ["long.txt:1"]);
+    assert_eq!(rows.iter().map(|r| r.text(1)).collect::<Vec<_>>(), ["long.txt:1", "long.txt:2", "long.txt:3", "long.txt:4"]);
     keys(&mut rt, "C-c C-e");
     assert!(rt.snapshot().minibuffer.is_none());
     assert!(rt.snapshot().pane().text.to_string().contains("long.txt:1:"));
