@@ -1777,7 +1777,7 @@
       "is_macro": false
     },
     "project-root": {
-      "description": "(project-root dir)  procedure, @lisp@/editor/projects.scm:22\n\nReturn the root of the project the directory DIR is in.\nThat is the nearest directory up from DIR with a .jj or .git in it,\nelse DIR itself; with a slash, as DIR has. DIR may be on another\nmachine: its endpoint looks, in one request.",
+      "description": "(project-root dir)  procedure, @lisp@/editor/projects.scm:23\n\nReturn the root of the project the directory DIR is in.\nThat is the nearest directory up from DIR with a .jj or .git in it,\nelse DIR itself; with a slash, as DIR has. DIR may be on another\nmachine: its endpoint looks, in one request.",
       "is_macro": false
     },
     "project-settings-approve!": {

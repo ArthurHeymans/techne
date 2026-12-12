@@ -12,6 +12,7 @@
 (require "files.scm")
 (require "remote.scm")
 (require "orderless.scm")
+(require "operations.scm")
 (require "minibuffer.scm")
 (require "buffers.scm")
 (require "project-remote-search.scm")
@@ -67,6 +68,38 @@ are, unsaved edits and all."
                                     match-candidate search-limit)
         (read-local-project-search s dir))))
 
+;; A local rg is optional. Ask only for filenames: the service still decides
+;; which files belong to the project, searches snapshots first, and validates
+;; every line. A failed, incomplete or overly broad prefilter costs a scan,
+;; never a missing result. Don't pass regexps through a second regexp dialect.
+(define (literal-seed specs)
+  (fold (lambda (part best)
+          (if (not (string=? (car part) "literal")) best
+              (let ((text (cadr part)))
+                ;; Only ASCII. Lowercasing U+0130 produces i and a combining
+                ;; dot. A case-insensitive rg search for i would miss it.
+                (if (not (every (lambda (c) (< (char->integer c) 128)) (string->list text))) best
+                    (fold (lambda (piece old) (if (> (string-length piece) (string-length old)) piece old))
+                          best (string-split text "i"))))))
+        "" specs))
+
+(define (nonmatching-files root specs)
+  (let ((seed (literal-seed specs)))
+    (and (>= (string-length seed) 3)
+         (guard (e ((cancelled-condition? e) (raise e)) (#t #f))
+           (let* ((env (environment '(techne trusted-process)))
+                  (rg ((eval 'resolve-trusted-program env) "rg"))
+                  ;; Exclude only files rg actually read. A project may
+                  ;; have stricter .rgignore rules than the editor uses.
+                  (res (and rg ((eval 'run-bounded-process env) rg
+                                (list "--no-config" "--files-without-match" "--null" "--text"
+                                      "--encoding" "none" "--max-filesize" "8M" "--fixed-strings"
+                                      "--ignore-case" "-e" seed "--" ".")
+                                #:directory root #:timeout 3000 #:max-stdout 4194304))))
+             (and res (eq? (car res) 'ok) (memv (cadr res) '(0 1))
+                  (string-suffix? "\x0;" (caddr res))
+                  (not (string-contains (caddr res) "\xfffd;")) (caddr res)))))))
+
 (define (read-local-project-search s dir)
   (let* ((root (project-root dir))
          (documents (filter document-path (map buffer-document (buffer-list))))
@@ -90,9 +123,11 @@ are, unsaved edits and all."
                      (async-source
                       (lambda (input)
                         (when fresh (sleep 110))
-                        (let ((found (service-call (search-service) "search"
-                                                   (list root (orderless-filter-specs (orderless-parse input)) search-limit (map document-path documents) fresh)
-                                                   documents)))
+                        (let* ((specs (orderless-filter-specs (orderless-parse input)))
+                               (excluded (nonmatching-files root specs))
+                               (found (service-call (search-service) "search"
+                                                    (list root specs search-limit (map document-path documents) fresh excluded)
+                                                    documents)))
                           (set! fresh #f)
                           (set! digests '())
                           (map make-hit found)))
