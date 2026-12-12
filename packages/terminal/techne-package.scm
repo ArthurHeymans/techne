@@ -4,6 +4,8 @@
   (editor "editor.scm"
     (commands
       (terminal "Open a new terminal running the user's shell.")
+      (terminal-toggle "Toggle the project's shell without killing it.")
+      (terminal-here "Open a fresh shell in this pane at the project root.")
       (terminal-command "Read a shell command and run it on a new terminal.")
       (terminal-serial "Open a local serial console using socat at the configured baud rate."))
     (options

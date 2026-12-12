@@ -17,13 +17,10 @@ then `(package-install! '(alice rust-mode))`. The name must match the manifest.
 A repository may hold several packages, each in a directory of its own (below).
 Of such a one, say which to install with `(package (OWNER NAME))` after the place:
 `(github "alice/techne-tools" (tag "v0.3") (package (alice rust-mode)))`. A catalog
-name says so too, and a repository holding one package needs neither. The
-packages it depends on must be beside it in the same repository: they come
-with the checkout, at the commit pinned, and are made known with it, their
-commands not advertised. The packages installed from one source (the same
-place and revision) share one checkout, so two of them depending on a
-third find the same one. From two revisions of a repository they do not:
-a package is in one directory in an editor, and the second is refused.
+name says so too, and a repository holding one package needs neither. Dependencies can live in the
+same repository or come from other sources declared in the manifest.
+Installation pins the transitive dependencies in `world.lock`. Two packages
+can share a dependency, but the editor loads only one version of it.
 
 Installation fetches a private checkout and records the exact commit under
 `$XDG_DATA_HOME/techne/packages` (normally `~/.local/share/techne/packages`).

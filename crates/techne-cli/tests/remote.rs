@@ -653,6 +653,13 @@ fn remote_project_search_previews_and_exports_unsaved_and_disk_hits() {
     eval(&mut rt, "(show-document! (current-session) d)");
     eval(&mut rt, r#"(view-edit! (make-view d "me") (list (list 0 (document-length d) "watchdog timeout unsaved\n")) "new")"#);
     eval(&mut rt, "(run-command (current-session) 'search-project 1)");
+    // Each query must find both the unsaved snapshot and the disk hit.
+    for query in ["~tmot", "=timeout", "time(out|r)"] {
+        type_text(&mut rt, query);
+        until(&mut rt, query, |s| s.minibuffer.as_ref().is_some_and(|m| m.rows.len() == 2));
+        keys(&mut rt, "C-g");
+        eval(&mut rt, "(run-command (current-session) 'search-project 1)");
+    }
     type_text(&mut rt, "watchdog timeout");
     let found = until(&mut rt, "two remote candidates", |s| s.minibuffer.as_ref().is_some_and(|m| m.rows.len() == 2));
     let shown = format!("{:?}", found.minibuffer);
@@ -749,11 +756,18 @@ fn remote_project_search_matches_unicode_lowercase_expansions() {
     let hit = dir.path().join("hit.txt");
     std::fs::write(&current, "start\n").unwrap();
     std::fs::write(&hit, "åİx token\n").unwrap();
+    std::fs::write(dir.path().join("dos.txt"), "timeout\r\nbeta\\n\r\n").unwrap();
     let mut rt = runtime();
     rt.attach(techne_editor::runtime::Client(0), None, "emacs").unwrap();
     let loc = format!("/pipe::{}", current.display());
     eval(&mut rt, &format!("(show-document! (current-session) (file-document {loc:?}))"));
     eval(&mut rt, "(run-command (current-session) 'search-project 1)");
+    for query in ["timeout$", r"beta\n"] {
+        type_text(&mut rt, query);
+        until(&mut rt, query, |s| s.minibuffer.as_ref().is_some_and(|m| m.rows.len() == 1));
+        keys(&mut rt, "C-g");
+        eval(&mut rt, "(run-command (current-session) 'search-project 1)");
+    }
     type_text(&mut rt, "åi x");
     until(&mut rt, "Unicode match and preview", |s| s.pane().text == "åİx token\n");
 }

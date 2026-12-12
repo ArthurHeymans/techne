@@ -9,8 +9,9 @@
 (require "terminal-graphics.scm")
 
 (define-record-type terminal-session
-  (%terminal screen projection directory process reader drawer dirty writer pending size status input pane-size graphics password-probe)
+  (%terminal screen projection directory popup-root process reader drawer dirty writer pending size status input pane-size graphics password-probe)
   terminal-session?
+  (popup-root popup-root)
   (screen screen) (projection projection) (directory directory directory-set!)
   (process process process-set!) (reader reader reader-set!)
   (drawer drawer drawer-set!) (dirty draw-dirty? draw-dirty-set!)
@@ -408,7 +409,7 @@ Press Return to send it; Escape or control-G cancels it."
      #:pty #t
      #:environment '(("TERM" . "xterm-256color") ("COLORTERM" . "truecolor") ("TERM_PROGRAM" . "techne")))))
 
-(define (start-terminal! s dir program args #:interactive [interactive #f])
+(define (start-terminal! s dir program args #:interactive [interactive #f] #:popup-root [root #f])
   (let* ((name (let loop ((i 1))
                  (let ((name (if (= i 1) "*terminal*" (string-append "*terminal " (number->string i) "*"))))
                    (if (buffer-named name) (loop (+ i 1)) name))))
@@ -425,7 +426,7 @@ Press Return to send it; Escape or control-G cancels it."
                                       (let ((p (process state)))
                                         (when p (process-resize p rows cols))))))
          (projection (make-terminal-projection d history-limit)))
-    (set! state (%terminal t projection dir #f #f #f #f #f '() 0 "Starting" 'semi size (make-terminal-graphics) #f))
+    (set! state (%terminal t projection dir root #f #f #f #f #f '() 0 "Starting" 'semi size (make-terminal-graphics) #f))
     (let ((b (make-generated-buffer! name d 'terminal-mode #:state state)))
       ;; The buffer belongs to the editor; the PTY, input handlers and grid
       ;; belong to this generation. Preserve the last projected text, not
@@ -443,8 +444,9 @@ Press Return to send it; Escape or control-G cancels it."
             (unset-option! 'report-pointer #:buffer b)
             (unset-option! 'cursor-visible #:buffer b))))
       (document-limit-history! d log-history)
-      (show-document! s d)
-      (render! s b state)
+      (if root (pop-to-buffer! s b) (show-document! s d))
+      ;; The initial stty runs before the first live resize hook.
+      (if (equal? size (geometry s)) (render! s b state) (fit! s b state))
       (note-effect! 'external)
       (reader-set!
        state
@@ -489,9 +491,41 @@ Press Return to send it; Escape or control-G cancels it."
 (define-command (terminal s n)
   "Open a new terminal running the user's shell.
 Start it on the machine of the current buffer's directory."
-  (let* ((dir (default-directory s)) (shell (get-environment-variable "SHELL"))
+  (open-shell! s (default-directory s) #f))
+
+(define (open-shell! s dir root)
+  (let* ((shell (get-environment-variable "SHELL"))
          (program (and (not (remote-path? dir)) (if (and shell (not (string=? shell ""))) shell "sh"))))
-    (start-terminal! s dir program '() #:interactive #t)))
+    (start-terminal! s dir program '() #:interactive #t #:popup-root root)))
+
+(define-command (terminal-here s n)
+  "Open a fresh shell in this pane at the project root.
+With a prefix argument start in the current directory instead."
+  (let ((dir (default-directory s)))
+    (open-shell! s (if (current-prefix s) dir (project-root dir)) #f)))
+
+(define-command (terminal-toggle s n)
+  "Toggle the project's shell without killing it.
+With a prefix argument open a fresh popup shell in the current directory."
+  ;; The launch root includes the route. OSC 7 can change the shell's
+  ;; current directory but never its identity or execution endpoint.
+  (let* ((here (session-of (current-buffer s)))
+         (dir (default-directory s))
+         (root (or (and here (string? (popup-root here)) (popup-root here)) (project-root dir)))
+         (b (find (lambda (b)
+                    (let ((t (session-of b)))
+                      (and t (reader t) (equal? root (popup-root t)))))
+                  (buffer-list)))
+         (v (sget s 'popped)))
+    (cond ((current-prefix s) (open-shell! s dir 'temporary))
+          ((and here (eq? 'temporary (popup-root here)) v (view=? v (pane-view s)))
+           (run-command s 'popup-toggle 1))
+          ((not b) (open-shell! s root root))
+          ((and (eq? b (current-buffer s)) (not v)) (run-command s 'quit-window 1))
+          ((and v (document=? (view-document v) (buffer-document b))
+                (any (lambda (p) (view=? p v)) (session-panes s)))
+           (run-command s 'popup-toggle 1))
+          (else (pop-to-buffer! s b)))))
 
 (define-command (terminal-serial s n)
   "Open a local serial console using socat at the configured baud rate."

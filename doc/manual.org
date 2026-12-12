@@ -486,6 +486,22 @@ covers, doubled the line.
 \[other-window] focuses the next; \[delete-window] closes the focused
 one, \[delete-other-windows] all others.
 
+Help, compilation and project shells share an output pane in each
+session. \[popup-toggle] hides it without killing the buffer or process,
+or reopens the last one. \[popup-cycle] rotates the buffers shown there.
+\[popup-toggle-type] removes a buffer from cycling and keeps its pane,
+or adds an ordinary buffer to the cycle.
+
+\[terminal-toggle] opens or hides a shell for the current project.
+\[terminal-here] opens a fresh shell in this pane. Both start at the
+project root on the same machine as the buffer. With a prefix argument
+both open a fresh shell in the current directory instead.
+
+For optional Emacs bindings, open =lisp/editor/examples/daily.scm= and
+run \[eval-buffer]. This binds =C-c g r= to project search, =C-c o g=
+and =C-c o G= to the two shell commands, and =C-c p t=, =C-c p c= and
+=C-c p T= to toggle, cycle and classify popup buffers.
+
 * The minibuffer and targets
 
 The minibuffer reads a choice: typing narrows the candidates, the words

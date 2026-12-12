@@ -57,6 +57,7 @@ fn git(dir: &Path, args: &[&str]) {
         .arg(dir)
         // The user's signing settings would ask for a key.
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false"])
+        .args(["-c", "tag.gpgsign=false"])
         .args(args)
         .output()
         .unwrap()

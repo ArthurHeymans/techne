@@ -5,6 +5,7 @@
 ;;; buffer. Sorting (s) and filtering (/) are kept in the listing.
 
 (import (techne editor))
+(require "../../lisp/editor/modes.scm")
 
 ;;; The listing's state: `sort`, and `filters`, an alist of (kind . text)
 ;;; each buffer shown must pass: KIND `name`, `mode` or `file`.
@@ -36,11 +37,12 @@
     ((mode) (sort xs (lambda (a b) (string<? (symbol->string (buffer-mode a)) (symbol->string (buffer-mode b))))))
     (else xs)))
 
-;; The group of buffer X: its project's root, or #f for a remote buffer
-;; or one of no file. Redisplay must not connect to another machine.
+;; Terminals and builds have directories too. Never connect during redisplay.
 (define (group x)
-  (let ((p (document-path (buffer-document x))))
-    (and p (not (remote-path? p)) (guard (e (#t #f)) (project-root (absolute-directory p))))))
+  (guard (e (#t #f))
+    (let* ((p (document-path (buffer-document x)))
+           (dir (if p (absolute-directory p) (buffer-directory x))))
+      (and dir (not (remote-path? dir)) (project-root dir)))))
 
 (define (absolute-directory path)
   (let loop ((i (- (string-length path) 1)))

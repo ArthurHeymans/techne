@@ -95,9 +95,12 @@ fn matching_lines(text: &[u8], parts: &[Part], limit: usize) -> Vec<(usize, usiz
     let starts = std::iter::once(0).chain(memchr::memchr_iter(b'\n', body).map(|i| i + 1));
     body.split(|&b| b == b'\n')
         .zip(starts)
+        .map(|(line, start)| {
+            let content = if start + line.len() < text.len() { line.strip_suffix(b"\r").unwrap_or(line) } else { line };
+            (content, start)
+        })
         .enumerate()
         .filter(|(_, (line, _))| {
-            let line = line.strip_suffix(b"\r").unwrap_or(line);
             let folded = techne_text::motion::lowered(&String::from_utf8_lossy(line)).0;
             parts.iter().all(|p| p.in_line(line, folded.as_bytes()))
         })
@@ -122,14 +125,14 @@ fn ascii_lines(text: &[u8], parts: &[Part], lead: usize, limit: usize) -> Vec<(u
     {
         let start = memchr::memrchr(b'\n', &text[..at]).map_or(0, |i| i + 1);
         let end = memchr::memchr(b'\n', &text[at..]).map_or(text.len(), |i| at + i);
-        let raw_end = if text[start..end].ends_with(b"\r") { end - 1 } else { end };
+        let raw_end = if end < text.len() && text[start..end].ends_with(b"\r") { end - 1 } else { end };
         if at + bytes.len() <= raw_end {
             let raw_line = &text[start..raw_end];
             let folded_line = &folded[start..raw_end];
             if parts.iter().enumerate().all(|(i, p)| i == lead || p.in_line(raw_line, folded_line)) {
                 line += memchr::memchr_iter(b'\n', &text[counted..start]).count();
                 counted = start;
-                found.push((line, start, shown(&text[start..end])));
+                found.push((line, start, shown(raw_line)));
             }
         }
         from = end + 1;
@@ -144,7 +147,7 @@ fn shown(line: &[u8]) -> String {
     while cut < line.len() && line[cut] & 0xc0 == 0x80 {
         cut -= 1;
     }
-    String::from_utf8_lossy(&line[..cut]).trim_end_matches('\r').to_string()
+    String::from_utf8_lossy(&line[..cut]).into_owned()
 }
 
 /// The text of the regular file at `path`, unless it is over
@@ -201,8 +204,26 @@ fn project_files(vm: &Vm, root: &Path) -> Result<Vec<String>, String> {
     Ok(std::iter::once(root.join("").display().to_string()).chain(files).collect())
 }
 
-fn as_data(lines: Vec<(usize, usize, String)>) -> Vec<Data> {
-    lines.into_iter().map(|(line, at, text)| Data::List(vec![Data::Int(line as i64), Data::Int(at as i64), Data::String(text)])).collect()
+fn as_data(lines: Vec<(usize, usize, String)>, disk: Option<&[u8]>) -> Vec<Data> {
+    lines
+        .into_iter()
+        .map(|(line, at, text)| {
+            let mut fields = vec![Data::Int(line as i64), Data::Int(at as i64), Data::String(text)];
+            // Only this read has the original bytes. Never reopen the file
+            // to validate the part of a match beyond the display cutoff.
+            if let Some(bytes) = disk {
+                let rest = &bytes[at..];
+                let raw = match memchr::memchr(b'\n', rest) {
+                    Some(end) => rest[..end].strip_suffix(b"\r").unwrap_or(&rest[..end]),
+                    None => rest,
+                };
+                if raw.len() > LINE_BYTES {
+                    fields.push(Data::String(String::from_utf8_lossy(raw).into_owned()));
+                }
+            }
+            Data::List(fields)
+        })
+        .collect()
 }
 
 fn compile_parts(items: &[Data]) -> Result<Vec<Part>, String> {
@@ -225,7 +246,8 @@ pub(crate) fn install(vm: &mut Vm) {
             /// Return (line position text) of each line of the file at PATH
             /// that has all of PARTS, LIMIT at most. Each part is either a
             /// string (smart-case literal) or `(kind text fold?)` as
-            /// `orderless-filter-specs` produces. A binary file, one over
+            /// `orderless-filter-specs` produces. Clipped results include the
+            /// full line as a fourth field. A binary file, one over
             /// 8 MiB, or one that cannot be read has none.
             #[vm]
             "(search-file path parts limit)" => |vm: &mut Vm, path: String, ps: techne_vm::api::Value, limit: usize| -> Result<Vec<Data>, Error> {
@@ -237,7 +259,7 @@ pub(crate) fn install(vm: &mut Vm) {
                     return Err(Error::new("search-file: parts must be a list"));
                 };
                 let compiled = compile_parts(&items).map_err(Error::new)?;
-                Ok(read_text(p).map_or_else(Vec::new, |t| as_data(matching_lines(&t, &compiled, limit))))
+                Ok(read_text(p).map_or_else(Vec::new, |t| as_data(matching_lines(&t, &compiled, limit), Some(&t))))
             };
             /// Return (line position text) of each line of SNAPSHOT's text
             /// that has all of PARTS, as `search-file` does.
@@ -247,7 +269,7 @@ pub(crate) fn install(vm: &mut Vm) {
                     return Err(Error::new("search-snapshot: parts must be a list"));
                 };
                 let compiled = compile_parts(&items).map_err(Error::new)?;
-                Ok(as_data(matching_lines(s.0.text.to_string().as_bytes(), &compiled, limit)))
+                Ok(as_data(matching_lines(s.0.text.to_string().as_bytes(), &compiled, limit), None))
             };
         }
     });

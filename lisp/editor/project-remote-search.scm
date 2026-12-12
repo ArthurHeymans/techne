@@ -1,7 +1,9 @@
 ;;; The remote half of project search: the node runs ripgrep and only
 ;;; hits cross the route. Open documents are searched here as snapshots.
 
+(import (only (techne crypto) sha-256 hex-encode))
 (require "minibuffer.scm")
+(require "orderless.scm")
 (require "remote.scm")
 (require "requests.scm")
 (require "operations.scm")
@@ -13,12 +15,13 @@
 (require "dispatch.scm")
 (require "commands.scm")
 
-(provide read-remote-project-search)
+(provide read-remote-project-search checked-place)
 
 (define (trim-line text)
-  (let* ((n (string-length text))
-         (end (if (string-suffix? "\n" text) (- n 1) n)))
-    (substring text 0 (if (and (> end 0) (char=? (string-ref text (- end 1)) #\return)) (- end 1) end))))
+  (let ((n (string-length text)))
+    (cond ((string-suffix? "\r\n" text) (substring text 0 (- n 2)))
+          ((string-suffix? "\n" text) (substring text 0 (- n 1)))
+          (else text))))
 
 ;; 'skipped distinguishes an unrepresentable result from a non-match.
 (define (parse-hit root record parts open)
@@ -80,13 +83,23 @@
               (string->list text))))
 
 (define (disk-hits endpoint root parts limit open)
-  ;; Prefer an exact, case-sensitive seed when there is one. Otherwise
-  ;; rg's Unicode fold is not a superset of the editor's lowercase
-  ;; matching (e.g. dotted I); pass non-ASCII lines to the exact filter.
-  (let* ((ranked (sort parts (lambda (a b) (> (string-length a) (string-length b)))))
-         (exact (find (lambda (p) (any char-upper-case? (string->list p))) ranked))
-         (patterns (if exact (list "--fixed-strings" "-e" exact)
-                       (list "--ignore-case" "-e" (literal-regexp (car ranked)) "-e" "[^\\x00-\\x7f]"))))
+  ;; Pick the longest required literal first. A regexp may match literally
+  ;; too. rg rejects some valid editor escapes (notably \n), so send those
+  ;; lines through unfiltered. parse-hit checks the actual Orderless query.
+  (let* ((ranked (sort parts (lambda (a b) (> (string-length (orderless-part-text a))
+                                             (string-length (orderless-part-text b))))))
+         (seed (or (find (lambda (p) (eq? (orderless-part-kind p) 'literal)) ranked) (car ranked)))
+         (text (orderless-part-text seed))
+         (patterns
+          (append
+           ;; Unicode lowercasing can expand a character (dotted I).
+           (if (orderless-part-fold? seed) '("--ignore-case" "-e" "[^\\x00-\\x7f]") '())
+           (case (orderless-part-kind seed)
+             ((literal) (list "-e" (literal-regexp text)))
+             ((flex) (list "-e" (string-join (map (lambda (c) (literal-regexp (string c)))
+                                                (string->list text)) ".*")))
+             (else (if (string-contains text "\\") '("-e" "")
+                       (list "--crlf" "-e" (literal-regexp text) "-e" text)))))))
     (call-with-process "rg" (append '("--no-config" "--json" "--max-filesize" "8M") patterns '("--" "."))
       (lambda (p)
         (process-close-input p)
@@ -96,12 +109,16 @@
                         (lambda () (unless (task-done? stderr) (task-cancel stderr))))))
       #:node endpoint #:directory (location-path root))))
 
-(define (checked-place c)
+(define (checked-place c [digest #f])
+  "Resolve search candidate C and check its snapshot revision or disk line.
+DIGEST is the full line's SHA-256 when the displayed text was clipped."
   (let* ((l (target-value (candidate-target c))) (d (location-document l)) (p (location-position l)))
     (unless (if (location-revision l)
                 (= (location-revision l) (document-revision d))
                 (and (= (line-number d p) (location-offset l))
-                     (string=? (trim-line (line-candidate-text d p)) (candidate-text c))))
+                     (let ((text (line-candidate-text d p)))
+                       (if digest (string=? digest (hex-encode (sha-256 text)))
+                           (string=? text (candidate-text c))))))
       (error "A search result changed; retry the query" (document-path d)))
     (list d p (document-revision d))))
 
@@ -137,7 +154,8 @@ and documents. MAKE-CANDIDATE takes documents and a hit. LIMIT bounds results."
                  #f)))
     (define (produce input)
       (sleep 110)
-      (let ((parts (pattern-parts input)))
+      (let ((parts (filter (lambda (p) (not (string=? (orderless-part-text p) "")))
+                           (orderless-parse input))))
         (if (null? parts) '()
             (let* ((base (find-root dir))
                    (node (location-endpoint base))
@@ -145,7 +163,7 @@ and documents. MAKE-CANDIDATE takes documents and a hit. LIMIT bounds results."
                                  (map buffer-document (buffer-list))))
                    (paths (map document-path docs))
                    (open (make-hash-table))
-                   (hits (if (null? docs) '() (snapshot-hits parts (+ limit 1) paths docs)))
+                   (hits (if (null? docs) '() (snapshot-hits (orderless-filter-specs parts) (+ limit 1) paths docs)))
                    (left (- (+ limit 1) (length hits))))
               (when (same-reading? input)
                 (minibuffer-set-prompt! s (string-append "Search " base ": ")))
