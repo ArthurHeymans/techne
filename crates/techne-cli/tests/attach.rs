@@ -85,6 +85,36 @@ impl Drop for Daemon {
 }
 
 #[test]
+fn user_init_is_loaded_once_and_reload_replaces_bindings() {
+    let run = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let init = state.path().join("techne/init.scm");
+    std::fs::create_dir_all(init.parent().unwrap()).unwrap();
+    let config = |command: &str| format!("(import (techne editor))\n(define-key! emacs-map \"C-c z\" '{command})\n");
+    std::fs::write(&init, config("split-window-right")).unwrap();
+    let _daemon = Daemon(run.path().to_owned());
+    let mut cmd = relay(run.path(), state.path(), false, &["--start"]);
+    cmd.insert(1, "TECHNE_NO_INIT=0".into());
+    let (mut client, events) = attach(&cmd, None);
+    snapshot(&events, |_| true);
+    let press = |client: &mut Remote, keys: &str| {
+        for k in keys.split(' ') {
+            client.send(Input::Key { key: k.into(), at: Instant::now() });
+        }
+    };
+    press(&mut client, "C-c z");
+    snapshot(&events, |s| s.panes.len() == 2);
+    let reload = "M-x r e l o a d - i n i t RET C-c z";
+    std::fs::write(&init, format!("{}(error \"broken\")", config("delete-other-windows"))).unwrap();
+    press(&mut client, reload);
+    snapshot(&events, |s| s.panes.len() == 3);
+    std::fs::write(&init, config("delete-other-windows")).unwrap();
+    press(&mut client, reload);
+    snapshot(&events, |s| s.panes.len() == 1);
+    client.close();
+}
+
+#[test]
 fn attached_through_a_relay_to_a_daemon_it_started() {
     relay_scenario(false);
 }
