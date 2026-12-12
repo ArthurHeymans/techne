@@ -95,9 +95,12 @@ fn matching_lines(text: &[u8], parts: &[Part], limit: usize) -> Vec<(usize, usiz
     let starts = std::iter::once(0).chain(memchr::memchr_iter(b'\n', body).map(|i| i + 1));
     body.split(|&b| b == b'\n')
         .zip(starts)
+        .map(|(line, start)| {
+            let content = if start + line.len() < text.len() { line.strip_suffix(b"\r").unwrap_or(line) } else { line };
+            (content, start)
+        })
         .enumerate()
         .filter(|(_, (line, _))| {
-            let line = line.strip_suffix(b"\r").unwrap_or(line);
             let folded = techne_text::motion::lowered(&String::from_utf8_lossy(line)).0;
             parts.iter().all(|p| p.in_line(line, folded.as_bytes()))
         })
@@ -122,14 +125,14 @@ fn ascii_lines(text: &[u8], parts: &[Part], lead: usize, limit: usize) -> Vec<(u
     {
         let start = memchr::memrchr(b'\n', &text[..at]).map_or(0, |i| i + 1);
         let end = memchr::memchr(b'\n', &text[at..]).map_or(text.len(), |i| at + i);
-        let raw_end = if text[start..end].ends_with(b"\r") { end - 1 } else { end };
+        let raw_end = if end < text.len() && text[start..end].ends_with(b"\r") { end - 1 } else { end };
         if at + bytes.len() <= raw_end {
             let raw_line = &text[start..raw_end];
             let folded_line = &folded[start..raw_end];
             if parts.iter().enumerate().all(|(i, p)| i == lead || p.in_line(raw_line, folded_line)) {
                 line += memchr::memchr_iter(b'\n', &text[counted..start]).count();
                 counted = start;
-                found.push((line, start, shown(&text[start..end])));
+                found.push((line, start, shown(raw_line)));
             }
         }
         from = end + 1;
@@ -144,7 +147,7 @@ fn shown(line: &[u8]) -> String {
     while cut < line.len() && line[cut] & 0xc0 == 0x80 {
         cut -= 1;
     }
-    String::from_utf8_lossy(&line[..cut]).trim_end_matches('\r').to_string()
+    String::from_utf8_lossy(&line[..cut]).into_owned()
 }
 
 /// The text of the regular file at `path`, unless it is over
@@ -210,8 +213,10 @@ fn as_data(lines: Vec<(usize, usize, String)>, disk: Option<&[u8]>) -> Vec<Data>
             // to validate the part of a match beyond the display cutoff.
             if let Some(bytes) = disk {
                 let rest = &bytes[at..];
-                let raw = &rest[..memchr::memchr(b'\n', rest).unwrap_or(rest.len())];
-                let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+                let raw = match memchr::memchr(b'\n', rest) {
+                    Some(end) => rest[..end].strip_suffix(b"\r").unwrap_or(&rest[..end]),
+                    None => rest,
+                };
                 if raw.len() > LINE_BYTES {
                     fields.push(Data::String(String::from_utf8_lossy(raw).into_owned()));
                 }

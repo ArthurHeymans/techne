@@ -146,9 +146,7 @@ Its mode is MODE, `rows-mode` or one extending it, keeping DATA."
 (define (pop-to-buffer! s b)
   "Show the buffer B in a pane of S and focus it, keeping source panes.
 Reuse the output pane or open one below, which \\[quit-window] closes."
-  (let ((d (buffer-document b)))
-    (display-buffer! s d)
-    (sset! s 'focus (list-index (lambda (v) (document=? (view-document v) d)) (session-panes s)))))
+  (display-buffer! s (buffer-document b) #:select #t))
 
 (define-command (quit-window s n)
   "Leave this buffer: close its pane if one was opened for it.
