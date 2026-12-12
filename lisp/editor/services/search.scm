@@ -16,6 +16,10 @@
         (set! %files (cons root files))
         files)))
 
+(define (list-project root snapshots)
+  "Return the canonical ROOT and its sorted project files, ignoring SNAPSHOTS."
+  (files-of root #t))
+
 (define (search-open argument snapshots)
   "Search SNAPSHOTS only. ARGUMENT is (parts limit paths), in snapshot order."
   (let ((parts (car argument)) (limit (cadr argument)))

@@ -196,12 +196,15 @@ fn project_files(vm: &Vm, root: &Path) -> Result<Vec<String>, String> {
         }
         if let Ok(e) = entry
             && e.file_type().is_some_and(|t| t.is_file())
+            && let Ok(relative) = e.path().strip_prefix(&root)
+            && let Some(name) = relative.to_str()
         {
-            files.push(e.path().strip_prefix(&root).unwrap_or(e.path()).display().to_string());
+            files.push(name.to_owned());
         }
     }
     files.sort();
-    Ok(std::iter::once(root.join("").display().to_string()).chain(files).collect())
+    let base = root.join("").into_os_string().into_string().map_err(|_| "non-UTF-8 project root")?;
+    Ok(std::iter::once(base).chain(files).collect())
 }
 
 fn as_data(lines: Vec<(usize, usize, String)>, disk: Option<&[u8]>) -> Vec<Data> {
@@ -312,6 +315,15 @@ mod tests {
         assert_eq!(matching_lines(crlf.as_bytes(), &empty, 10), []);
         let with_blank = "one\n\ntwo\n";
         assert_eq!(matching_lines(with_blank.as_bytes(), &empty, 10), [(2, 4, "".into())]);
+    }
+
+    #[test]
+    fn project_paths_do_not_alias_invalid_bytes_to_replacement_characters() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(OsStr::from_bytes(b"bad\xff")), "invalid").unwrap();
+        std::fs::write(dir.path().join("bad\u{fffd}"), "valid").unwrap();
+        assert_eq!(project_files(&Vm::new(), dir.path()).unwrap()[1..], ["bad\u{fffd}"]);
     }
 
     /// Listing a project's files stops as Lisp does, between entries.
