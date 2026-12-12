@@ -603,6 +603,25 @@ fn host_driven_scheduling() {
 }
 
 #[test]
+fn full_collection_accounts_for_both_phases() {
+    let mut vm = Vm::new();
+    // Fixnum-only vectors need no tracing. Keep a vector of pointers live.
+    vm.eval_source("(define kept (make-vector 4096 (cons 1 2)))").unwrap();
+    let before = vm.heap().stats.clone();
+    vm.full_collect();
+    let after = &vm.heap().stats;
+    assert_eq!(after.minor, before.minor + 1);
+    assert!(after.full > before.full);
+    let minor = after.minor_time - before.minor_time;
+    let old = after.full_time - before.full_time;
+    assert!(!minor.is_zero() && !old.is_zero(), "{after:?}");
+    assert_eq!(after.max_minor, before.max_minor.max(minor));
+    assert_eq!(after.max_pause, before.max_pause.max(minor + old));
+    assert_eq!(after.max_slice, before.max_slice);
+    assert_eq!(after.max_slice_words, before.max_slice_words);
+}
+
+#[test]
 fn incremental_collection_bounds_pauses() {
     let mut vm = Vm::new();
     // About 100 MB live in the old generation, then garbage to collect.

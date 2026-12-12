@@ -567,6 +567,13 @@ enum Phase {
     Sweeping,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OldWork {
+    Slice,
+    FinishCycle,
+    FreshCycle,
+}
+
 #[derive(Default, Debug, Clone)]
 pub struct GcStats {
     pub minor: u64,
@@ -576,12 +583,13 @@ pub struct GcStats {
     pub minor_time: Duration,
     /// Time in old-generation marking and sweeping.
     pub full_time: Duration,
-    /// Longest single pause (a minor collection with its old-generation slice).
+    /// Longest single pause, including forced full collections.
     pub max_pause: Duration,
-    /// Longest minor collection, and longest old-generation slice.
+    /// Longest minor collection, including the minor phase of a full collection.
     pub max_minor: Duration,
+    /// Longest incremental old-generation slice, excluding forced cycles.
     pub max_slice: Duration,
-    /// Most words marked in one pause (slice or remark).
+    /// Most words marked in an incremental slice, including its remark.
     pub max_slice_words: usize,
     /// Most nursery words one minor collection copied (bounded by the
     /// nursery window).
@@ -1080,6 +1088,15 @@ impl Heap {
 
     /// A minor collection, followed by a slice of old-generation work.
     pub(crate) fn collect(&mut self, roots: &mut dyn Roots) {
+        self.collect_with(roots, if self.stress_full { OldWork::FinishCycle } else { OldWork::Slice });
+    }
+
+    /// Complete a whole old-generation cycle now (after a minor collection).
+    pub(crate) fn full_collect(&mut self, roots: &mut dyn Roots) {
+        self.collect_with(roots, OldWork::FreshCycle);
+    }
+
+    fn collect_with(&mut self, roots: &mut dyn Roots, work: OldWork) {
         if self.verify {
             self.verify(roots, "before a collection");
         }
@@ -1091,50 +1108,36 @@ impl Heap {
         self.stats.promoted_words += promoted as u64;
         self.stats.minor_time += minor;
         self.slice_words = 0;
-        if self.stress_full {
-            self.finish_cycle(roots);
-        } else {
-            let budget = if self.stress { 64 } else { MARK_SLICE + MARK_PER_PROMOTED * promoted };
-            self.old_slice(roots, budget);
+        match work {
+            OldWork::Slice => {
+                let budget = if self.stress { 64 } else { MARK_SLICE + MARK_PER_PROMOTED * promoted };
+                self.old_slice(roots, budget);
+            }
+            OldWork::FinishCycle => self.finish_cycle(roots),
+            OldWork::FreshCycle => {
+                // Objects that died during marking are only found by the next cycle.
+                if self.phase == Phase::Marking {
+                    self.finish_cycle(roots);
+                }
+                self.finish_cycle(roots);
+            }
         }
         let pause = start.elapsed();
-        self.stats.full_time += pause - minor;
+        let old = pause.saturating_sub(minor);
+        self.stats.full_time += old;
         self.stats.max_pause = self.stats.max_pause.max(pause);
         self.stats.max_minor = self.stats.max_minor.max(minor);
-        self.stats.max_slice = self.stats.max_slice.max(pause - minor);
-        self.stats.max_slice_words = self.stats.max_slice_words.max(self.slice_words);
+        if work == OldWork::Slice {
+            self.stats.max_slice = self.stats.max_slice.max(old);
+            self.stats.max_slice_words = self.stats.max_slice_words.max(self.slice_words);
+        }
         self.stats.max_ephemeron_entries = self.stats.max_ephemeron_entries.max(self.stats.ephemeron_entries - ephemeron_entries);
         if self.verify {
             self.verify(roots, "after a collection");
         }
     }
 
-    /// Complete a whole old-generation cycle now (after a minor collection).
-    pub(crate) fn full_collect(&mut self, roots: &mut dyn Roots) {
-        if self.verify {
-            self.verify(roots, "before a full collection");
-        }
-        let start = Instant::now();
-        let ephemeron_entries = self.stats.ephemeron_entries;
-        let promoted = self.minor(roots);
-        self.stats.minor += 1;
-        self.stats.promoted_words += promoted as u64;
-        if self.phase == Phase::Marking {
-            // Finish the cycle in progress, then run a fresh one: objects that
-            // died during it are only found by the next.
-            self.finish_cycle(roots);
-        }
-        self.finish_cycle(roots);
-        let pause = start.elapsed();
-        self.stats.full_time += pause;
-        self.stats.max_pause = self.stats.max_pause.max(pause);
-        self.stats.max_ephemeron_entries = self.stats.max_ephemeron_entries.max(self.stats.ephemeron_entries - ephemeron_entries);
-        if self.verify {
-            self.verify(roots, "after a full collection");
-        }
-    }
-
-    /// Run the current cycle (starting one if idle) to its end.
+    /// Finish any pending sweep, then run marking and sweeping to completion.
     fn finish_cycle(&mut self, roots: &mut dyn Roots) {
         if self.phase == Phase::Sweeping {
             self.old.sweep_some(usize::MAX);
