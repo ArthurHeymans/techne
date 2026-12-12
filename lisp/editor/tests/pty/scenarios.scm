@@ -120,7 +120,11 @@
 
 (define (project-popup)
   (let ((source (current-buffer s)) (tree (session-tree s)))
+    (editor-viewport! s 80 27 1)
     (run-command s 'terminal-toggle 1)
+    (check "popup fitted before input" '(12 80)
+           (eval '(pane-size (session-of (current-buffer (current-session))))
+                 (package-module (find-package '(techne terminal)))))
     (wait-for "popup shell" (lambda () (contains? (status) "SEMI")))
     (let ((shell (current-buffer s)))
       (typing "printf 'ready:%s\\n' 42") (keys "RET") (output "ready:42")

@@ -18,9 +18,10 @@
 (provide read-remote-project-search checked-place)
 
 (define (trim-line text)
-  (let* ((n (string-length text))
-         (end (if (string-suffix? "\n" text) (- n 1) n)))
-    (substring text 0 (if (and (> end 0) (char=? (string-ref text (- end 1)) #\return)) (- end 1) end))))
+  (let ((n (string-length text)))
+    (cond ((string-suffix? "\r\n" text) (substring text 0 (- n 2)))
+          ((string-suffix? "\n" text) (substring text 0 (- n 1)))
+          (else text))))
 
 ;; 'skipped distinguishes an unrepresentable result from a non-match.
 (define (parse-hit root record parts open)
@@ -115,7 +116,7 @@ DIGEST is the full line's SHA-256 when the displayed text was clipped."
     (unless (if (location-revision l)
                 (= (location-revision l) (document-revision d))
                 (and (= (line-number d p) (location-offset l))
-                     (let ((text (trim-line (line-candidate-text d p))))
+                     (let ((text (line-candidate-text d p)))
                        (if digest (string=? digest (hex-encode (sha-256 text)))
                            (string=? text (candidate-text c))))))
       (error "A search result changed; retry the query" (document-path d)))

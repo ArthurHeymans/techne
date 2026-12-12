@@ -136,7 +136,7 @@ gets the focus."
          (heir (sget s 'heir))
          (panes (session-panes s)))
     (sset! s 'tree (tree-map tree (lambda (k) (if (> k i) (- k 1) k))))
-    (when (and (sget s 'popped) (view=? (list-ref panes i) (sget s 'popped)))
+    (when (and (sget s 'popped) (or (= (length panes) 2) (view=? (list-ref panes i) (sget s 'popped))))
       (sset! s 'popped #f))
     (sset! s 'panes (append (take panes i) (drop panes (+ i 1))))
     (sset! s 'focus (if (> heir i) (- heir 1) heir))))
