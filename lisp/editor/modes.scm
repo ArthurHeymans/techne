@@ -102,7 +102,13 @@ address is not reused while it is there."
 
 (define (forget-buffer! b)
   "Take the buffer B off the buffer list."
-  (set! %buffers (remove (lambda (x) (eq? x b)) %buffers)))
+  (set! %buffers (remove (lambda (x) (eq? x b)) %buffers))
+  ;; Generated buffers can be replaced without going through drop-buffer!.
+  (for-each (lambda (s)
+              (let ((bs (sget s 'popups)))
+                (when (memq b (or bs '()))
+                  (sset! s 'popups (remove (lambda (x) (eq? b x)) bs)))))
+            (attached-sessions)))
 
 (define (current-buffer s)
   "Return the buffer of the focused pane of S, whatever has the keys."
