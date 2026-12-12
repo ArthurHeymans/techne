@@ -17,7 +17,9 @@ per runtime, before opening files. With an absolute =XDG_CONFIG_HOME=,
 use =XDG_CONFIG_HOME/techne/init.scm= instead. This is trusted Scheme
 code, not project configuration. Start with ~(import (techne editor))~.
 Save changes and run \[reload-init] to replace the previous package's
-bindings and hooks. A load error leaves its old registrations in place.
+bindings and hooks. An error evaluating init.scm leaves its old registrations
+in place. Themes requested with ~load-theme~ load separately after the
+configuration succeeds. A theme error does not undo the configuration.
 Set =TECHNE_NO_INIT= to 1 to skip startup configuration for troubleshooting.
 
 Edits are written to a journal as you make them. If the editor stops

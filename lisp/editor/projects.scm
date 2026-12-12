@@ -95,7 +95,8 @@ are, unsaved edits and all."
                                 (list "--no-config" "--files-without-match" "--null" "--text"
                                       "--encoding" "none" "--max-filesize" "8M" "--fixed-strings"
                                       "--ignore-case" "-e" seed "--" ".")
-                                #:directory root #:timeout 3000 #:max-stdout 4194304))))
+                                #:directory root #:environment ((eval 'trusted-baseline-environment env))
+                                #:timeout 3000 #:max-stdout 4194304))))
              (and res (eq? (car res) 'ok) (memv (cadr res) '(0 1))
                   (string-suffix? "\x0;" (caddr res))
                   (not (string-contains (caddr res) "\xfffd;")) (caddr res)))))))

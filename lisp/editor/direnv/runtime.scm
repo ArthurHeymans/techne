@@ -61,12 +61,13 @@ argument visit the resolved `.envrc` instead, without approving it."
          (cached (execution-site-cached-snapshot dir)))
     (cond
       ((current-prefix s)
-       (let ((source (current-buffer s)))
+       (let ((source (session-view s)))
          (note-effect! 'external)
          (run-direnv-async! s "Finding .envrc..."
                             (lambda () (execution-site-direnv-target dir))
                             (lambda (path)
-                              (when (eq? source (current-buffer s))
+                              (when (and (not (sget s 'minibuffer))
+                                         (= (view-id source) (view-id (session-view s))))
                                 (if (not (member (file-name path) '(".envrc" ".env")))
                                     (message! s "No .envrc in this directory or its parents")
                                     (file-visit! s path)))))))
