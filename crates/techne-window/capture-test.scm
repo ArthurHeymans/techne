@@ -96,5 +96,6 @@
     (keys "-M" "ctrl" "-k" "x" "-k" "c" "-m" "ctrl")
     (wait-for (lambda () (process-exited? editor)) "editor shutdown")
     (check (equal? 0 (process-wait editor)) "editor did not exit cleanly"))
+  #:environment '(("TECHNE_NO_INIT" . "1"))
   #:stdin 'null #:stdout (at "editor.log") #:stderr (at "editor.err"))
 (display "capture end-to-end: passed\n")

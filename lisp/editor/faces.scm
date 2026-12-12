@@ -43,7 +43,7 @@
 
 (provide define-face register-face! find-face face-names face-doc
          set-face! unset-face! explain-face face-attributes
-         set-palette! palette-color load-theme unload-theme
+         set-palette! palette-color load-theme unload-theme with-init-themes
          face-table face-generation)
 
 ;;; The table's generation, bumped whenever a definition, a setting or
@@ -173,7 +173,7 @@ under it. The face need not be declared; the setting applies when it
 is, and to its dotted specialisations until they set it themselves."
   (let ((attrs (attributes-of fg bg weight slant underline strike extend family height)))
     (check-attributes "set-face!" attrs)
-    (registry-add! %face-settings name attrs))
+    (init-change! (lambda () (registry-add! %face-settings name attrs))))
   name)
 
 (define (unset-face! name)
@@ -181,19 +181,38 @@ is, and to its dotted specialisations until they set it themselves."
 A setting it shadowed is in effect again. Without a setting of this
 scope's, nothing changes: another scope's (a theme's, the user's) is
 that scope's to take back."
-  (when (any (lambda (e) (eq? (cdr e) (current-scope))) (registry-entries %face-settings name))
-    (registry-remove! %face-settings name)))
+  (init-change!
+   (lambda ()
+     (when (any (lambda (e) (eq? (cdr e) (current-scope))) (registry-entries %face-settings name))
+       (registry-remove! %face-settings name)))))
+
+;; Themes are packages and cannot load inside another package. Queue their
+;; loads and subsequent overrides in source order. The overrides belong to
+;; init's scope, so a later reload can retire them.
+(define init-queue (make-parameter #f))
+
+(define (init-change! change)
+  (if (init-queue) ((init-queue) (scope-procedure change) #f) (change)))
+
+(define (with-init-themes thunk)
+  "Run THUNK and load the themes it requested only after it succeeds."
+  (let ((requests '()))
+    (define (enqueue change theme?)
+      (if (or theme? (pair? requests)) (set! requests (cons change requests)) (change)))
+    (parameterize ((init-queue enqueue)) (thunk))
+    (for-each (lambda (change) (change)) (reverse requests))))
 
 (define (load-theme name path)
   "Load the theme NAME from the file PATH.
 A theme is a package: this is `load-package'. Loading another theme
-does not unload this one; `unload-theme' does."
-  (load-package name path))
+does not unload this one; `unload-theme' does. In init.scm the theme
+loads after the configuration has loaded successfully."
+  (if (init-queue) ((init-queue) (lambda () (load-package name path)) #t) (load-package name path)))
 
 (define (unload-theme name)
   "Unload the theme NAME: its face and palette settings go.
 What they shadowed is in effect again."
-  (unload-package name))
+  (init-change! (lambda () (unload-package name))))
 
 ;;; The palette
 
@@ -203,7 +222,7 @@ That is a palette name, \"#rrggbb\", or (colour ansi) with the ANSI
 colour, 0 to 15, for frontends with only those. Owned by the scope
 that sets it, so a theme's palette goes when the theme does."
   (unless (written-colour? colour) (error "set-palette!: not a colour:" colour))
-  (registry-add! %palette name colour)
+  (init-change! (lambda () (registry-add! %palette name colour)))
   name)
 
 (define (palette-color name)

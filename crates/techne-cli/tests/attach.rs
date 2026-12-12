@@ -91,7 +91,10 @@ fn user_init_is_loaded_once_and_reload_replaces_bindings() {
     let init = state.path().join("techne/init.scm");
     std::fs::create_dir_all(init.parent().unwrap()).unwrap();
     let config = |command: &str| format!("(import (techne editor))\n(define-key! emacs-map \"C-c z\" '{command})\n");
-    std::fs::write(&init, config("split-window-right")).unwrap();
+    let theme = state.path().join("theme.scm");
+    std::fs::write(&theme, config("split-window-right")).unwrap();
+    let load_theme = format!("(load-theme 'test-theme {:?})", theme.to_string_lossy());
+    std::fs::write(&init, format!("(import (techne editor))\n{load_theme}")).unwrap();
     let _daemon = Daemon(run.path().to_owned());
     let mut cmd = relay(run.path(), state.path(), false, &["--start"]);
     cmd.insert(1, "TECHNE_NO_INIT=0".into());
@@ -105,10 +108,11 @@ fn user_init_is_loaded_once_and_reload_replaces_bindings() {
     press(&mut client, "C-c z");
     snapshot(&events, |s| s.panes.len() == 2);
     let reload = "M-x r e l o a d - i n i t RET C-c z";
-    std::fs::write(&init, format!("{}(error \"broken\")", config("delete-other-windows"))).unwrap();
+    std::fs::write(&theme, config("delete-other-windows")).unwrap();
+    std::fs::write(&init, format!("(import (techne editor))\n{load_theme}\n(error \"broken\")")).unwrap();
     press(&mut client, reload);
     snapshot(&events, |s| s.panes.len() == 3);
-    std::fs::write(&init, config("delete-other-windows")).unwrap();
+    std::fs::write(&init, format!("(import (techne editor))\n{load_theme}")).unwrap();
     press(&mut client, reload);
     snapshot(&events, |s| s.panes.len() == 1);
     client.close();
