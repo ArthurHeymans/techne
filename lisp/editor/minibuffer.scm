@@ -108,14 +108,15 @@ or asked for."
 ;;; A source whose candidates come later.
 
 (define-record-type async-source
-  (%async-source produce min-input filter? fresh-only)
+  (%async-source produce min-input filter? fresh-only once?)
   async-source?
+  (once? async-once?)
   (produce async-produce)
   (min-input async-min-input)
   (filter? async-filter?)
   (fresh-only async-fresh-only?))
 
-(define (async-source produce #:min-input [min-input 3] #:filter [filter #f] #:fresh-only [fresh-only #f])
+(define (async-source produce #:min-input [min-input 3] #:filter [filter #f] #:fresh-only [fresh-only #f] #:once [once #f])
   "Return a source of candidates for `completing-read` that come later.
 (PRODUCE input) returns the candidates for the input, as a list; it
 runs in a task, so it can wait, for a service's answer say. The input
@@ -123,8 +124,10 @@ changing cancels it, for the new input. An input shorter than
 MIN-INPUT has no candidates. Until they come, those for the input
 before are shown unless FRESH-ONLY is true. When FILTER is true,
 returned candidates are also filtered by Orderless against the input
-pattern."
-  (%async-source produce min-input filter fresh-only))
+pattern. ONCE requests one table for the entire prompt, regardless of
+input, and filters it locally. PRODUCE then receives the empty string
+and can return a fresh candidate table instead of a list."
+  (%async-source produce (if once 0 min-input) (or once filter) fresh-only once))
 
 ;;; The open minibuffer.
 
@@ -269,7 +272,7 @@ minibuffer is open, and aborting cancels it."
   (let* ((owned (lambda (p) (and p (scope-procedure p))))
          (source (cond ((procedure? source) (owned source))
                        ((async-source? source) (%async-source (owned (async-produce source)) (async-min-input source)
-                                                              (async-filter? source) (async-fresh-only? source)))
+                                                               (async-filter? source) (async-fresh-only? source) (async-once? source)))
                        ;; Its own matcher: filtering is the minibuffer's.
                        ((candidate-table? source)
                         (%candidate-table (matcher-copy (table-matcher source)) (owned (table-make source)) (table-made source)))
@@ -385,7 +388,7 @@ Unescaped spaces split components; `\\ ` keeps a space inside one."
         (when (procedure? (mb-source mb))
           (set-mb-table! mb (list-table (history-first mb input ((mb-source mb) input)))))
         (when (async-source? (mb-source mb))
-          (ask! mb input))
+          (ask! mb (if (async-once? (mb-source mb)) "" input)))
         (let* ((source (mb-source mb))
                (filter? (or (not (async-source? source)) (async-filter? source)))
                (pat (if filter? ((mb-pattern mb) input) ""))
@@ -458,7 +461,7 @@ Unescaped spaces split components; `\\ ` keeps a space inside one."
               (lambda ()
                 (request! slot (lambda () ((async-produce source) input))
                           (lambda (cs)
-                            (set-mb-table! mb (list-table cs))
+                            (set-mb-table! mb (if (and (async-once? source) (candidate-table? cs)) cs (list-table cs)))
                             (set-mb-revision! mb #f)
                             (when (eq? (minibuffer s) mb) (preview! s)))
                           #:fail (lambda (e)

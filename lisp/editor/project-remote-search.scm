@@ -15,7 +15,7 @@
 (require "dispatch.scm")
 (require "commands.scm")
 
-(provide read-remote-project-search checked-place)
+(provide read-remote-project-search checked-place remote-project-files)
 
 (define (trim-line text)
   (let ((n (string-length text)))
@@ -45,6 +45,55 @@
       (if (eof-object? chunk) tail
           (let* ((text (string-append tail chunk)) (n (string-length text)))
             (loop (substring text (max 0 (- n 2048)) n)))))))
+
+(define-option remote-project-list-bytes 67108864
+  "Maximum bytes of remote file names to read for one project prompt."
+  #:type '(integer #:min 1) #:user-only #t)
+
+;; Decode whole batches on the common path. Only a batch containing bad
+;; UTF-8 needs to be decoded name by name. Never substitute a different path.
+(define (file-names bytes end)
+  (define (decode from to)
+    (guard (e ((cancelled-condition? e) (raise e)) (#t #f)) (utf8->string bytes from to)))
+  (let ((text (decode 0 end)))
+    (if text (string-split text "\x0;")
+        (let loop ((i 0) (start 0) (names '()))
+          (cond ((= i end) (reverse names))
+                ((zero? (bytevector-u8-ref bytes i))
+                 (let ((name (decode start i)))
+                   (loop (+ i 1) (+ i 1) (if name (cons name names) names))))
+                (else (loop (+ i 1) start names)))))))
+
+(define (relative-file? name)
+  (not (any (lambda (p) (member p '("" "." ".."))) (string-split name "/"))))
+
+(define (remote-project-files root)
+  "Return remote ROOT and its relative file names in one bounded listing."
+  (let ((node (location-endpoint root)))
+    (call-with-process "rg" '("--no-config" "--no-require-git" "--files" "--null" "--sort" "path")
+      (lambda (p)
+        (process-close-input p)
+        (let ((stderr (spawn (lambda () (drain-errors p)) #:child #t)))
+          (let loop ((names '()) (tail #u8()) (left (option #f 'remote-project-list-bytes)))
+            (let ((part (process-read-bytes p 'stdout)))
+              (cond
+                ((eof-object? part)
+                 (let* ((why (task-join stderr)) (status (process-wait p)))
+                   (when (node-lost node) (error "Remote file listing disconnected"))
+                   (unless (memv status '(0 1)) (error "Remote ripgrep failed" status why))
+                   (when (or (> (process-dropped p) 0) (positive? (bytevector-length tail)))
+                     (error "Incomplete remote project file list"))
+                   (cons root (reverse names))))
+                ((> (bytevector-length part) left) (error "File list exceeds remote-project-list-bytes"))
+                (else
+                 (let* ((bytes (bytevector-append tail part)) (n (bytevector-length bytes))
+                        (end (let scan ((i n))
+                               (if (or (zero? i) (zero? (bytevector-u8-ref bytes (- i 1)))) i (scan (- i 1))))))
+                   (when (> (- n end) 65536) (error "Unterminated remote file name"))
+                   (loop (fold (lambda (name acc) (if (relative-file? name) (cons name acc) acc))
+                               names (file-names bytes end))
+                         (bytevector-copy bytes end) (- left (bytevector-length part))))))))))
+      #:node node #:directory (location-path root))))
 
 (define (read-hits p endpoint root parts limit open stderr)
   (let ((skipped #f))
@@ -100,7 +149,7 @@
                                                 (string->list text)) ".*")))
              (else (if (string-contains text "\\") '("-e" "")
                        (list "--crlf" "-e" (literal-regexp text) "-e" text)))))))
-    (call-with-process "rg" (append '("--no-config" "--json" "--max-filesize" "8M") patterns '("--" "."))
+    (call-with-process "rg" (append '("--no-config" "--no-require-git" "--json" "--max-filesize" "8M") patterns '("--" "."))
       (lambda (p)
         (process-close-input p)
         (let ((stderr (spawn (lambda () (drain-errors p)))))

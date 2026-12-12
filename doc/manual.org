@@ -227,6 +227,14 @@ expects the buffer as it was when the save was refused: once you edit
 it again, save again. \[decisions] lists every failure still offering
 choices; \[act-at-point] on one dismisses it.
 
+Use \[project-find-file] to open a file by its name anywhere in the
+project. Type parts of the relative path in any order, separated by
+M-SPC. The list loads once per prompt. C-c C-r refreshes it. For remote
+files the endpoint lists names with =rg --files= on the same route.
+Both listings skip names that cannot be represented as UTF-8. Remote
+listings default to 64 MiB of names. Set ~remote-project-list-bytes~
+to change the limit. The prompt never shows a truncated listing.
+
 * Files on other machines
 
 A file on another machine is named as TRAMP names it: a route, then

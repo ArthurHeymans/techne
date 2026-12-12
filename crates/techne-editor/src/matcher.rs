@@ -242,7 +242,8 @@ impl Matcher {
             text.extend(rope.chunks());
             let mut start = base;
             for (i, end) in memchr::memchr_iter(b'\n', &text.as_bytes()[base..]).map(|e| base + e).chain([text.len()]).enumerate() {
-                let to = if text[start..end].ends_with('\r') { end - 1 } else { end };
+                // CR is a single byte. Avoid validating two UTF-8 boundaries per line.
+                let to = if end > start && text.as_bytes()[end - 1] == b'\r' { end - 1 } else { end };
                 if to > start {
                     spans.push((start as u32, to as u32));
                     lines.push((start - base, i + 1, doc));

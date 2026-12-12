@@ -7,4 +7,4 @@
 (define-key! emacs-map "C-c p t" 'popup-toggle)
 (define-key! emacs-map "C-c p c" 'popup-cycle)
 (define-key! emacs-map "C-c p T" 'popup-toggle-type)
-(name-prefix! emacs-map "C-c p" "popups")
+(name-prefix! emacs-map "C-c p" "project and popups")
