@@ -531,6 +531,17 @@ a buffer, a command, a location, a name. \[act-at-point] offers the
 actions on it, in the minibuffer as on the text; RET does the first.
 \[minibuffer-export] makes the candidates that are locations a lens.
 
+* Project environments
+
+Local shells, builds and language servers use the project's direnv
+environment. If the mode line says =direnv:blocked= or =direnv:denied=,
+run \[direnv-status] to see which file direnv found. With a prefix
+argument, the same command opens that file without approving it.
+\[direnv-allow] asks for confirmation. \[direnv-deny] revokes approval.
+\[direnv-reload] refreshes the cache, not processes already running.
+Start a fresh shell with \[terminal-here] or use \[lsp-restart] to pick
+up a changed environment.
+
 * Compiling
 
 \[compile] runs a command in the project's root, its version-control
