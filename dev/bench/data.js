@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797180688828,
+  "lastUpdate": 1797180690749,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -79352,6 +79352,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 425391439,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 113538,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "ad61def68d10af25351d274a1c84b2c70fefb94a",
+          "message": "tests: hold the files suite directory claim through the deletion check (#489)\n\nParallel modes could reuse a name between deletion and the assertion. Exercise deletion on a child and release the unique parent only after checking that the child is gone.",
+          "timestamp": "2026-12-13T17:47:07+01:00",
+          "tree_id": "3de5825f25ee3f4c0d4d7175b29fbda11b465733",
+          "url": "https://github.com/ArthurHeymans/techne/commit/ad61def68d10af25351d274a1c84b2c70fefb94a"
+        },
+        "date": 1797180690661,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 492566165,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 425391161,
             "unit": "instructions"
           },
           {
