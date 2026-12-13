@@ -5286,14 +5286,14 @@ impl Gen {
                 Self::guard(b, same, call);
                 let k = args[2];
                 let int = Self::is_int(b, k);
-                let idx = Self::untag(b, k);
-                // A record has its type: one field at least, else (a header
-                // that is no record's) none, not 2^64 - 1.
+                // Check the physical field (slot zero is the descriptor).
+                // The unsigned payload plus one cannot wrap, even for -1.
+                // Negative fixnums have bit 47 set, above every header length.
+                const { assert!((crate::alloc::CAGE_MASK as u64) < 1 << 47) };
+                let idx = b.ins().band_imm_s(k, PAYLOAD);
+                let field = b.ins().iadd_imm_s(idx, 1);
                 let len = Self::header_len(b, h);
-                let one = b.ins().iconst(I64, 1);
-                let len = b.ins().umax(len, one);
-                let fields = b.ins().iadd_imm_s(len, -1);
-                let in_range = b.ins().icmp(IntCC::UnsignedLessThan, idx, fields);
+                let in_range = b.ins().icmp(IntCC::UnsignedLessThan, field, len);
                 let ok = b.ins().band(int, in_range);
                 Self::guard(b, ok, call);
                 let off = b.ins().ishl_imm_s(idx, 3);
