@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797182988678,
+  "lastUpdate": 1797182990360,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -80048,6 +80048,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 425391839,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 113538,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "131f4c518cf20bb0ec1d80d4f14568c74de2ccf7",
+          "message": "Reduce repeated work in list validation and compiled record reads (#487)\n\n* vm: validate proper lists with one cdr read per pair\n\nUse Brent checkpoints instead of walking a second cursor. The Rust validator handles guest list conversion before a Scheme call can run, including apply. Test cyclic tails as well as a repeated-value proper list.\n\n* jit: compare the physical record slot against the header length\n\nThe unsigned 48-bit fixnum payload plus the descriptor slot cannot wrap. Negative indices remain above the maximum header length. This removes a clamp from generated Cranelift code, outside the Scheme compiler. Keep tag and type checks and the existing fallback.",
+          "timestamp": "2026-12-13T18:15:51+01:00",
+          "tree_id": "567e8dff9815465f62d01a5d5344ea6214cbb442",
+          "url": "https://github.com/ArthurHeymans/techne/commit/131f4c518cf20bb0ec1d80d4f14568c74de2ccf7"
+        },
+        "date": 1797182990299,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 493101304,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 426179710,
             "unit": "instructions"
           },
           {
