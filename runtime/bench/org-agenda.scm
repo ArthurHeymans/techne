@@ -1,0 +1,31 @@
+;;; From the repository root, run directly or through profile.scm. Rebuild
+;;; a five-day view over 64 copies of the parsed agenda fixture. Each copy
+;;; contributes the same items; check their identities, not just the total.
+(require "../../lisp/org/date.scm")
+(require "../../lisp/org/org.scm")
+(require "../../lisp/org/agenda.scm")
+(define fixture (read-org-file "lisp/tests/fixtures/agenda.org"))
+(define start (days-from-civil 2026 10 5))
+(define (view files) (agenda files #:start start #:span 5))
+(define reference (view (list fixture)))
+(unless (equal? (map (lambda (day) (length (cdr day))) reference) '(7 2 2 0 3))
+  (error "unexpected agenda fixture"))
+(define files (make-list 64 fixture))
+(define (check-day expected actual)
+  (unless (= (car expected) (car actual)) (error "wrong agenda date"))
+  (let ((items (cdr actual)))
+    (unless (= (length items) (* 64 (length (cdr expected)))) (error "wrong item count"))
+    (for-each
+     (lambda (item)
+       (unless (= 64 (count (lambda (got)
+                              (and (eq? (agenda-item-heading item) (agenda-item-heading got))
+                                   (equal? (agenda-item-label item) (agenda-item-label got)))) items))
+         (error "missing or duplicated agenda item")))
+     (cdr expected))))
+(define last-view
+  (let loop ((i 0) (last #f))
+    (if (= i 50) last (loop (+ i 1) (view files)))))
+(unless (= (length reference) (length last-view)) (error "wrong agenda span"))
+(for-each check-day reference last-view)
+(write (map (lambda (day) (length (cdr day))) last-view))
+(newline)
