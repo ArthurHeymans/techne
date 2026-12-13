@@ -448,7 +448,7 @@ impl Inlinee {
 
     /// Whether this inlinee or any nested inlinee writes a global.
     fn mutates_global(&self) -> bool {
-        self.ops.iter().any(|op| matches!(op, Op::SetG { .. })) || self.inlined.values().any(Inlinee::mutates_global)
+        self.ops.iter().any(|op| matches!(direct_effect(op), DirectEffect::Global(_))) || self.inlined.values().any(Inlinee::mutates_global)
     }
 }
 
@@ -791,6 +791,68 @@ fn combine(job: &Job) -> (Vec<Op>, Vec<Option<Inlined>>, Vec<Site>, Vec<Option<u
     (ops, origin, sites, returns)
 }
 
+/// Direct effects relevant to inline replay and global caching. A local
+/// operation can allocate or fail: this is not a no-GC or purity proof.
+/// Calls need their own callee analysis for transitive writes.
+#[derive(PartialEq, Eq)]
+enum DirectEffect {
+    Local,
+    Global(u32),
+    HeapWrite,
+    Control,
+    Call,
+}
+
+fn direct_effect(op: &Op) -> DirectEffect {
+    use Op::*;
+    match *op {
+        SetG { g, .. } => DirectEffect::Global(g),
+        SetCB { .. } | SetBox { .. } | VSet { .. } => DirectEffect::HeapWrite,
+        PushHandler { .. } | PopHandler | PushEscape { .. } | Loop { .. } | EnterJit => DirectEffect::Control,
+        Call { .. } | CallG { .. } | TailCall { .. } | TailCallG { .. } => DirectEffect::Call,
+        LoadK { .. }
+        | LoadI { .. }
+        | Mov { .. }
+        | GetG { .. }
+        | GetC { .. }
+        | GetCB { .. }
+        | MkBox { .. }
+        | Unbox { .. }
+        | Closure { .. }
+        | Jmp { .. }
+        | Jf { .. }
+        | Jt { .. }
+        | JNLt { .. }
+        | JNLe { .. }
+        | JNNumEq { .. }
+        | JNEq { .. }
+        | JNNull { .. }
+        | JNLtI { .. }
+        | JNGtI { .. }
+        | JNEqI { .. }
+        | JNPair { .. }
+        | Add { .. }
+        | AddI { .. }
+        | Sub { .. }
+        | Mul { .. }
+        | Quo { .. }
+        | Rem { .. }
+        | Mod { .. }
+        | Lt { .. }
+        | Le { .. }
+        | NumEq { .. }
+        | Cons { .. }
+        | EqP { .. }
+        | Car { .. }
+        | Cdr { .. }
+        | NullP { .. }
+        | PairP { .. }
+        | Not { .. }
+        | VRef { .. }
+        | Ret { .. } => DirectEffect::Local,
+    }
+}
+
 /// The inlined instructions (`combine`) at which leaving native code may
 /// let the interpreter make the outermost call inlining them instead
 /// (`REDO`): those that native code reaches from that callee's start only
@@ -800,17 +862,14 @@ fn combine(job: &Job) -> (Vec<Op>, Vec<Option<Inlined>>, Vec<Site>, Vec<Option<u
 /// the outer call's original arguments after a tail-frame replacement.
 /// Resuming from frames after entry preserves completed siblings too,
 /// without having to refund every call that replay would repeat.
-fn redo_points(ops: &[Op], origin: &[Option<Inlined>], sites: &[Site], succs: &[Vec<usize>]) -> Vec<bool> {
-    use Op::*;
+fn redo_points(ops: &[Op], origin: &[Option<Inlined>], sites: &[Site], succs: &[Vec<usize>], effects: &[RegEffects]) -> Vec<bool> {
     let roots: Vec<Option<usize>> = origin.iter().map(|o| o.map(|o| root(sites, o.site))).collect();
     let effect: Vec<bool> = (0..ops.len())
         .map(|pc| {
             let Some(r) = roots[pc] else { return false };
             let s = &sites[r];
             let args = s.base + 1..=s.base + s.args;
-            let call = matches!(ops[pc], CallG { .. } | TailCallG { .. } | Loop { .. });
-            call || matches!(ops[pc], SetG { .. } | SetCB { .. } | SetBox { .. } | VSet { .. } | PopHandler)
-                || uses_defs(&ops[pc], &HashMap::default()).1.iter().any(|d| args.contains(d))
+            direct_effect(&ops[pc]) != DirectEffect::Local || effects[pc].1.iter().any(|d| args.contains(d))
         })
         .collect();
     // Calls inlined in inlined code jump back to their caller's
@@ -1633,10 +1692,12 @@ fn bound_globals(ops: &[Op], succs: &[Vec<usize>], heads: &[usize]) -> Vec<bool>
         .collect()
 }
 
+type RegEffects = (Vec<Reg>, Vec<Reg>);
+
 /// The control flow of the instructions compiled (`combine`).
 struct Shape {
     /// Computed once, shared by the kind, liveness and dirtiness analyses.
-    effects: Vec<(Vec<Reg>, Vec<Reg>)>,
+    effects: Vec<RegEffects>,
     /// Each instruction's successors: an inlined call's include the start
     /// of its callee's instructions.
     succs: Vec<Vec<usize>>,
@@ -1875,7 +1936,13 @@ fn flonums(
 /// kept too (`Gen::same`). Others it calls would cost a read after every
 /// call to save one before.
 fn cached_globals(ops: &[Op], succs: &[Vec<usize>], inlined: &[usize]) -> Vec<(u32, bool)> {
-    let set: Vec<u32> = ops.iter().filter_map(|op| if let Op::SetG { g, .. } = *op { Some(g) } else { None }).collect();
+    let set: Vec<u32> = ops
+        .iter()
+        .filter_map(|op| match direct_effect(op) {
+            DirectEffect::Global(g) => Some(g),
+            _ => None,
+        })
+        .collect();
     let read_through = |r: Reg| ops.iter().any(|op| matches!(*op, Op::VRef { v, .. } | Op::VSet { v, .. } if v == r));
     let in_loop = |pc: usize| {
         let mut seen = vec![false; ops.len()];
@@ -2504,7 +2571,7 @@ impl Jit {
         let module = &mut self.arenas[arena].module;
         let heads = &job.heads[..];
         let frame = job.frame_size as usize;
-        let effects: Vec<_> = job.ops.iter().map(|op| uses_defs(op, &job.captures)).collect();
+        let mut effects: Vec<_> = job.ops.iter().map(|op| uses_defs(op, &job.captures)).collect();
         if effects.iter().flat_map(|(u, d)| u.iter().chain(d)).any(|&r| r as usize >= frame) {
             return None;
         }
@@ -2519,21 +2586,21 @@ impl Jit {
         let n = sites.iter().map(|s| (s.off + s.frame) as usize).fold(frame, usize::max);
         let own_len = job.ops.len();
         let site_at: HashMap<usize, usize> = sites.iter().enumerate().map(|(i, s)| (s.call, i)).collect();
-        let effects = ops
-            .iter()
-            .enumerate()
-            .map(|(pc, op)| {
-                let (mut uses, defs) = uses_defs(op, &job.captures);
-                if let Some(o) = origin[pc]
-                    && let SiteClosure::Register(r) = sites[root(&sites, o.site)].closure
-                {
-                    // Exits can materialize the actual captured environment
-                    // at any instruction, including inside a nested inlinee.
-                    uses.push(r);
-                }
-                (uses, defs)
-            })
-            .collect();
+        // combine preserves the validated caller prefix. Only the sentinel
+        // and relocated inlinees need new register effects.
+        debug_assert!(origin[..own_len].iter().all(Option::is_none));
+        effects.reserve_exact(ops.len() - own_len);
+        for pc in own_len..ops.len() {
+            let (mut uses, defs) = uses_defs(&ops[pc], &job.captures);
+            if let Some(o) = origin[pc]
+                && let SiteClosure::Register(r) = sites[root(&sites, o.site)].closure
+            {
+                // Exits can materialize the actual captured environment
+                // at any instruction, including inside a nested inlinee.
+                uses.push(r);
+            }
+            effects.push((uses, defs));
+        }
         let shape = Shape {
             effects,
             succs: ops
@@ -2978,7 +3045,7 @@ impl Jit {
                 .filter(|(_, s)| matches!(orig[s.call], Op::CallG { g, .. } | Op::TailCallG { g, .. } if cached.iter().any(|c| c.0 == g)))
                 .map(|(i, _)| (i, b.declare_var(I64)))
                 .collect(),
-            cached_calls: if loops { invariant::calls(job, &sites) } else { Vec::new() }
+            cached_calls: if loops { invariant::calls(job, &sites, &shape.effects[..own_len]) } else { Vec::new() }
                 .into_iter()
                 .map(|(site, r)| (site, r, b.declare_var(I64)))
                 .collect(),
@@ -3000,7 +3067,7 @@ impl Jit {
             consts: job.consts_addr as i64,
             const_bits: job.consts.clone(),
             inline_exits: HashMap::default(),
-            redo: redo_points(orig, &origin, &sites, &shape.succs),
+            redo: redo_points(orig, &origin, &sites, &shape.succs, &shape.effects),
             origin,
             sites,
             site_at,
@@ -5947,7 +6014,8 @@ mod tests {
                     // The nested callee returns to its caller; replay must
                     // stay disabled there even though the sibling completed.
                     let succs = vec![vec![1], vec![2], vec![3], vec![4], vec![]];
-                    assert_eq!(redo_points(&ops, &origin, &[outer, nested], &succs), [false, true, true, false, false]);
+                    let effects = ops.each_ref().map(|op| uses_defs(op, &HashMap::default()));
+                    assert_eq!(redo_points(&ops, &origin, &[outer, nested], &succs, &effects), [false, true, true, false, false]);
                 }
             }
         }

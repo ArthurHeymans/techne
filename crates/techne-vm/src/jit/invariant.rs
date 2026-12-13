@@ -2,12 +2,12 @@
 //! immutable argument. Cache only code identity, never the closure/env.
 use super::*;
 
-pub(super) fn calls(job: &Job, sites: &[Site]) -> Vec<(usize, Reg)> {
+pub(super) fn calls(job: &Job, sites: &[Site], effects: &[RegEffects]) -> Vec<(usize, Reg)> {
     if job.closure_calls.is_empty() || sites.is_empty() || std::env::var("TECHNE_JIT_CALL_CACHE").as_deref() == Ok("0") {
         return Vec::new();
     }
     let ops = &job.ops;
-    let effects: Vec<_> = ops.iter().map(|op| uses_defs(op, &job.captures)).collect();
+    debug_assert_eq!(ops.len(), effects.len());
     let defined: Vec<_> = effects.iter().flat_map(|(_, defs)| defs.iter().copied()).collect();
     let succs: Vec<_> = ops.iter().enumerate().map(|(pc, op)| successors(op, pc, ops.len())).collect();
     let mut preds = vec![Vec::new(); ops.len()];
