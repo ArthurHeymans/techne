@@ -24,6 +24,13 @@
 (test #t (let ((v (vector 1 #f))) (vector-set! v 1 v) (equal? v (round-trip v))))
 (test "((1) (1))" (call-with-output-string (lambda (p) (let ((s (list 1))) (write (list s s) p)))))
 (test #f (list? (circular 1 2)))
+;; A non-cyclic prefix need not end at a cycle detector's checkpoint.
+(let ((xs (append (iota 17) (circular 1 2 3 4 5))))
+  (test #f (list? xs))
+  (test-error (length xs))
+  (test-error (apply + xs)))
+(test #f (list? (circular 1)))
+(test 33 (length (make-list 33 'same)))
 (test #t (equal? (circular 1 2) (circular 1 2 1 2)))
 
 (test-end)
