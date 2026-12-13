@@ -1372,8 +1372,9 @@ impl Heap {
     }
 
     /// The collection is over: the mutator runs from now.
-    pub(crate) fn note_collection_end(&mut self) {
+    pub(crate) fn note_collection_end(&mut self) -> Instant {
         self.collected_at = Instant::now();
+        self.collected_at
     }
 
     /// The next collection was caused by an allocation that ran out of

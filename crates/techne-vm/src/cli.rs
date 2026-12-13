@@ -35,6 +35,13 @@ pub fn main_with(args: Vec<String>, setup: impl FnOnce(&mut Vm) -> Result<(), cr
     run_with_grants(args, crate::vm::Grants::ALL, RunOptions::default(), setup)
 }
 
+fn diagnostics(vm: &mut Vm) -> Result<(), crate::vm::Error> {
+    if std::env::var_os("TECHNE_JIT_STATS").is_some() {
+        vm.enable_diagnostics()?;
+    }
+    Ok(())
+}
+
 /// [`main_with`] with explicit package resolution [`RunOptions`].
 pub fn run_with(args: Vec<String>, options: RunOptions, setup: impl FnOnce(&mut Vm) -> Result<(), crate::vm::Error>) -> ExitCode {
     run_with_grants(args, crate::vm::Grants::ALL, options, setup)
@@ -57,7 +64,7 @@ pub fn run_with_grants(
     setup: impl FnOnce(&mut Vm) -> Result<(), crate::vm::Error>,
 ) -> ExitCode {
     let mut vm = Vm::with_grants(grants);
-    if let Err(e) = setup(&mut vm) {
+    if let Err(e) = diagnostics(&mut vm).and_then(|()| setup(&mut vm)) {
         eprintln!("{e}");
         return ExitCode::FAILURE;
     }
@@ -127,7 +134,7 @@ pub fn main_test_worker_with_options(
     setup: impl FnOnce(&mut Vm) -> Result<(), crate::vm::Error>,
 ) -> ExitCode {
     let mut vm = Vm::with_grants(grants);
-    if let Err(e) = setup(&mut vm) {
+    if let Err(e) = diagnostics(&mut vm).and_then(|()| setup(&mut vm)) {
         eprintln!("{e}");
         return ExitCode::FAILURE;
     }
