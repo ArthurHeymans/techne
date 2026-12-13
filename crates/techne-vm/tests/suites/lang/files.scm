@@ -8,12 +8,16 @@
 ;; A directory of this run's own: create-directory refuses one that is
 ;; there, so the first name it makes is nobody else's, whichever modes
 ;; run beside this one.
-(define root
+(define owner
   (let claim ((n 0))
     (let ((path (string-append tmp "/techne-files-suite-" (number->string n))))
       (if (guard (e (#t #f)) (create-directory path #o700) #t)
           path
           (claim (+ n 1))))))
+;; Keep the claim until the absence check. Otherwise another mode can
+;; recreate our directory between delete-path and file-exists?.
+(define root (string-append owner "/root"))
+(create-directory root #o700)
 (define (at . parts) (apply string-append root (map (lambda (p) (string-append "/" p)) parts)))
 
 (test-error (create-directory root #o700))
@@ -51,5 +55,6 @@
 (delete-path (at "d") #t)
 (delete-path root #t)
 (test #f (file-exists? root))
+(delete-path owner #f)
 
 (test-end)
