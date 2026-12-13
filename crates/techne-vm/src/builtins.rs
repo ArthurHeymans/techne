@@ -177,20 +177,21 @@ unsafe fn obj_bytes<'a>(v: Value) -> Option<&'a [u8]> {
 
 /// The length of a proper list; an error for an improper or circular one.
 pub(crate) fn list_len(l: Value, who: &str) -> Result<usize, Error> {
-    let (mut fast, mut slow, mut n) = (l, l, 0);
-    while let Some((_, next_fast)) = pair_parts(fast) {
-        fast = next_fast;
+    // Brent's cycle detection: keep a checkpoint for successively longer
+    // spans. Once inside a cycle, a span at least as long as its period
+    // must revisit the checkpoint. Proper lists need only one cdr per pair.
+    let (mut cursor, mut checkpoint, mut n) = (l, l, 0usize);
+    while let Some((_, next)) = pair_parts(cursor) {
+        cursor = next;
         n += 1;
-        if n % 2 == 0 {
-            if let Some((_, next_slow)) = pair_parts(slow) {
-                slow = next_slow;
-            }
-            if fast == slow {
-                return Err(type_error(who, "proper list", l));
-            }
+        if cursor == checkpoint {
+            return Err(type_error(who, "proper list", l));
+        }
+        if n.is_power_of_two() {
+            checkpoint = cursor;
         }
     }
-    if fast != Value::NIL {
+    if cursor != Value::NIL {
         return Err(type_error(who, "proper list", l));
     }
     Ok(n)
