@@ -51,6 +51,7 @@ Run a Scheme file. Options:
                       --locked)
   --world WORLD       select world: vm, host (default), or editor
   --without CAPS      revoke comma-separated capabilities
+  --profile           grant a trusted script access to (profile-snapshot)
   -h, --help          show this help";
 
 const LOCK_USAGE: &str = "\
@@ -184,6 +185,7 @@ fn run(args: Vec<String>) -> ExitCode {
     let mut grants = techne_vm::vm::Grants::ALL;
     let mut options = techne_vm::cli::RunOptions::default();
     let mut test_worker = false;
+    let mut profile = false;
     let mut it = args.into_iter();
     let mut rest = Vec::new();
     while let Some(arg) = it.next() {
@@ -194,6 +196,8 @@ fn run(args: Vec<String>) -> ExitCode {
         if arg == "-h" || arg == "--help" {
             println!("{RUN_USAGE}");
             return ExitCode::SUCCESS;
+        } else if arg == "--profile" {
+            profile = true;
         } else if arg == "--test-worker" {
             test_worker = true;
         } else if arg == "--locked" {
@@ -259,11 +263,21 @@ fn run(args: Vec<String>) -> ExitCode {
         eprintln!("techne run: --store requires --locked");
         return ExitCode::from(2);
     }
+    if profile && (test_worker || grants != techne_vm::vm::Grants::ALL) {
+        eprintln!("techne run: --profile cannot be used with --test-worker or --without");
+        return ExitCode::from(2);
+    }
     let dispatch = |setup: fn(&mut techne_vm::vm::Vm) -> Result<(), techne_vm::vm::Error>| {
         if test_worker {
             techne_vm::cli::main_test_worker_with_options(rest, grants, options, setup)
         } else {
-            techne_vm::cli::run_with_grants(rest, grants, options, setup)
+            techne_vm::cli::run_with_grants(rest, grants, options, |vm| {
+                setup(vm)?;
+                if profile {
+                    techne_vm::cli::install_profile(vm)?;
+                }
+                Ok(())
+            })
         }
     };
     match world.as_str() {

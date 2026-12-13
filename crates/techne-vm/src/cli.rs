@@ -14,8 +14,15 @@ use crate::vm::Vm;
 
 /// Run the file ARGS names, its other arguments being its `(command-line)`
 /// after it; or, with no arguments, the REPL on the terminal.
-pub fn main(args: Vec<String>) -> ExitCode {
-    main_with(args, |_| Ok(()))
+pub fn main(mut args: Vec<String>) -> ExitCode {
+    let profile = args.first().is_some_and(|s| s == "--profile");
+    if profile {
+        args.remove(0);
+    }
+    if args.first().is_some_and(|s| s == "--") {
+        args.remove(0);
+    }
+    main_with(args, |vm| if profile { install_profile(vm) } else { Ok(()) })
 }
 
 /// Options controlling how [`run_with`] resolves a script's package world.
@@ -33,6 +40,75 @@ pub struct RunOptions {
 /// for a command that has them.
 pub fn main_with(args: Vec<String>, setup: impl FnOnce(&mut Vm) -> Result<(), crate::vm::Error>) -> ExitCode {
     run_with_grants(args, crate::vm::Grants::ALL, RunOptions::default(), setup)
+}
+
+/// Give a trusted script access to aggregate diagnostics. Enabling host
+/// counters alone never authorizes Scheme to inspect the world.
+pub fn install_profile(vm: &mut Vm) -> Result<(), crate::vm::Error> {
+    check_profile_access(vm)?;
+    vm.enable_diagnostics()?;
+    vm.register_fn_vm("profile-snapshot", profile_snapshot);
+    Ok(())
+}
+
+fn check_profile_access(vm: &Vm) -> Result<(), crate::vm::Error> {
+    if vm.grants() != crate::vm::Grants::ALL || vm.clock_coarsened() {
+        return Err(crate::vm::Error::new("--profile requires a trusted world with an unrestricted clock"));
+    }
+    Ok(())
+}
+
+fn profile_snapshot(vm: &mut Vm) -> Result<Vec<Vec<crate::api::Value>>, crate::vm::Error> {
+    use crate::{
+        api::Value,
+        vm::{Error, PAUSE_US},
+    };
+    check_profile_access(vm)?;
+    // Freeze before allocating any Scheme values: even a read can collect.
+    let d = vm.diagnostics().ok_or_else(|| Error::new("profile-snapshot: diagnostics disabled"))?;
+    let mut field = |key: &str, values: &[u64]| -> Result<Vec<Value>, Error> {
+        let mut row = vec![Value::symbol(key)];
+        for &n in values {
+            row.push(vm.make_int(i64::try_from(n).map_err(|_| Error::new("profile-snapshot: counter overflow"))?)?);
+        }
+        Ok(row)
+    };
+
+    Ok(vec![
+        field("pause-us-below", &PAUSE_US)?,
+        field("regular", &d.regular)?,
+        field("full", &d.full)?,
+        field("native-returns", &[d.native_returns])?,
+        field("slow-steps", &[d.slow_steps])?,
+        field("entry-misses", &[d.entry_misses])?,
+        field("compiler-results", &[d.compiler_results])?,
+        field("compiler-us", &[u64::try_from(d.compiler_time.as_micros()).unwrap_or(u64::MAX)])?,
+    ])
+}
+
+#[test]
+fn host_counters_do_not_grant_scheme_access() {
+    let mut vm = Vm::new();
+    vm.enable_diagnostics().unwrap();
+    assert!(vm.eval_source("(profile-snapshot)").is_err());
+    // Like other CLI natives, install before compiling any user code.
+    let mut vm = Vm::new();
+    install_profile(&mut vm).unwrap();
+    let counts = vm.eval_source("(begin (collect-garbage 'full) (apply + (cdr (assq 'full (profile-snapshot)))))").unwrap();
+    assert_eq!(vm.repr(&counts), "1");
+    vm.set_clock_resolution(std::time::Duration::from_millis(1));
+    assert!(vm.eval_source("(profile-snapshot)").is_err());
+    vm.set_clock_resolution(std::time::Duration::from_micros(1));
+    vm.set_grant(crate::vm::Capability::Clock, false);
+    assert!(vm.eval_source("(profile-snapshot)").is_err());
+    assert!(install_profile(&mut vm).is_err());
+}
+
+fn diagnostics(vm: &mut Vm) -> Result<(), crate::vm::Error> {
+    if std::env::var_os("TECHNE_JIT_STATS").is_some() {
+        vm.start_diagnostics(crate::vm::jit_stats::Detail::Sites)?;
+    }
+    Ok(())
 }
 
 /// [`main_with`] with explicit package resolution [`RunOptions`].
@@ -57,10 +133,11 @@ pub fn run_with_grants(
     setup: impl FnOnce(&mut Vm) -> Result<(), crate::vm::Error>,
 ) -> ExitCode {
     let mut vm = Vm::with_grants(grants);
-    if let Err(e) = setup(&mut vm) {
+    if let Err(e) = diagnostics(&mut vm).and_then(|()| setup(&mut vm)) {
         eprintln!("{e}");
         return ExitCode::FAILURE;
     }
+
     let file = args.first().cloned();
     let stopped = signals(vm.interrupt_handle(), file.is_some());
     crate::stdlib::set_command_line(args);
@@ -127,7 +204,7 @@ pub fn main_test_worker_with_options(
     setup: impl FnOnce(&mut Vm) -> Result<(), crate::vm::Error>,
 ) -> ExitCode {
     let mut vm = Vm::with_grants(grants);
-    if let Err(e) = setup(&mut vm) {
+    if let Err(e) = diagnostics(&mut vm).and_then(|()| setup(&mut vm)) {
         eprintln!("{e}");
         return ExitCode::FAILURE;
     }

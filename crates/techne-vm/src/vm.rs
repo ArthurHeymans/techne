@@ -40,7 +40,8 @@ use std::{
 
 pub(crate) mod held;
 mod host;
-mod jit_stats;
+pub(crate) mod jit_stats;
+pub use jit_stats::{Diagnostics, PAUSE_US};
 pub(crate) mod meter;
 mod no_gc;
 pub use no_gc::{HeapAccess, HeapValue};
@@ -1691,9 +1692,7 @@ impl Vm {
         vm.memory_limit = held::default_limit();
         vm.account.set_limits(vm.memory_limit, vm.memory_limit.saturating_mul(3), vm.memory_waker());
         vm.regs.budget().set_limit(vm.memory_limit.saturating_mul(3));
-        if std::env::var_os("TECHNE_JIT_STATS").is_some() {
-            vm.jit_stats = jit_stats::Stats::new(vm.regs.budget());
-        }
+
         vm
     }
 
@@ -1909,6 +1908,10 @@ impl Vm {
     /// timing that code can measure.
     pub fn set_clock_resolution(&mut self, resolution: std::time::Duration) {
         self.clock_resolution = (resolution.as_micros() as u64).max(1);
+    }
+
+    pub(crate) fn clock_coarsened(&self) -> bool {
+        self.clock_resolution > 1
     }
 
     /// `micros` rounded down to the clock's resolution.
@@ -3715,22 +3718,22 @@ impl Vm {
     pub(crate) fn collect_raw(&mut self) {
         // Past the codes' trigger, a whole cycle, which frees them.
         if std::mem::take(&mut self.codes_due) {
-            self.collect_with(Heap::full_collect);
+            self.collect_with(jit_stats::Collection::Full);
         } else {
-            self.collect_with(Heap::collect);
+            self.collect_with(jit_stats::Collection::Regular);
         }
         self.check_memory();
     }
 
     pub(crate) fn full_collect_raw(&mut self) {
-        self.collect_with(Heap::full_collect);
+        self.collect_with(jit_stats::Collection::Full);
         // Back under, it is under pressure no more.
         if self.held().total() <= self.limit_now() {
             self.pressure = None;
         }
     }
 
-    fn collect_with(&mut self, collect: fn(&mut Heap, &mut dyn Roots)) {
+    fn collect_with(&mut self, collection: jit_stats::Collection) {
         let started = std::time::Instant::now();
         let _charged = self.account.enter();
         let _cage = crate::alloc::enter_cage(self.heap.cage(), &self.symbols);
@@ -3813,7 +3816,10 @@ impl Vm {
         if budget.headroom() < copied {
             crate::alloc::past_ceiling(copied);
         }
-        budget.lifted(|| collect(heap, &mut r));
+        budget.lifted(|| match collection {
+            jit_stats::Collection::Regular => heap.collect(&mut r),
+            jit_stats::Collection::Full => heap.full_collect(&mut r),
+        });
         self.jit_callers = jit_callers;
         // A collection empties the nursery; codes it found dead are dropped
         // with them below.
@@ -3838,7 +3844,10 @@ impl Vm {
         // Reported even when a resize was refused or skipped: the target is
         // what the policy asked for, the capacity what it settled on.
         self.heap.note_nursery_stats();
-        self.heap.note_collection_end();
+        let end = self.heap.note_collection_end();
+        if let Some(stats) = &mut self.jit_stats {
+            stats.pause(collection, end.saturating_duration_since(started));
+        }
     }
 
     /// The codes running or about to: frames and handlers of every stack,
@@ -6301,6 +6310,10 @@ impl Vm {
     fn jit_install(&mut self) {
         let Some(jit) = self.jit.as_mut() else { return };
         for done in jit.finished() {
+            if let Some(stats) = &mut self.jit_stats {
+                stats.totals.compiler_results += 1;
+                stats.totals.compiler_time = stats.totals.compiler_time.saturating_add(done.time);
+            }
             // A job whose code died meanwhile is gone.
             let Some(at) = self.jit_jobs.iter().position(|j| j.0 == done.id) else {
                 if done.entry.is_some() {

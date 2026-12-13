@@ -170,6 +170,7 @@ impl Vm {
             cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         vm.jit = None;
+        vm.jit_stats = None;
         // Its codes' instructions and names are every world's.
         for i in 0..vm.codes.len() as u32 {
             if !vm.code_ptrs[i as usize].is_null() {
