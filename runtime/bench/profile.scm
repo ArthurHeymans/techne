@@ -21,4 +21,4 @@
        '(50 95 99)))))
 (for-each report-pauses '(regular full))
 (for-each (lambda (key) (emit key ": " (car (counts key))))
-          '(native-returns slow-steps entry-misses unlisted-exits))
+          '(native-returns slow-steps entry-misses compiler-results compiler-us))

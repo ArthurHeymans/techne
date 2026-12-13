@@ -40,7 +40,7 @@ use std::{
 
 pub(crate) mod held;
 mod host;
-mod jit_stats;
+pub(crate) mod jit_stats;
 pub use jit_stats::{Diagnostics, PAUSE_US};
 pub(crate) mod meter;
 mod no_gc;
@@ -1908,6 +1908,10 @@ impl Vm {
     /// timing that code can measure.
     pub fn set_clock_resolution(&mut self, resolution: std::time::Duration) {
         self.clock_resolution = (resolution.as_micros() as u64).max(1);
+    }
+
+    pub(crate) fn clock_coarsened(&self) -> bool {
+        self.clock_resolution > 1
     }
 
     /// `micros` rounded down to the clock's resolution.
@@ -6306,6 +6310,10 @@ impl Vm {
     fn jit_install(&mut self) {
         let Some(jit) = self.jit.as_mut() else { return };
         for done in jit.finished() {
+            if let Some(stats) = &mut self.jit_stats {
+                stats.totals.compiler_results += 1;
+                stats.totals.compiler_time = stats.totals.compiler_time.saturating_add(done.time);
+            }
             // A job whose code died meanwhile is gone.
             let Some(at) = self.jit_jobs.iter().position(|j| j.0 == done.id) else {
                 if done.entry.is_some() {
