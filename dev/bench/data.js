@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797181970093,
+  "lastUpdate": 1797181971858,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -79700,6 +79700,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 425391161,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 113538,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "47660678a129452d93df39291e8db6b7a538e238",
+          "message": "vm: account for nursery time in forced full collections (#488)\n\nMeasure the minor phase separately from old-generation work and keep forced cycles out of incremental slice maxima. Only the Rust collector sees the phase boundary; Scheme can only time the whole pause.",
+          "timestamp": "2026-12-13T17:49:11+01:00",
+          "tree_id": "f25db83cf8fb02332559aae079b09f4b9fcf910c",
+          "url": "https://github.com/ArthurHeymans/techne/commit/47660678a129452d93df39291e8db6b7a538e238"
+        },
+        "date": 1797181971758,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 492566676,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 425391839,
             "unit": "instructions"
           },
           {
