@@ -10,6 +10,35 @@
 (define (cells t y) (terminal-row-cells (terminal-row t y)))
 (define (feed t . pieces) (for-each (lambda (s) (terminal-feed! t s)) pieces))
 
+(define-test "command marks delimit displayed text across scrolling and split reads"
+  (define log (make-transcript))
+  (define t (make-terminal 3 12 #:history 8 #:reflow #t
+              #:event (lambda (k v) (transcript-event! log t k v "/work/"))))
+  (define (osc s) (feed t esc "]133;" s "\x07;"))
+  (osc "D;1") (osc "A") (feed t "$ seq 5\r\n") (osc "C")
+  (feed t "1\r\n2\r\n3\r\n4\r\n5\r\n") (osc "D;0") (osc "D;1")
+  (osc "A") (feed t "$ fail\r\n") (osc "C")
+  (feed t (csi "31m") "a bad result!" (csi "0m")) (osc "D;bad") (osc "D;2")
+  (check "labels, status, soft wrap, no final newline and no prompt leakage"
+         '((2 "$ fail" 2 "a bad result!") (1 "$ seq 5" 0 "1\n2\n3\n4\n5\n"))
+         (map (lambda (e) (list (entry-id e) (entry-label e) (entry-status e) (entry-output e)))
+              (transcript-entries log))))
+
+(define-test "a transcript marks evicted lines and ignores alternate screen prompts"
+  (define log (make-transcript))
+  (define dir "/before/")
+  (define t (make-terminal 2 12 #:history 2 #:reflow #t
+              #:event (lambda (k v) (transcript-event! log t k v dir))))
+  (define (osc s) (feed t esc "]133;" s "\x07;"))
+  (osc "A") (feed t "$ job\r\n") (osc "C")
+  (set! dir "/after/")
+  (feed t (csi "?1049h") "private") (osc "A") (osc "C") (osc "D;1")
+  (feed t (csi "?1049l") "a\r\nb\r\nc\r\nd\r\ne\r\n") (osc "D;0")
+  (let ((e (car (transcript-entries log))))
+    (check "original directory and retained output only"
+           '(1 "/before/" "[scrollback truncated]\nc\nd\ne\n")
+           (list (entry-id e) (entry-directory e) (entry-output e)))))
+
 (define-test "wrapping, split sequences, and cell editing"
   (let ((t (make-terminal 3 6)))
     (feed t "hello!" "X")

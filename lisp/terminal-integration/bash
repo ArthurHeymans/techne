@@ -1,9 +1,20 @@
 # Source from ~/.bashrc to report the cwd and semantic prompts to Techne.
 if [[ $- == *i* && ${TERM_PROGRAM-} == techne && ! ${__techne_installed-} ]]; then
     __techne_installed=1
+    # PS0 runs after Bash reads a complete command, before execution.
+    PS0=${PS0-}$'\033]133;C\033\\'
+    __techne_done() {
+        local result=$?
+        printf '\033]133;D;%d\033\\' "$result"
+        return "$result"
+    }
     __techne_precmd() {
         local path=${PWD//%/%25}
         printf '\033]7;file://%s%s\033\\\033]133;A\033\\' "${HOSTNAME-}" "$path"
     }
-    PROMPT_COMMAND+=(__techne_precmd)
+    PROMPT_COMMAND=(__techne_done "${PROMPT_COMMAND[@]}" __techne_precmd)
+    if [[ -n ${TECHNE_LAST-} ]] && ! type t &>/dev/null; then
+        __techne_helper=$(realpath -- "${BASH_SOURCE[0]}")
+        function t { command sh "${__techne_helper%/*}/t.sh" "$@"; }
+    fi
 fi

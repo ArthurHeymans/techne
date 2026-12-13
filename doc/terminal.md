@@ -99,6 +99,53 @@ one projection roughly every 16 ms during a burst. EOF flushes the last
 update immediately. The screen, parser and key encoder live in `packages/terminal` and can be used
 without the editor as `(techne terminal)` (after `(use-package-directory! "packages/terminal")`).
 
+## Command history and pipelines
+
+Open `M-x shell`. It runs your real shell on the same kind of PTY as
+`M-x terminal`. Source **one** script from this checkout in the shell or
+its interactive startup file. For example, from the checkout root:
+
+```sh
+source lisp/terminal-integration/fish  # or bash or zsh
+seq 5
+t last | sort -r | t buffer
+```
+
+Press `C-c C-v` in the terminal to open the five lines in reverse order.
+`C-x o` returns to the shell when the output opened in a second pane.
+
+| In the terminal | Action |
+| --- | --- |
+| `C-c C-h` | Search recent prompts, exit codes and directories. Return opens the chosen output. |
+| `C-c C-o` | Open the last command's displayed output in a read-only buffer. |
+| `C-c C-y` | Copy the last output without its prompt. |
+| `C-c C-f` | Open the last failed command's output. |
+| `C-c C-v` | Open the last text piped to `t buffer`. |
+
+The first four commands also work in `M-x terminal` with integration.
+The scripts mark execution and exit with OSC 133 C and D. Techne keeps
+32 results per terminal in memory, including the displayed prompt and
+input as a label. Labels are never executed. Output is the tail of the
+visible text, limited by scrollback and 65,536 characters. This joins
+soft wraps but cannot separate stderr, background output or reconstruct
+text after a screen redraw. A pager's alternate screen isn't a text log.
+
+Local `M-x shell` also publishes the latest result as a private file in
+`$XDG_RUNTIME_DIR`. With that directory set, the scripts define `t` if
+there isn't already a command by that name. Keep `t.sh` beside the script.
+
+* `t last` writes the previous result to stdout. Wait for the next prompt
+  before using it. Each completed command replaces that result.
+* `command | t buffer` stores up to 1 MiB of UTF-8 input separately,
+  without terminal rendering. Only `C-c C-v` opens it. A new successful
+  pipe replaces the pending text, not any buffer already opened.
+* `t edit FILE` invokes `techne --open` for one file. Put `techne` on PATH.
+
+The shell and its children can read the two runtime files. Techne removes
+both on normal PTY shutdown. A crash can leave them until runtime directory
+cleanup. Use `M-x terminal` instead if you don't want output in runtime
+files. Neither command installs scripts on remote hosts.
+
 ## Benchmarks
 
 The `terminal-bench` example runs the Scheme parser and document projection

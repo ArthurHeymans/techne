@@ -1,7 +1,19 @@
 # Source from a Fish config to report the cwd and semantic prompts.
 if status is-interactive; and test "$TERM_PROGRAM" = techne
+    function __techne_preexec --on-event fish_preexec
+        printf '\e]133;C\a'
+    end
+    function __techne_postexec --on-event fish_postexec
+        printf '\e]133;D;%d\a' $status
+    end
+    if set -q TECHNE_LAST; and not type -q t
+        set -l helper (path dirname (realpath (status filename)))/t.sh
+        function t --inherit-variable helper
+            command sh "$helper" $argv
+        end
+    end
     function __techne_precmd --on-event fish_prompt
         set -l path (string replace -a '%' '%25' -- "$PWD")
-        printf '\e]7;file://%s%s\e\\\e]133;A\e\\' (hostname) "$path"
+        printf '\e]7;file://%s%s\a\e]133;A\a' (hostname) "$path"
     end
 end
