@@ -565,8 +565,14 @@ struct Outcome {
 
 /// Run `file` with `env`; `None` on timeout.
 fn run(file: &std::path::Path, env: &[(&str, &str)], timeout: Duration) -> Option<Outcome> {
+    run_with_args(file, env, timeout, &[])
+}
+
+fn run_with_args(file: &std::path::Path, env: &[(&str, &str)], timeout: Duration, args: &[&str]) -> Option<Outcome> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_techne-vm"))
+        .args(args)
         .arg(file)
+        .env_remove("TECHNE_JIT_STATS")
         .env_remove("TECHNE_IR")
         .env_remove("TECHNE_JIT")
         .env_remove("TECHNE_JIT_SYNC")
@@ -650,8 +656,11 @@ fn jit_matches_interpreter() {
         assert!(!reference.stderr.contains("panicked"), "seed {seed}: the interpreter panicked: {}\n{}", file.display(), reference.stderr);
         ran += 1;
         errors += reference.stdout.matches("(err ").count().min(1);
-        for mode in modes {
-            let Some(got) = run(&file, mode, Duration::from_secs(120)) else {
+        // Force installation while profiling to exercise the counters even
+        // for short-lived programs. Keep the ordinary asynchronous runs too.
+        let profiled = &[("TECHNE_JIT", "1"), ("TECHNE_JIT_SYNC", "1")][..];
+        for (mode, args) in modes.into_iter().map(|m| (m, &[][..])).chain([(profiled, &["--profile", "--"][..])]) {
+            let Some(got) = run_with_args(&file, mode, Duration::from_secs(120), args) else {
                 panic!("seed {seed} timed out with {mode:?} (interpreter finished): {}", file.display());
             };
             assert!(

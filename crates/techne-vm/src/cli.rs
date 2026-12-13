@@ -15,15 +15,14 @@ use crate::vm::Vm;
 /// Run the file ARGS names, its other arguments being its `(command-line)`
 /// after it; or, with no arguments, the REPL on the terminal.
 pub fn main(mut args: Vec<String>) -> ExitCode {
-    if args.first().is_some_and(|s| s == "--profile") {
+    let profile = args.first().is_some_and(|s| s == "--profile");
+    if profile {
         args.remove(0);
-        main_with(args, install_profile)
-    } else {
-        if args.first().is_some_and(|s| s == "--") {
-            args.remove(0);
-        }
-        main_with(args, |_| Ok(()))
     }
+    if args.first().is_some_and(|s| s == "--") {
+        args.remove(0);
+    }
+    main_with(args, |vm| if profile { install_profile(vm) } else { Ok(()) })
 }
 
 /// Options controlling how [`run_with`] resolves a script's package world.

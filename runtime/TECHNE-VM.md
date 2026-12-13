@@ -333,6 +333,26 @@ fully hygienic.
     `TECHNE_JIT_CACHE=0` discards all working buffers, `=1` retains all;
     absent, the size-bounded reuse policy applies. These are developer
     ablations, not extra compiler tiers. From Rust: `vm.set_jit`.
+- **Profiling a trusted script**: from the repository root, run
+  `techne run --profile runtime/bench/profile.scm runtime/bench/org-manual.scm`.
+  The driver loads each path as a module, including its top-level work. The
+  manual workload checks that the editor's Org parser tiles each section.
+  Only `--profile` installs `(profile-snapshot)` in the CLI. This experimental
+  association list covers the whole world, including warmup. Read it outside
+  the work under study: the copy is taken before allocating the Scheme result,
+  which can itself cause a collection. All grants and an unrestricted clock
+  are required at installation and at each read.
+  `regular` and `full` count VM pauses by request, not old-generation cycles.
+  Regular includes GC stress work. `pause-us-below` gives exclusive upper
+  bounds; the extra bin counts longer pauses. `compiler-us` sums worker wall
+  time for results received so far, including failures and cancellations,
+  not queued jobs or the time the caller waited. `native-returns` counts
+  returns to the interpreter, not every native call. `slow-steps` counts
+  individual instructions handed back and `entry-misses` failed entry guards.
+  Profiled times can be perturbed. Compare speed with diagnostics disabled.
+  Embedders opt in per world with `Vm::enable_diagnostics` and copy counters
+  with `Vm::diagnostics`. This grants no Scheme access. The detailed site
+  table is separate and `TECHNE_JIT_STATS` is now a CLI option only.
 - **Macros** (`expand.rs`): `syntax-rules` with nested/middle ellipses, literals,
   `_`, vector and improper patterns, custom ellipsis, `(... ...)`. Hygiene by
   Clinger–Rees renaming: template identifiers become aliases that are fresh when

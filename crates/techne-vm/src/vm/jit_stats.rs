@@ -146,7 +146,10 @@ impl Vm {
     }
 
     pub(crate) fn start_diagnostics(&mut self, detail: Detail) -> Result<(), super::Error> {
-        if self.jit_stats.is_some() {
+        if let Some(stats) = &self.jit_stats {
+            if matches!(detail, Detail::Sites) && stats.sites.is_none() {
+                return Err(super::Error::new("request JIT sites before enabling aggregate diagnostics"));
+            }
             return Ok(());
         }
         let bytes = size_of::<Stats>()
