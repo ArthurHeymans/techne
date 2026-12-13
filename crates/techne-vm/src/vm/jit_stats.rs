@@ -2,7 +2,7 @@
 //! of generated code. Fixed storage holds no guest values or code pointers.
 use super::Vm;
 use crate::{
-    alloc::{Budget, Reservation},
+    alloc::Reservation,
     code::{Code, Op},
     heap::{Kind, is_kind},
     jit,
@@ -11,6 +11,11 @@ use crate::{
 
 const SITES: usize = 64;
 const NAME: usize = 80;
+
+pub(crate) enum Detail {
+    Aggregate,
+    Sites,
+}
 
 struct Site {
     name: [u8; NAME],
@@ -40,7 +45,10 @@ pub struct Diagnostics {
     pub native_returns: u64,
     pub slow_steps: u64,
     pub entry_misses: u64,
-    pub unlisted_exits: u64,
+    /// Compiler results received, including unsuccessful and cancelled jobs.
+    pub compiler_results: u64,
+    /// Summed worker elapsed time for these results, not foreground CPU time.
+    pub compiler_time: std::time::Duration,
 }
 
 #[derive(Clone, Copy)]
@@ -50,34 +58,19 @@ pub(super) enum Collection {
 }
 
 pub(super) struct Stats {
-    regular: [u64; PAUSE_US.len() + 1],
-    full: [u64; PAUSE_US.len() + 1],
+    pub totals: Diagnostics,
     statuses: [u64; 10],
     pub helpers: [u64; 3],
-    sites: [Option<Site>; SITES],
+    sites: Option<Box<[Option<Site>; SITES]>>,
     overflow: u64,
     _charged: Option<Reservation>,
 }
 
 impl Stats {
-    pub fn new(budget: &Budget) -> Option<Box<Self>> {
-        let _account = budget.enter();
-        let charged = budget.charge(size_of::<Self>()).ok()?;
-        Some(Box::new(Self {
-            regular: Default::default(),
-            full: Default::default(),
-            statuses: [0; 10],
-            helpers: [0; 3],
-            sites: std::array::from_fn(|_| None),
-            overflow: 0,
-            _charged: charged,
-        }))
-    }
-
     pub(super) fn pause(&mut self, collection: Collection, elapsed: std::time::Duration) {
         let counts = match collection {
-            Collection::Regular => &mut self.regular,
-            Collection::Full => &mut self.full,
+            Collection::Regular => &mut self.totals.regular,
+            Collection::Full => &mut self.totals.full,
         };
         let micros = elapsed.as_micros();
         let i = PAUSE_US.partition_point(|&bound| u128::from(bound) <= micros);
@@ -85,17 +78,13 @@ impl Stats {
     }
 
     fn record(&mut self, code: &Code, pc: usize, status: u32, op: Option<Op>, kinds: [&'static str; 2]) {
-        self.statuses[status as usize] += 1;
-        // This counts a native run returning, not each recursive native call.
-        if status == jit::RETURNED {
-            return;
-        }
+        let Some(sites) = &mut self.sites else { return };
         let mut len = code.name.len().min(NAME);
         while !code.name.is_char_boundary(len) {
             len -= 1;
         }
         let name = &code.name.as_bytes()[..len];
-        for slot in &mut self.sites {
+        for slot in sites.iter_mut() {
             if let Some(site) = slot {
                 if site.name[..site.len] == *name
                     && site.file == code.file
@@ -118,11 +107,12 @@ impl Stats {
     }
 
     fn report(&self) {
+        let Some(sites) = &self.sites else { return };
         eprintln!(
             "jit-stats: boundary-statuses {:?}; helpers [step, call, tail] {:?}; unlisted {}",
             self.statuses, self.helpers, self.overflow
         );
-        for site in self.sites.iter().flatten() {
+        for site in sites.iter().flatten() {
             let name = std::str::from_utf8(&site.name[..site.len]).expect("a character boundary");
             eprintln!(
                 "jit-exit: {} {} file={} pos={} pc={} status={} {:?} {:?}",
@@ -152,11 +142,36 @@ impl Vm {
     /// Start recording for this world only. Repeated calls preserve counts.
     /// No guest access is granted. A snapshot's child worlds start disabled.
     pub fn enable_diagnostics(&mut self) -> Result<(), super::Error> {
-        if self.jit_stats.is_none() {
-            let bytes = size_of::<Stats>();
-            self.admit_without_collecting(bytes)?;
-            self.jit_stats = Some(Stats::new(self.regs.budget()).ok_or_else(|| self.refusal(bytes))?);
+        self.start_diagnostics(Detail::Aggregate)
+    }
+
+    pub(crate) fn start_diagnostics(&mut self, detail: Detail) -> Result<(), super::Error> {
+        if let Some(stats) = &self.jit_stats {
+            if matches!(detail, Detail::Sites) && stats.sites.is_none() {
+                return Err(super::Error::new("request JIT sites before enabling aggregate diagnostics"));
+            }
+            return Ok(());
         }
+        let bytes = size_of::<Stats>()
+            + match detail {
+                Detail::Aggregate => 0,
+                Detail::Sites => size_of::<[Option<Site>; SITES]>(),
+            };
+        self.admit_without_collecting(bytes)?;
+        let budget = self.regs.budget();
+        let charged = budget.charge(bytes).map_err(|_| self.refusal(bytes))?;
+        let _account = budget.enter();
+        self.jit_stats = Some(Box::new(Stats {
+            totals: Diagnostics::default(),
+            statuses: [0; 10],
+            helpers: [0; 3],
+            sites: match detail {
+                Detail::Aggregate => None,
+                Detail::Sites => Some(Box::new(std::array::from_fn(|_| None))),
+            },
+            overflow: 0,
+            _charged: charged,
+        }));
         Ok(())
     }
 
@@ -164,12 +179,10 @@ impl Vm {
     pub fn diagnostics(&self) -> Option<Diagnostics> {
         let s = self.jit_stats.as_ref()?;
         Some(Diagnostics {
-            regular: s.regular,
-            full: s.full,
             native_returns: s.statuses[jit::RETURNED as usize],
             slow_steps: s.statuses[jit::STEP as usize],
             entry_misses: s.statuses[jit::INTERPRET as usize],
-            unlisted_exits: s.overflow,
+            ..s.totals
         })
     }
 
@@ -188,6 +201,10 @@ impl Vm {
     #[inline(never)]
     fn record_jit_exit(&mut self, code: *const Code, pc: usize, bp: usize, status: u32) {
         let Some(stats) = &mut self.jit_stats else { return };
+        stats.statuses[status as usize] += 1;
+        if status == jit::RETURNED || stats.sites.is_none() {
+            return;
+        }
         let code = unsafe { &*code };
         let at = if matches!(status, jit::ERROR | jit::WAIT | jit::RESUME | jit::RET_MOVED) { pc.saturating_sub(1) } else { pc };
         let op = code.jit.ops.get().and_then(|ops| ops.get(at)).copied();
@@ -261,13 +278,14 @@ mod tests {
     fn overflow_is_counted_without_changing_the_result() {
         let mut vm = Vm::new();
         let _world = vm.enter_account();
-        vm.enable_diagnostics().unwrap();
+        vm.start_diagnostics(Detail::Sites).unwrap();
         vm.set_jit(Some(1));
         let value = vm.eval_source("(define (overflow x) (+ x 1)) (overflow 140737488355327)").unwrap();
         assert_eq!(vm.repr(&value), "140737488355328");
         let stats = vm.jit_stats.as_ref().unwrap();
         assert!(stats.statuses[jit::STEP as usize] > 0);
-        assert!(stats.sites.iter().flatten().any(|s| s.status == jit::STEP && s.kinds == ["fixnum", "fixnum"]));
+        assert!(vm.diagnostics().unwrap().compiler_results > 0);
+        assert!(stats.sites.as_ref().unwrap().iter().flatten().any(|s| s.status == jit::STEP && s.kinds == ["fixnum", "fixnum"]));
     }
 
     #[test]
@@ -278,15 +296,16 @@ mod tests {
         let name = format!("{}🦀", "a".repeat(NAME - 1));
         let f = vm.eval_source_raw(&format!("(define ({name} x) x) {name}")).unwrap();
         let code = vm.closure_code(f);
-        vm.jit_stats = Stats::new(vm.regs.budget());
+        vm.start_diagnostics(Detail::Sites).unwrap();
         for pc in 0..SITES + 10 {
             vm.note_jit_exit(code, pc, 0, jit::EXIT);
         }
         let stats = vm.jit_stats.as_ref().unwrap();
-        assert_eq!(stats.sites.iter().flatten().count(), SITES);
+        let sites = stats.sites.as_ref().unwrap();
+        assert_eq!(sites.iter().flatten().count(), SITES);
         assert_eq!(stats.overflow, 10);
         assert_eq!(stats.statuses[jit::EXIT as usize], (SITES + 10) as u64);
-        for site in stats.sites.iter().flatten() {
+        for site in sites.iter().flatten() {
             assert_eq!(site.len, NAME - 1);
             assert!(std::str::from_utf8(&site.name[..site.len]).is_ok());
         }

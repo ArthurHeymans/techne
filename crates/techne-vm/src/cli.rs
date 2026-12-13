@@ -15,12 +15,14 @@ use crate::vm::Vm;
 /// Run the file ARGS names, its other arguments being its `(command-line)`
 /// after it; or, with no arguments, the REPL on the terminal.
 pub fn main(mut args: Vec<String>) -> ExitCode {
-    if args.first().is_some_and(|s| s == "--profile") {
+    let profile = args.first().is_some_and(|s| s == "--profile");
+    if profile {
         args.remove(0);
-        main_with(args, install_profile)
-    } else {
-        main_with(args, |_| Ok(()))
     }
+    if args.first().is_some_and(|s| s == "--") {
+        args.remove(0);
+    }
+    main_with(args, |vm| if profile { install_profile(vm) } else { Ok(()) })
 }
 
 /// Options controlling how [`run_with`] resolves a script's package world.
@@ -50,7 +52,7 @@ pub fn install_profile(vm: &mut Vm) -> Result<(), crate::vm::Error> {
 }
 
 fn check_profile_access(vm: &Vm) -> Result<(), crate::vm::Error> {
-    if vm.grants() != crate::vm::Grants::ALL || vm.coarsen(1) != 1 {
+    if vm.grants() != crate::vm::Grants::ALL || vm.clock_coarsened() {
         return Err(crate::vm::Error::new("--profile requires a trusted world with an unrestricted clock"));
     }
     Ok(())
@@ -79,7 +81,8 @@ fn profile_snapshot(vm: &mut Vm) -> Result<Vec<Vec<crate::api::Value>>, crate::v
         field("native-returns", &[d.native_returns])?,
         field("slow-steps", &[d.slow_steps])?,
         field("entry-misses", &[d.entry_misses])?,
-        field("unlisted-exits", &[d.unlisted_exits])?,
+        field("compiler-results", &[d.compiler_results])?,
+        field("compiler-us", &[u64::try_from(d.compiler_time.as_micros()).unwrap_or(u64::MAX)])?,
     ])
 }
 
@@ -103,7 +106,7 @@ fn host_counters_do_not_grant_scheme_access() {
 
 fn diagnostics(vm: &mut Vm) -> Result<(), crate::vm::Error> {
     if std::env::var_os("TECHNE_JIT_STATS").is_some() {
-        vm.enable_diagnostics()?;
+        vm.start_diagnostics(crate::vm::jit_stats::Detail::Sites)?;
     }
     Ok(())
 }
@@ -149,9 +152,7 @@ pub fn run_with_grants(
         }
     };
     vm.flush();
-    if std::env::var_os("TECHNE_JIT_STATS").is_some() {
-        vm.report_jit_stats();
-    }
+    vm.report_jit_stats();
     if std::env::var_os("TECHNE_GC_STATS").is_some() {
         eprintln!("{:?}", vm.heap().stats);
     }

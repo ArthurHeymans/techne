@@ -263,12 +263,12 @@ fn run(args: Vec<String>) -> ExitCode {
         eprintln!("techne run: --store requires --locked");
         return ExitCode::from(2);
     }
+    if profile && (test_worker || grants != techne_vm::vm::Grants::ALL) {
+        eprintln!("techne run: --profile cannot be used with --test-worker or --without");
+        return ExitCode::from(2);
+    }
     let dispatch = |setup: fn(&mut techne_vm::vm::Vm) -> Result<(), techne_vm::vm::Error>| {
         if test_worker {
-            if profile {
-                eprintln!("techne run: --profile cannot be used with --test-worker");
-                return ExitCode::from(2);
-            }
             techne_vm::cli::main_test_worker_with_options(rest, grants, options, setup)
         } else {
             techne_vm::cli::run_with_grants(rest, grants, options, |vm| {
