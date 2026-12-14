@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797182990360,
+  "lastUpdate": 1797257734380,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -75293,6 +75293,315 @@ window.BENCHMARK_DATA = {
           {
             "name": "compile: load",
             "value": 61795,
+            "unit": "instructions per form"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "e95929acab6542b2a881b799455486a11b45eff8",
+          "message": "Browse shell results and use SSH paths in M-x shell (#491)\n\n* terminal: browse shell results and reuse displayed output in pipelines\n\nTrack prompt, execution and exit marks on the main screen. Keep bounded\nsnapshots of completed commands independently of live terminal redraws.\nM-x shell opts into a local pair of private runtime files for t last and\nt buffer. Only an editor action opens the piped text.\n\n* shell: load local shell integration and handle SSH paths\n\nLoad hooks after user startup without changing dotfiles. Support Bash,\nFish, Zsh and system bashrc files that start Fish. Resolve the planner\nrelative to the running editor or checkout instead of relying on PATH.\n\nUse the Scheme location parser for SSH operands. Run single-host ls on\nthe server to display absolute symlinks. Use temporary SSHFS mounts for\nmixed paths and clean them up on exit. Remote cd starts a nested SSH\nsession so exit returns to the original local shell.\n\n* shell: verify interactive startup and remote paths through real PTYs\n\nExercise M-x shell under seven startup profiles without a Techne binary\non PATH. Compare listings and mixed file operations against a second\nNixOS machine. Observe a live SSHFS mount, interrupt the reader, and\ncheck that both the mount and its directory disappear.\n\nRun the local matrix with the Scheme suites and the isolated three-shell\nSSH check in the installed package job.\n\n* shell: preserve prompt hooks and isolate nested terminal sessions\n\nUse a scalar prompt command for Bash before 5.1 and preserve existing\narrays on newer Bash. Report unusual Zsh return values as failures.\nResolve runtime directory links before pinning and clear inherited\ninbox settings when launching an unintegrated terminal.\n\n* shell: distinguish ls option values from local and remote operands\n\nConsume separate values for required GNU ls options before choosing a\nroute. Keep patterns literal even when a mixed listing needs SSHFS.\n\n* terminal: track transcript boundaries by cell through resize and reflow\n\nKeep the prompt or output start column when a command shares its row\nwith previous output. Carry that boundary through live row replacement\nand scrollback reflow. Preserve spaces before soft wraps, including\nwhen a logical line spans scrollback and the live grid.\n\n* shell: carry Fish eza icons and color to interactive SSH listings\n\nDetect the local eza icon preference without forwarding shell code.\nRequest styling only for terminal output and keep piped listings plain.\nCompare local and remote icon output in the NixOS test.\n\n* terminal: only clear inherited shell variables on local PTYs\n\nRemote nodes do not inherit the editor environment and reject variable\nremovals. Omit those entries so the PTY starts, while still clearing\nthe outer inbox for nested local terminals.\n\n* shell: preserve exported Bash prompt arrays and hook order\n\n* shell: classify remote listing operands with the selected tool’s options\n\n* terminal: follow the resized cursor and count writes past old wraps\n\n* terminal: keep colored log lines compact through display and capture\n\nStore successive ASCII styles as runs instead of expanding a whole row\ninto cells on the first color change. Materialize cells on edits and\nfall back for concealed text and non-default fills.\n\n* shell: complete SSH paths in Fish and run interactive commands remotely\n\nAsk Fish for host candidates and query one directory only on Tab.\nGive t tty a remote PTY and handle a simple remote cd followed by one\nliteral command at Enter, before Fish splits the two jobs. Exercise Tab\nand the remote terminal in the two-machine test.\n\n* shell: explain extra arguments to remote cd before starting SSH\n\nPoint Fish users to the missing separator and show the explicit t tty\nform. Reject the extra words without running them or contacting a host.",
+          "timestamp": "2026-12-14T15:08:11+01:00",
+          "tree_id": "8a898a536185ef26087e0d3945870dced5bd54a1",
+          "url": "https://github.com/ArthurHeymans/techne/commit/e95929acab6542b2a881b799455486a11b45eff8"
+        },
+        "date": 1797257734065,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "startup (jit)",
+            "value": 14518584,
+            "unit": "instructions"
+          },
+          {
+            "name": "startup (interp)",
+            "value": 14490776,
+            "unit": "instructions"
+          },
+          {
+            "name": "fib (jit)",
+            "value": 375064952,
+            "unit": "instructions"
+          },
+          {
+            "name": "fib (interp)",
+            "value": 2039743904,
+            "unit": "instructions"
+          },
+          {
+            "name": "tak (jit)",
+            "value": 450637541,
+            "unit": "instructions"
+          },
+          {
+            "name": "tak (interp)",
+            "value": 2557755230,
+            "unit": "instructions"
+          },
+          {
+            "name": "nqueens (jit)",
+            "value": 648973331,
+            "unit": "instructions"
+          },
+          {
+            "name": "nqueens (interp)",
+            "value": 3043866001,
+            "unit": "instructions"
+          },
+          {
+            "name": "nqueens GC pause",
+            "value": 276,
+            "unit": "words"
+          },
+          {
+            "name": "bintrees (jit)",
+            "value": 2168206544,
+            "unit": "instructions"
+          },
+          {
+            "name": "bintrees (interp)",
+            "value": 10305787514,
+            "unit": "instructions"
+          },
+          {
+            "name": "bintrees GC pause",
+            "value": 393093,
+            "unit": "words"
+          },
+          {
+            "name": "hof (jit)",
+            "value": 780895119,
+            "unit": "instructions"
+          },
+          {
+            "name": "hof (interp)",
+            "value": 3326176299,
+            "unit": "instructions"
+          },
+          {
+            "name": "hof GC pause",
+            "value": 1048549,
+            "unit": "words"
+          },
+          {
+            "name": "qsort (jit)",
+            "value": 466139900,
+            "unit": "instructions"
+          },
+          {
+            "name": "qsort (interp)",
+            "value": 4243366981,
+            "unit": "instructions"
+          },
+          {
+            "name": "mandel (jit)",
+            "value": 133699874,
+            "unit": "instructions"
+          },
+          {
+            "name": "mandel (interp)",
+            "value": 2555155617,
+            "unit": "instructions"
+          },
+          {
+            "name": "hash (jit)",
+            "value": 425618932,
+            "unit": "instructions"
+          },
+          {
+            "name": "hash (interp)",
+            "value": 671195873,
+            "unit": "instructions"
+          },
+          {
+            "name": "hash GC pause",
+            "value": 229418,
+            "unit": "words"
+          },
+          {
+            "name": "orgparse (jit)",
+            "value": 356819485,
+            "unit": "instructions"
+          },
+          {
+            "name": "orgparse (interp)",
+            "value": 1572995779,
+            "unit": "instructions"
+          },
+          {
+            "name": "callbacks (jit)",
+            "value": 435357847,
+            "unit": "instructions"
+          },
+          {
+            "name": "callbacks (interp)",
+            "value": 1726473272,
+            "unit": "instructions"
+          },
+          {
+            "name": "callbacks GC pause",
+            "value": 327556,
+            "unit": "words"
+          },
+          {
+            "name": "numstr (jit)",
+            "value": 242484426,
+            "unit": "instructions"
+          },
+          {
+            "name": "numstr (interp)",
+            "value": 701365242,
+            "unit": "instructions"
+          },
+          {
+            "name": "tasks (jit)",
+            "value": 243201908,
+            "unit": "instructions"
+          },
+          {
+            "name": "tasks (interp)",
+            "value": 109055990,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor load (jit)",
+            "value": 4343,
+            "unit": "instructions per datum"
+          },
+          {
+            "name": "editor load (interp)",
+            "value": 3753,
+            "unit": "instructions per datum"
+          },
+          {
+            "name": "keys: type (jit)",
+            "value": 785305,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: type-long-line (jit)",
+            "value": 804601,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: type-long-word (jit)",
+            "value": 863943,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: type-rust (jit)",
+            "value": 32521157,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: move-rust (jit)",
+            "value": 9164360,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: type-rust-big (jit)",
+            "value": 32475541,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: move-rust-big (jit)",
+            "value": 9104272,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: indent-after-long-line (jit)",
+            "value": 16257729,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: move (jit)",
+            "value": 718234,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: move-modal (jit)",
+            "value": 699436,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: search-open (jit)",
+            "value": 14596882,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: search-first-key (jit)",
+            "value": 7663162,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: search-narrow (jit)",
+            "value": 6616633,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: search-delete (jit)",
+            "value": 1177705,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: search-yank-line (jit)",
+            "value": 25016398,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: command-first-key (jit)",
+            "value": 1226008,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: completion-filter (jit)",
+            "value": 791776,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: completion-delete (jit)",
+            "value": 1186931,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "http: plaintext request (jit)",
+            "value": 7346,
+            "unit": "instructions per request"
+          },
+          {
+            "name": "http: plaintext request (interp)",
+            "value": 8770,
+            "unit": "instructions per request"
+          },
+          {
+            "name": "http: /work request (jit)",
+            "value": 221941,
+            "unit": "instructions per request"
+          },
+          {
+            "name": "http: /work request (interp)",
+            "value": 699195,
+            "unit": "instructions per request"
+          },
+          {
+            "name": "compile: read",
+            "value": 20038,
+            "unit": "instructions per form"
+          },
+          {
+            "name": "compile: load",
+            "value": 61796,
             "unit": "instructions per form"
           }
         ]
