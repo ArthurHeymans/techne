@@ -217,7 +217,7 @@ struct App {
 
 /// Text to draw: a shaped segment of a pane (by its key in the layout's
 /// cache) or a label, from (left, top), clipped, in a colour.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Piece<'a> {
     source: Source<'a>,
     left: f32,
@@ -226,10 +226,38 @@ struct Piece<'a> {
     color: Rgb,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Source<'a> {
     Segment(&'a str),
+    Painted(layout::PaintKey),
     Label(&'a str),
+}
+
+/// Whether a style needs pixel geometry rectangles (background, underline or strike).
+/// Foreground-only styles paint per glyph via `Attrs::color` and skip `layout::selection`.
+fn needs_geometry(style: &Style) -> bool {
+    style.bg.is_some() || style.underline.is_some() || style.strike.is_some()
+}
+
+/// Emit text pieces for one placed segment: one piece for normal or all-indented
+/// segments, or two pieces when only wrapped continuation lines hang.
+fn segment_pieces<'a>(p: &layout::Placed, source: Source<'a>, clip: Rect, color: Rgb, pieces: &mut Vec<Piece<'a>>) {
+    let Rect { x: left, y: pane_top, w: text_width, .. } = clip;
+    if p.indent == 0.0 {
+        pieces.push(Piece { source, left, top: pane_top + p.top, clip, color });
+    } else if p.indent_first || p.lines.len() <= 1 {
+        pieces.push(Piece { source, left: left + p.offset(0), top: pane_top + p.top, clip, color });
+    } else {
+        let first_line = Rect { x: left, y: pane_top + p.top + p.lines[0].top, w: text_width, h: p.lines[0].height };
+        let rest_top = p.lines[1].top;
+        let rest = Rect { x: left, y: pane_top + p.top + rest_top, w: text_width, h: p.height() - rest_top };
+        if let Some(c) = first_line.intersect(clip) {
+            pieces.push(Piece { source: source.clone(), left, top: pane_top + p.top, clip: c, color });
+        }
+        if let Some(c) = rest.intersect(clip) {
+            pieces.push(Piece { source, left: left + p.indent, top: pane_top + p.top, clip: c, color });
+        }
+    }
 }
 
 /// The key a label is shaped under: its text alone when plain, else its
@@ -493,7 +521,7 @@ impl App {
             }
             let pane_fg = snap.style(pane.default).fg.map(rgb).unwrap_or(frame_fg);
             let (first, last) = (shown.placed.first().map_or(0, |p| p.seg.start), shown.placed.last().map_or(0, |p| p.seg.end));
-            let mut fore: Vec<(Rect, Rgb)> = Vec::new();
+            let layer_start = if shown.placed.is_empty() { pane.layers.len() } else { pane.layers.partition_point(|h| h.to <= first) };
             // Underlines and strikes, drawn after the selections'
             // backgrounds: a region over an underlined link keeps its
             // underline, as its face leaves it unset. Each is (rect, colour,
@@ -537,8 +565,11 @@ impl App {
             if default_style.underline.is_some_and(|(k, _)| k != Underline::None) || default_style.strike == Some(true) {
                 decorate(&default_style, &layout::selection(&self.layout, &shown.placed, first, last), &mut deco, &mut cancel);
             }
-            for h in pane.layers.iter().filter(|h| h.from <= last && h.to > first) {
-                let style = snap.style(h.style);
+            for h in pane.layers[layer_start..].iter().take_while(|h| h.from <= last) {
+                let Some(style) = snap.styles.get(h.style as usize) else { continue };
+                if !needs_geometry(style) {
+                    continue;
+                }
                 let covered = layout::selection(&self.layout, &shown.placed, h.from, h.to);
                 if let Some(bg) = style.bg {
                     let bg = rgb(bg);
@@ -564,43 +595,39 @@ impl App {
                         rects.extend(place(r).map(|r| (r, bg)));
                     }
                 }
-                if let Some(fg) = style.fg {
-                    fore.extend(covered.text.iter().map(|r| (*r, rgb(fg))));
-                }
-                decorate(&style, &covered, &mut deco, &mut cancel);
+                decorate(style, &covered, &mut deco, &mut cancel);
             }
             let region = snap.style(snap.chrome.region);
-            for &(a, h) in pane.selections.iter().filter(|(a, h)| a != h) {
-                let sel = layout::selection(&self.layout, &shown.placed, a.min(h), a.max(h));
-                if let Some(bg) = region.bg {
-                    rects.extend(sel.all().filter_map(|r| Some((place(*r)?, rgb(bg)))));
-                }
-                if let Some(fg) = region.fg {
-                    fore.extend(sel.text.iter().map(|r| (*r, rgb(fg))));
-                }
-                // The region's own decorations, over (or taking away)
-                // what is under it.
-                if region.underline.is_some() || region.strike.is_some() {
-                    for r in sel.text.iter().flat_map(|r| [Rect { y: r.y + r.h - scale.max(1.0) - 1.0, h: scale.max(1.0), ..*r }]) {
-                        if region.underline.is_some() {
-                            cancel.push((r, true));
-                        }
+            if needs_geometry(&region) {
+                for &(a, h) in pane.selections.iter().filter(|(a, h)| a != h) {
+                    let sel = layout::selection(&self.layout, &shown.placed, a.min(h), a.max(h));
+                    if let Some(bg) = region.bg {
+                        rects.extend(sel.all().filter_map(|r| Some((place(*r)?, rgb(bg)))));
                     }
-                    for r in sel.text.iter().map(|r| Rect { y: r.y + r.h / 2.0, h: scale.max(1.0), ..*r }) {
-                        if region.strike.is_some() {
-                            cancel.push((r, false));
+                    // The region's own decorations, over (or taking away)
+                    // what is under it.
+                    if region.underline.is_some() || region.strike.is_some() {
+                        for r in sel.text.iter().flat_map(|r| [Rect { y: r.y + r.h - scale.max(1.0) - 1.0, h: scale.max(1.0), ..*r }]) {
+                            if region.underline.is_some() {
+                                cancel.push((r, true));
+                            }
                         }
+                        for r in sel.text.iter().map(|r| Rect { y: r.y + r.h / 2.0, h: scale.max(1.0), ..*r }) {
+                            if region.strike.is_some() {
+                                cancel.push((r, false));
+                            }
+                        }
+                        decorate(&region, &sel, &mut deco, &mut Vec::new());
                     }
-                    decorate(&region, &sel, &mut deco, &mut Vec::new());
                 }
             }
-            // Inlays: in their own colours, on their own backgrounds.
-            for (r, style) in layout::inlays(&self.layout, &shown.placed) {
-                let style = snap.style(style);
-                if let Some(bg) = style.bg {
-                    rects.extend(place(r).map(|r| (r, rgb(bg))));
+            // Inlays: backgrounds here; foregrounds are painted per glyph on the segment.
+            if shown.placed.iter().any(|p| p.inlays.shown().any(|(_, _, id)| snap.styles.get(id as usize).and_then(|s| s.bg).is_some())) {
+                for (r, style) in layout::inlays(&self.layout, &shown.placed) {
+                    if let Some(bg) = snap.styles.get(style as usize).and_then(|s| s.bg) {
+                        rects.extend(place(r).map(|r| (r, rgb(bg))));
+                    }
                 }
-                fore.push((r, style.fg.map(rgb).unwrap_or(pane_fg)));
             }
             for (r, c, under) in deco {
                 let kept = cancel.iter().filter(|(_, u)| *u == under).fold(vec![r], |parts, (hole, _)| {
@@ -638,35 +665,32 @@ impl App {
                     }
                 }
             }
+            let mut layer_i = layer_start;
+            let region_fg = region.fg.map(rgb);
             for p in &shown.placed {
                 // Its blocks, above its text.
                 images.extend(p.blocks.iter().filter_map(|(r, image)| {
                     let at = Rect { x: r.x + left, y: r.y + area.top, ..*r };
                     Some((at, at.intersect(clip)?, image.clone()))
                 }));
-                let lines = p.lines.iter().enumerate().map(|(i, l)| (p.top + l.top, l.height, p.offset(i)));
-                let on = |y: f32| fore.iter().filter(move |(r, _)| (r.y - y).abs() < 0.5);
-                let piece = |clip: Rect, color, dx: f32| Piece {
-                    source: Source::Segment(&p.key),
-                    left: left + dx,
-                    top: area.top + p.top,
-                    clip,
-                    color,
+                while layer_i < pane.layers.len() && pane.layers[layer_i].to <= p.seg.start {
+                    layer_i += 1;
+                }
+                let mut layer_end = layer_i;
+                while layer_end < pane.layers.len() && pane.layers[layer_end].from < p.seg.end {
+                    layer_end += 1;
+                }
+                let colors = layout::segment_colors(p, pane_fg, &pane.layers[layer_i..layer_end], &pane.selections, region_fg, |id| {
+                    snap.styles.get(id as usize).and_then(|s| s.fg).map(rgb)
+                });
+                let source = if colors.is_empty() {
+                    Source::Segment(&p.key)
+                } else if let Some(key) = self.layout.paint(&p.key, colors) {
+                    Source::Painted(key)
+                } else {
+                    Source::Segment(&p.key)
                 };
-                if p.indent == 0.0 && lines.clone().all(|(y, _, _)| on(y).next().is_none()) {
-                    pieces.push(piece(clip, pane_fg, 0.0));
-                    continue;
-                }
-                // Line by line: foreground highlights in spans, each
-                // clipped to its colour's; wrapped lines that hang drawn
-                // further right.
-                for (y, h, dx) in lines {
-                    let colored: Vec<(f32, f32, Rgb)> = on(y).map(|(r, c)| (r.x + left, r.x + left + r.w, *c)).collect();
-                    for (from, to, color) in render::spans(left, left + area.text_width(), &colored, pane_fg) {
-                        let span = Rect { x: from, y: area.top + y, w: to - from, h };
-                        pieces.extend(span.intersect(clip).map(|clip| piece(clip, color, dx)));
-                    }
-                }
+                segment_pieces(p, source, clip, pane_fg, &mut pieces);
             }
             // The mode line spans the pane and the gaps beside it; a divider
             // is in the middle of the gap on its right.
@@ -703,9 +727,10 @@ impl App {
         let texts: Vec<TextPiece> = pieces
             .iter()
             .filter_map(|p| {
-                let buffer = match p.source {
+                let buffer = match &p.source {
                     Source::Segment(key) => buffers.get(key)?,
-                    Source::Label(text) => self.labels.get(text)?,
+                    Source::Painted(key) => buffers.painted(key)?,
+                    Source::Label(text) => self.labels.get(*text)?,
                 };
                 Some(TextPiece { buffer, left: p.left, top: p.top, clip: p.clip, color: p.color })
             })
@@ -758,8 +783,10 @@ impl App {
         let n = c.rows.len().min(below.max(above));
         let top = if n <= below || below >= above { area.top + caret.y + lh } else { area.top + caret.y - n as f32 * lh };
         let hole = Rect { x, y: top, w: width, h: n as f32 * lh };
-        *pieces =
-            std::mem::take(pieces).into_iter().flat_map(|p| p.clip.minus(hole).into_iter().map(move |clip| Piece { clip, ..p })).collect();
+        *pieces = std::mem::take(pieces)
+            .into_iter()
+            .flat_map(|p| p.clip.minus(hole).into_iter().map(move |clip| Piece { clip, ..p.clone() }))
+            .collect();
         let popup = snap.style(snap.chrome.completion);
         let popup_fg = popup.fg.map(rgb).unwrap_or(frame_fg);
         rects.push((hole, popup.bg.map(rgb).unwrap_or(frame_bg)));
@@ -1260,5 +1287,33 @@ mod chrome_tests {
             assert_eq!(label_key(&run.text, &plain), label_key(&run.text, &selected), "selection keeps each shaped font");
             assert!(selected.bg.is_some());
         }
+    }
+
+    #[test]
+    fn dense_colored_segments_emit_single_piece_and_hanging_indents_emit_two() {
+        assert!(!needs_geometry(&Style { fg: Some(Color::new(255, 0, 0)), ..Style::default() }));
+        assert!(needs_geometry(&Style { bg: Some(Color::new(10, 20, 30)), ..Style::default() }));
+        assert!(needs_geometry(&Style { underline: Some((Underline::None, None)), ..Style::default() }));
+        assert!(needs_geometry(&Style { strike: Some(false), ..Style::default() }));
+
+        let text = techne_text::ropey::Rope::from_str(&format!("- {}\nplain line\n", "word ".repeat(30)));
+        let mut layout = Layout::new(14.0, "monospace");
+        layout.set_width(200.0);
+        layout.set_projections(&[techne_editor::present::Hang { line: 0, at: 2 }], &[], 1000.0);
+        let placed = layout.frame(&text, 0, 1000.0);
+        let clip = Rect { x: 10.0, y: 0.0, w: 200.0, h: 1000.0 };
+        let fg = Rgb(200, 200, 200);
+        let paint = layout.paint(&placed[1].key, vec![layout::ColorSpan { from: 0, to: 5, color: Rgb(255, 0, 0) }]).unwrap();
+        let mut plain_pieces = Vec::new();
+        segment_pieces(&placed[1], Source::Painted(paint), clip, fg, &mut plain_pieces);
+        assert_eq!(plain_pieces.len(), 1, "non-hanging colored segment draws in a single piece");
+        assert_eq!(plain_pieces[0].left, 10.0);
+
+        let hang_paint = layout.paint(&placed[0].key, vec![layout::ColorSpan { from: 0, to: 10, color: Rgb(0, 255, 0) }]).unwrap();
+        let mut hang_pieces = Vec::new();
+        segment_pieces(&placed[0], Source::Painted(hang_paint), clip, fg, &mut hang_pieces);
+        assert_eq!(hang_pieces.len(), 2, "hanging wrapped segment draws first line and indented tail");
+        assert_eq!(hang_pieces[0].left, 10.0);
+        assert!((hang_pieces[1].left - (10.0 + placed[0].indent)).abs() < 0.01);
     }
 }

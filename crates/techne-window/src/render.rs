@@ -1,7 +1,7 @@
 //! Drawing a frame with wgpu: rectangles (highlights, selections, carets,
 //! mode lines) from a small instanced pipeline, images (embedded blocks)
-//! as textured quads, then text through glyphon's glyph atlas. Text of another colour in a line (a highlight's) is the
-//! line's text drawn in spans, each clipped to its own.
+//! as textured quads, then text through glyphon's glyph atlas, with
+//! per-glyph foreground colours from cosmic-text.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -19,7 +19,7 @@ use glyphon::FontSystem;
 use crate::layout::Rect;
 
 /// A colour as sRGB bytes.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 impl Rgb {
@@ -30,7 +30,7 @@ impl Rgb {
         };
         [f(self.0), f(self.1), f(self.2), 1.0]
     }
-    fn glyphon(self) -> Color {
+    pub(crate) fn glyphon(self) -> Color {
         Color::rgb(self.0, self.1, self.2)
     }
 }
@@ -41,24 +41,6 @@ impl Rgb {
 /// styles (the faces Lisp defined).
 pub const FALLBACK_BG: Rgb = Rgb(0x1e, 0x1e, 0x2e);
 pub const FALLBACK_FG: Rgb = Rgb(0xcd, 0xd6, 0xf4);
-
-/// A line from `left` to `right` in spans of one colour: `plain`, with the
-/// `colored` ranges (from, to, colour) over it in order.
-pub fn spans(left: f32, right: f32, colored: &[(f32, f32, Rgb)], plain: Rgb) -> Vec<(f32, f32, Rgb)> {
-    colored.iter().fold(vec![(left, right, plain)], |spans, &(from, to, color)| {
-        spans
-            .into_iter()
-            .flat_map(|(a, b, c)| [(a, b.min(from), c), (a.max(from), b.min(to), color), (a.max(to), b, c)])
-            .filter(|(a, b, _)| a < b)
-            .fold(Vec::new(), |mut spans: Vec<(f32, f32, Rgb)>, (a, b, c)| {
-                match spans.last_mut() {
-                    Some(last) if last.2 == c => last.1 = b,
-                    _ => spans.push((a, b, c)),
-                }
-                spans
-            })
-    })
-}
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -672,18 +654,6 @@ mod tests {
         assert_eq!(&out[8..], [0; 4]);
         assert_eq!(half(0.5), 0x3800);
         assert_eq!(half(0.25), 0x3400);
-    }
-
-    #[test]
-    fn a_line_in_spans() {
-        let (a, b) = (Rgb(1, 0, 0), Rgb(0, 2, 0));
-        let p = Rgb(9, 9, 9);
-        assert_eq!(spans(0.0, 100.0, &[], p), [(0.0, 100.0, p)]);
-        // Overlapping (the later over the earlier), one past the right edge.
-        let colored = [(10.0, 20.0, a), (50.0, 70.0, b), (60.0, 80.0, a), (90.0, 120.0, b)];
-        let expected =
-            [(0.0, 10.0, p), (10.0, 20.0, a), (20.0, 50.0, p), (50.0, 60.0, b), (60.0, 80.0, a), (80.0, 90.0, p), (90.0, 100.0, b)];
-        assert_eq!(spans(0.0, 100.0, &colored, p), expected);
     }
 
     #[test]
