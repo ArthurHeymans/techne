@@ -82,6 +82,16 @@
          '("local" "ls" "local" "-I" "local" "/ssh:other:*.o" "local" "here" "mount" "box:" "" "src")
          (shell-path-plan '("run" "ls" "-I" "/ssh:other:*.o" "here" "/ssh:box:~/src"))))
 
+(define-test "interactive eza parses tree flags and separate option values"
+  (define (route . args)
+    (car (shell-path-plan (append '("run" "ls") args '("/ssh:box:/srv")) #:style "eza")))
+  (check "tree has no argument" "ssh" (route "-T"))
+  (check "clustered level" "ssh" (route "-TL" "2"))
+  (check "sort field" "ssh" (route "-s" "name"))
+  (check "time field" "ssh" (route "-t" "created"))
+  (check "ignore glob" "ssh" (route "--ignore-glob" "*.o"))
+  (check "tree followed by local operand" "local" (route "-T" "here")))
+
 (define-test "mixed ls operands stay local"
   (for-each (lambda (tail)
               (assert-equal "local" (car (shell-path-plan (append '("run" "ls" "/ssh:box:~/") tail)))))

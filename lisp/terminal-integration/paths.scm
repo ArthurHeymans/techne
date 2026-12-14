@@ -51,16 +51,19 @@
          (ssh ((caddr (find-method 'ssh)) hop '() (append (list "sh" "-c" script "techne" cwd) args))))
     (if (null? args) (cons "ssh" (cons "-t" (cdr ssh))) ssh)))
 
-;; GNU ls accepts a separate value only for required arguments. In a
-;; short cluster the first value-taking flag consumes the entire suffix.
-(define (ls-needs-value? arg)
-  (if (string-prefix? "--" arg)
-      (member arg '("--block-size" "--format" "--hide" "--ignore" "--indicator-style"
-                    "--quoting-style" "--sort" "--tabsize" "--time" "--time-style" "--width"))
-      (let loop ((i 1))
-        (and (< i (string-length arg))
-             (if (memv (string-ref arg i) '(#\I #\T #\w))
-                 (= (+ i 1) (string-length arg)) (loop (+ i 1)))))))
+;; In a short cluster the first value-taking flag consumes the suffix.
+;; In particular -T means tab size to GNU ls but tree layout to eza.
+(define (ls-needs-value? arg style)
+  (let ((eza? (equal? style "eza")))
+    (if (string-prefix? "--" arg)
+        (member arg (if eza?
+                        '("--level" "--width" "--color-scale-mode" "--ignore-glob" "--sort" "--time" "--time-style")
+                        '("--block-size" "--format" "--hide" "--ignore" "--indicator-style"
+                          "--quoting-style" "--sort" "--tabsize" "--time" "--time-style" "--width")))
+        (let loop ((i 1))
+          (and (< i (string-length arg))
+               (if (memv (string-ref arg i) (if eza? '(#\I #\L #\s #\t #\w) '(#\I #\T #\w)))
+                   (= (+ i 1) (string-length arg)) (loop (+ i 1))))))))
 
 ;; Classify options once for both routes. A pattern like /ssh:box:*.o is
 ;; still a pattern, even when another argument requires a local mount.
@@ -83,7 +86,7 @@
                     (apply append (reverse local))))
         (let ((arg (car rest)))
           (if (and options? (string-prefix? "-" arg) (> (string-length arg) 1))
-              (if (and (ls-needs-value? arg) (pair? (cdr rest)))
+              (if (and (ls-needs-value? arg style) (pair? (cdr rest)))
                   (loop (cddr rest) #t hosts (cons (list "local" arg "local" (cadr rest)) local)
                         (cons (cadr rest) (cons arg remote)))
                   (loop (cdr rest) (not (equal? arg "--")) hosts (cons (list "local" arg) local) (cons arg remote)))
