@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797258953238,
+  "lastUpdate": 1797258955121,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -80744,6 +80744,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 426209134,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 113538,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "83381d565bc9ff14c6e31f2db130b6ee3193abdf",
+          "message": "Keep typing responsive below colored terminal output (#492)\n\n* window: paint foreground colours per glyph instead of per-span TextAreas\n\nPreviously, `techne-window` drew each foreground-highlighted span by\nemitting a separate horizontally clipped glyphon `TextArea` per colour\nrun on every visual line, and called `layout::selection` for every\nvisible highlight even when it only set a foreground colour. On dense\nANSI output such as `eza --color=always -al`, glyphon re-walked every\nglyph of each line once per colour span and `layout::selection` scanned\ngraphemes repeatedly.\n\nPaint foreground colours directly onto glyphs via cosmic-text\n`Attrs::color` (`glyph.color_opt`), backed by a paint cache in `Layout`\nkeyed by `(geometry_key, color_spans)` and kept separate from the\ngeometry cache so paint-only updates never reshape geometry or trigger\nscrolling. Skip `layout::selection` for foreground-only highlights and\nskip `layout::inlays` unless an inlay sets a background, while keeping\nprecedence (`pane_fg < layers < region.fg < inlays`), decorations,\nhanging indents, theme updates, conceals, Unicode, ligatures and BiDi.\n\nThis lives in Rust because it sits on the wgpu/glyphon/cosmic-text\nrendering boundary where measured frame times were 144-148 ms (debug)\nand 24 ms (release) on colored `eza -al` output; after the change both\ndrop to match plain output (13 ms debug, 8 ms release).\n\n* window: derive segment placement from the pane clip rectangle\n\nThe Rust glyph renderer already has the text origin and width in its\nclip, so passing them separately duplicated three arguments.",
+          "timestamp": "2026-12-14T15:24:43+01:00",
+          "tree_id": "826c67fd162e4ff868644fd99974e973d1dcec69",
+          "url": "https://github.com/ArthurHeymans/techne/commit/83381d565bc9ff14c6e31f2db130b6ee3193abdf"
+        },
+        "date": 1797258955060,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 493131290,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 426209916,
             "unit": "instructions"
           },
           {
