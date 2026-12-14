@@ -7,6 +7,24 @@
                   "mount" "other:/" "" "tmp/out")
                 (shell-path-plan '("run" "cp" "--" "a b" "/ssh:user@build#2222:~/a\nb" "/ssh:other:/tmp/out"))))
 
+(define-test "file operands round trip through the planner without splitting or expansion"
+  ;; Deterministic cross product: the assertion identifies the exact failing name.
+  (for-each
+    (lambda (root)
+      (for-each
+        (lambda (a)
+          (for-each
+            (lambda (b)
+              (let* ((name (string-append a b))
+                     (arg (string-append "/ssh:user@build#2022:" root name)))
+                (check arg
+                       (list "local" "cp" "local" "--" "local" name "mount"
+                             (if (equal? root "/") "user@build:/" "user@build:") "2022" name)
+                       (shell-path-plan (list "run" "cp" "--" name arg)))))
+            '(".txt" "'quoted'" "\nnext" " *" "$(pwd)" "界")))
+        '("-flag" "a b" "home/" "#" "a:b" "λ")))
+    '("~/" "/" "")))
+
 (define-test "bad operands fail before a program or mount can start"
   (for-each (lambda (path) (assert-raises (shell-path-plan (list "run" "ls" path))))
             '("/ssh:-o:foo" "/ssh:build#22x:foo" "/ssh:build#65536:" "/ssh:build:~/../local"

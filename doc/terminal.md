@@ -207,6 +207,25 @@ This is not a switch of the terminal's Techne node or editor route.
   before cleanup, unmount the leftover `$TECHNE_LAST.mnt.*` directory
   with `fusermount3 -u` before removing the empty directory.
 
+## Verifying shell integration
+
+The normal Scheme suite opens `M-x shell` through editor keys in a fresh
+editor process for each startup profile. It uses real PTYs, not the desktop
+or your dotfiles. `nix develop` supplies Fish, Zsh, Bash, zoxide and Starship.
+
+```
+target/debug/techne test lisp/tests/terminal/shell-session.scm
+target/debug/techne test lisp/tests/terminal/shell-paths.scm
+```
+
+The three `remote-` profiles skip outside the VM check. On a KVM-enabled
+x86-64 Linux builder, run `nix build -L --no-link .#checks.x86_64-linux.shell-session`.
+It boots a client and server on a private network, runs the installed editor
+as an ordinary user and compares shell results with independent SSH commands.
+The two machines have different contents at the same path. The test also
+interrupts an active SSHFS reader and checks mount cleanup. No personal
+SSH host, account or key is needed.
+
 ## Benchmarks
 
 The `terminal-bench` example runs the Scheme parser and document projection

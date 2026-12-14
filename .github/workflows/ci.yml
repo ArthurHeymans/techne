@@ -116,6 +116,9 @@ jobs:
           primary-key: nix-${{ runner.os }}-${{ runner.arch }}-package-${{ hashFiles('flake.nix', 'flake.lock', 'Cargo.lock', 'rust-toolchain.toml') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-package-
       - run: nix build -L .#techne
+      # Reuse the installed package in an isolated client/server network.
+      - name: Shell over SSH and SSHFS
+        run: nix build -L --no-link .#checks.x86_64-linux.shell-session
       - run: |
           echo '(import (scheme base) (scheme write) (srfi 1)) (write (iota 3))' > /tmp/t.scm
           test "$(result/bin/techne run /tmp/t.scm)" = "(0 1 2)"
