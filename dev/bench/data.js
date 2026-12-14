@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797257734380,
+  "lastUpdate": 1797257736492,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -80396,6 +80396,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 426179710,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 113538,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "e95929acab6542b2a881b799455486a11b45eff8",
+          "message": "Browse shell results and use SSH paths in M-x shell (#491)\n\n* terminal: browse shell results and reuse displayed output in pipelines\n\nTrack prompt, execution and exit marks on the main screen. Keep bounded\nsnapshots of completed commands independently of live terminal redraws.\nM-x shell opts into a local pair of private runtime files for t last and\nt buffer. Only an editor action opens the piped text.\n\n* shell: load local shell integration and handle SSH paths\n\nLoad hooks after user startup without changing dotfiles. Support Bash,\nFish, Zsh and system bashrc files that start Fish. Resolve the planner\nrelative to the running editor or checkout instead of relying on PATH.\n\nUse the Scheme location parser for SSH operands. Run single-host ls on\nthe server to display absolute symlinks. Use temporary SSHFS mounts for\nmixed paths and clean them up on exit. Remote cd starts a nested SSH\nsession so exit returns to the original local shell.\n\n* shell: verify interactive startup and remote paths through real PTYs\n\nExercise M-x shell under seven startup profiles without a Techne binary\non PATH. Compare listings and mixed file operations against a second\nNixOS machine. Observe a live SSHFS mount, interrupt the reader, and\ncheck that both the mount and its directory disappear.\n\nRun the local matrix with the Scheme suites and the isolated three-shell\nSSH check in the installed package job.\n\n* shell: preserve prompt hooks and isolate nested terminal sessions\n\nUse a scalar prompt command for Bash before 5.1 and preserve existing\narrays on newer Bash. Report unusual Zsh return values as failures.\nResolve runtime directory links before pinning and clear inherited\ninbox settings when launching an unintegrated terminal.\n\n* shell: distinguish ls option values from local and remote operands\n\nConsume separate values for required GNU ls options before choosing a\nroute. Keep patterns literal even when a mixed listing needs SSHFS.\n\n* terminal: track transcript boundaries by cell through resize and reflow\n\nKeep the prompt or output start column when a command shares its row\nwith previous output. Carry that boundary through live row replacement\nand scrollback reflow. Preserve spaces before soft wraps, including\nwhen a logical line spans scrollback and the live grid.\n\n* shell: carry Fish eza icons and color to interactive SSH listings\n\nDetect the local eza icon preference without forwarding shell code.\nRequest styling only for terminal output and keep piped listings plain.\nCompare local and remote icon output in the NixOS test.\n\n* terminal: only clear inherited shell variables on local PTYs\n\nRemote nodes do not inherit the editor environment and reject variable\nremovals. Omit those entries so the PTY starts, while still clearing\nthe outer inbox for nested local terminals.\n\n* shell: preserve exported Bash prompt arrays and hook order\n\n* shell: classify remote listing operands with the selected tool’s options\n\n* terminal: follow the resized cursor and count writes past old wraps\n\n* terminal: keep colored log lines compact through display and capture\n\nStore successive ASCII styles as runs instead of expanding a whole row\ninto cells on the first color change. Materialize cells on edits and\nfall back for concealed text and non-default fills.\n\n* shell: complete SSH paths in Fish and run interactive commands remotely\n\nAsk Fish for host candidates and query one directory only on Tab.\nGive t tty a remote PTY and handle a simple remote cd followed by one\nliteral command at Enter, before Fish splits the two jobs. Exercise Tab\nand the remote terminal in the two-machine test.\n\n* shell: explain extra arguments to remote cd before starting SSH\n\nPoint Fish users to the missing separator and show the explicit t tty\nform. Reject the extra words without running them or contacting a host.",
+          "timestamp": "2026-12-14T15:08:11+01:00",
+          "tree_id": "8a898a536185ef26087e0d3945870dced5bd54a1",
+          "url": "https://github.com/ArthurHeymans/techne/commit/e95929acab6542b2a881b799455486a11b45eff8"
+        },
+        "date": 1797257736430,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 493131590,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 426209134,
             "unit": "instructions"
           },
           {
