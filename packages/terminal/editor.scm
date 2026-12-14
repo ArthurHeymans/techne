@@ -447,8 +447,10 @@ Press Return to send it; Escape or control-G cancels it."
 (define (with-last-output enabled run)
   (if (not enabled) (run #f #f #f)
       (let* ((runtime (get-environment-variable "XDG_RUNTIME_DIR"))
-             (temporary? (not (and runtime (string-prefix? "/" runtime))))
-             (root (if temporary? (string-append "/tmp/techne-shell-" (uuid-v4)) runtime)))
+             (resolved (and runtime (string-prefix? "/" runtime)
+                            (guard (e ((not (cancelled-condition? e)) #f)) (canonical-dir-path runtime))))
+             (temporary? (not resolved))
+             (root (or resolved (string-append "/tmp/techne-shell-" (uuid-v4)))))
         (when temporary? (create-directory root #o700))
         (let ((dir (open-pinned-dir root #f)) (leaf (string-append "techne-last-" (uuid-v4))))
           (dynamic-wind
@@ -485,7 +487,7 @@ Press Return to send it; Escape or control-G cancels it."
      #:environment (append (if last-path
                                (list (cons "TECHNE_LAST" last-path)
                                      (cons "TECHNE_SHELL_CLI" (guard (e (#t "techne")) (file-truename "/proc/self/exe"))))
-                               '())
+                               '(("TECHNE_LAST" . #f) ("TECHNE_SHELL_CLI" . #f)))
                            '(("TERM" . "xterm-256color") ("COLORTERM" . "truecolor") ("TERM_PROGRAM" . "techne"))))))
 
 (define (start-terminal! s dir program args #:interactive [interactive #f] #:popup-root [root #f] #:reuse [reuse #f])
