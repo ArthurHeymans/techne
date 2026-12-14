@@ -85,6 +85,17 @@
   (feed t (csi "1A") (csi "5G") "XY界" (csi "1B"))
   (check "extension after widening" "abcdXY界ef" (entry-output (event 'command-end))))
 
+(define-test "colored log lines stay compact until an edit needs cells"
+  (define t (make-terminal 3 80 #:reflow #t))
+  (feed t (csi "32m") "[1.234] " (csi "0m") "device: " (csi "33m") "ready" (csi "0m"))
+  (assert-equal "[1.234] device: ready" (car (terminal-row-runs (terminal-row t 0))))
+  (feed t "\rXY")
+  (assert-equal "XY.234] device: ready" (substring (row t 0) 0 21))
+  (check "unchanged styles" '(2 #f 3)
+         (map (lambda (i) (let ((fg (assq 'fg (cdr (vector-ref (cells t 0) i))))) (and fg (cdr fg)))) '(3 10 17)))
+  (feed t "\r\n" (csi "8m") "hidden" (csi "0m") " visible")
+  (assert-false (terminal-row-runs (terminal-row t 1))))
+
 (define-test "wrapping, split sequences, and cell editing"
   (let ((t (make-terminal 3 6)))
     (feed t "hello!" "X")

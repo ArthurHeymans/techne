@@ -73,6 +73,16 @@
   (let ((data (row-data r)))
     (cond ((string? data) (list data '() #f)) ((pair? data) data) (else #f))))
 
+;; Append-only logs often change colour several times per row. Keep their
+;; ASCII text and style boundaries until an edit actually needs cells.
+(define-record-type styled-line
+  (styled-line data) styled-line?
+  (data styled-data))
+
+(define (terminal-row-runs r)
+  "Return R's ASCII text and newest-first (start end style) runs, or #f."
+  (let ((data (row-data r))) (and (styled-line? data) (styled-data data))))
+
 (define ascii-characters
   (list->vector (map (lambda (i) (string (integer->char i))) (iota 95 32))))
 
@@ -80,10 +90,13 @@
   "Return the cell vector for row R, materializing it if needed."
   (let ((data (row-data r)))
     (if (vector? data) data
-        (let* ((data (terminal-row-ascii r)) (text (car data)) (attrs (cadr data)) (n (string-length text))
-               (cells (make-vector (terminal-row-columns r) (caddr data))))
-          (do ((i 0 (+ i 1))) ((= i n))
-            (vector-set! cells i (cons (vector-ref ascii-characters (- (char->integer (string-ref text i)) 32)) attrs)))
+        (let* ((runs (terminal-row-runs r)) (ascii (or runs (terminal-row-ascii r)))
+               (text (car ascii)) (cells (make-vector (terminal-row-columns r) (and (not runs) (caddr ascii)))))
+          (define (fill! from to attrs)
+            (do ((i from (+ i 1))) ((= i to))
+              (vector-set! cells i (cons (vector-ref ascii-characters (- (char->integer (string-ref text i)) 32)) attrs))))
+          (if runs (for-each (lambda (span) (apply fill! span)) (cdr runs))
+              (fill! 0 (string-length text) (cadr ascii)))
           (row-data-set! r cells)
           cells))))
 (define (fresh-screen rows cols)

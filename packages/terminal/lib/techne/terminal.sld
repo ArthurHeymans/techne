@@ -1,6 +1,6 @@
 (define-library (techne terminal)
   (export make-terminal terminal-feed! terminal-resize! terminal-reset!
-          terminal-rows terminal-columns terminal-row terminal-x terminal-y
+          terminal-rows terminal-columns terminal-row terminal-x terminal-y terminal-row-runs
           terminal-mode? terminal-title terminal-alternate?
           make-transcript transcript-event! transcript-entries
           entry-id entry-label entry-output entry-status entry-directory

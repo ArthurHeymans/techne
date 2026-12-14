@@ -15,7 +15,8 @@
   (%transcript #f '() 0))
 
 (define (visible-text row start)
-  (let ((plain (terminal-row-plain row)) (wrap (continuation row)))
+  (let ((plain (or (terminal-row-plain row) (and (terminal-row-runs row) (car (terminal-row-runs row)))))
+        (wrap (continuation row)))
     (if plain (substring plain (min start (string-length plain)))
         (let* ((cells (terminal-row-cells row)) (out (open-output-string))
                (end (or wrap (vector-length cells))))

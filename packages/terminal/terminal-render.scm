@@ -63,12 +63,23 @@
 ;; live byte size). Screen rows are padded so the cursor can sit on a blank.
 (define (render-row r)
   (or (terminal-row-cache r)
-      (let ((ascii (and (not (terminal-row-double-width? r)) (terminal-row-ascii r))))
-        ;; Compact rows may have a nonblank fill (DECALN). Only a space
-        ;; suffix can be projected by the padding fast path.
-        (if (and ascii (let ((fill (caddr ascii))) (or (not fill) (string=? (car fill) " "))))
-            (render-ascii-row r ascii)
-            (render-cells r)))))
+      (let ((ascii (and (not (terminal-row-double-width? r)) (terminal-row-ascii r)))
+            (line (and (not (terminal-row-double-width? r)) (terminal-row-runs r))))
+        (cond (line (render-runs r line))
+              ;; Nonblank fills (DECALN) require cell projection.
+              ((and ascii (let ((fill (caddr ascii))) (or (not fill) (string=? (car fill) " "))))
+               (render-ascii-row r ascii))
+              (else (render-cells r))))))
+
+(define (render-runs r line)
+  (let* ((text (car line)) (cols (terminal-row-columns r))
+         (live (string-append text (make-string (- cols (string-length text)) #\space) "\n"))
+         (runs (filter-map (lambda (span)
+                             (let ((face (and (pair? (caddr span)) (style-face (caddr span)))))
+                               (and face (list (car span) (cadr span) face)))) (reverse (cdr line))))
+         (snapshot (vector live (string-append text "\n") #f runs (+ cols 1) (terminal-row-prompt? r) #f)))
+    (terminal-row-cache-set! r snapshot)
+    snapshot))
 
 (define (render-ascii-row r ascii)
   (let* ((attrs (cadr ascii)) (fill (caddr ascii)) (n (string-length (car ascii)))
