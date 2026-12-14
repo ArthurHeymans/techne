@@ -484,10 +484,13 @@ Press Return to send it; Escape or control-G cancels it."
      "sh" command
      (lambda (p) (read p host))
      #:pty #t
-     #:environment (append (if last-path
-                               (list (cons "TECHNE_LAST" last-path)
-                                     (cons "TECHNE_SHELL_CLI" (guard (e (#t "techne")) (file-truename "/proc/self/exe"))))
-                               '(("TECHNE_LAST" . #f) ("TECHNE_SHELL_CLI" . #f)))
+     ;; Only local children inherit the editor's inbox. Remote spawn
+     ;; accepts string values, not the local #f removal convention.
+     #:environment (append (cond (node '())
+                                (last-path
+                                 (list (cons "TECHNE_LAST" last-path)
+                                       (cons "TECHNE_SHELL_CLI" (guard (e (#t "techne")) (file-truename "/proc/self/exe")))))
+                                (else '(("TECHNE_LAST" . #f) ("TECHNE_SHELL_CLI" . #f))))
                            '(("TERM" . "xterm-256color") ("COLORTERM" . "truecolor") ("TERM_PROGRAM" . "techne"))))))
 
 (define (start-terminal! s dir program args #:interactive [interactive #f] #:popup-root [root #f] #:reuse [reuse #f])
