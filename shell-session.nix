@@ -13,7 +13,9 @@ in pkgs.testers.runNixOSTest {
       openssh.authorizedKeys.keys = [ keys.snakeOilEd25519PublicKey ];
     };
     programs.bash.promptInit = ''PS1="REMOTE-READY> "'';
-    environment.systemPackages = [ pkgs.hello pkgs.eza ];
+    environment.systemPackages = [ pkgs.hello pkgs.eza (pkgs.writeShellScriptBin "check-tty" ''
+      test -t 0 && test -t 1 && test "$PWD" = /home/tester/fixture && cat /tmp/techne-side
+    '') ];
   };
   nodes.client = {
     virtualisation.memorySize = 2048;

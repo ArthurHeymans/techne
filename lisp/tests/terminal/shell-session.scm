@@ -36,6 +36,17 @@
     (assert-contains "broken -> ../missing" (cadr listing))
     (check "piped listing including absolute and broken links" listing (result "ls -al /ssh:server:~/fixture | cat")))
   (when (equal? (get-environment-variable "TECHNE_TEST_PROFILE") "remote-fish")
+    (let ((before (latest state)))
+      (string-for-each (lambda (c) (editor-press s (key-for-char c))) "cat /ssh:serv")
+      (keys s "TAB")
+      (wait "SSH alias completion" (lambda () (string-contains (document-string (session-document s)) "cat /ssh:server:")))
+      (string-for-each (lambda (c) (editor-press s (key-for-char c))) "~/fixture/tw")
+      (keys s "TAB")
+      (wait "remote file completion" (lambda () (string-contains (document-string (session-document s)) "two\\ words")))
+      (keys s "RET")
+      (wait "completed file" (lambda () (not (eq? before (latest state)))))
+      (check "completed filename with spaces" '(0 "B\nA\n") (result "t last")))
+    (check "remote job gets a terminal" '(0 "server\n") (result "cd /ssh:server:~/fixture; check-tty"))
     (check "matching local fixture" '(0 "") (result "mkdir icons; touch icons/main.rs"))
     (let ((local (result "ls -1 icons")))
       (assert-contains "main.rs" (cadr local))
@@ -210,6 +221,9 @@
     (config "fish/config.fish"
             (string-append "zoxide init fish --cmd cd | source\nstarship init fish | source\n"
                            (if (memq 'remote options) "alias ls='eza --icons=auto'\n" ""))))
+  (when (memq 'remote options)
+    (create-directory (string-append home "/.ssh") #o700)
+    (config ".ssh/config" "Host server\n"))
   (when (memq 'handoff options) (config ".bashrc" "exec fish\n")))
 
 (if (and (get-environment-variable "TECHNE_TEST_PROFILE") (member "session" (command-line)))

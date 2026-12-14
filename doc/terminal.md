@@ -191,11 +191,26 @@ cd /ssh:build:~/src/project
 ```
 
 `t at` executes a single program **on the server** in that directory.
+For an interactive program use `t tty /ssh:build:~/ sudo dmesg`. It
+requests a remote terminal and returns to the local prompt on exit.
 `cd` with a remote operand (or `t shell LOCATION`) starts an interactive
-SSH session there. Use `exit` to resume your unchanged local shell. Run
-`cd` on its own: a following `&& command` belongs to the local shell after
-SSH returns. Inside SSH use the server's ordinary paths and shell setup.
+SSH session there. Use `exit` to resume your unchanged local shell.
+Inside SSH use the server's ordinary paths and shell setup.
 This is not a switch of the terminal's Techne node or editor route.
+
+With the default Fish bindings in a local `M-x shell`:
+
+* Press Tab after `/ssh:` for hosts known to Fish, then after
+  `/ssh:build:~/` for remote entries. `cd` offers directories only.
+  Tab uses a bounded SSH request and GNU `find` on the server. Typing
+  alone does not connect. Names containing control characters are omitted.
+* Enter recognizes `cd /ssh:build:~/; sudo dmesg` as shorthand for one
+  `t tty` command. Use literal words only. For quoted arguments use `t tty`
+  directly. For several commands, enter the remote shell first.
+
+These shortcuts do not replace custom Fish key bindings. In other shells,
+scripts or with custom bindings, never rely on `cd LOCATION; command`
+to run the command remotely: it can run locally after SSH exits.
 
 * A standalone `/ssh:[user@]host[#port]:path` operand is recognized after
   shell parsing. Empty paths, `~` and relative paths start in the login

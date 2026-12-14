@@ -41,7 +41,7 @@
                                      (if relative ":" ":/"))
               (or (hop-port h) "") (or relative (substring path 1))))))
 
-(define (remote-command path args)
+(define (remote-command path args #:tty [tty #f])
   (let* ((hop (ssh-hop path)) (dir (location-path path)) (home (home-relative dir))
          ;; ssh starts in the login directory. Prefix relative names with
          ;; ./ so even a directory named '-' cannot mean the last directory.
@@ -49,7 +49,9 @@
          (script (string-append "CDPATH=; cd \"$1\" || exit 1; shift; "
                                 (if (null? args) "exec \"${SHELL:-/bin/sh}\" -i" "exec \"$@\"")))
          (ssh ((caddr (find-method 'ssh)) hop '() (append (list "sh" "-c" script "techne" cwd) args))))
-    (if (null? args) (cons "ssh" (cons "-t" (cdr ssh))) ssh)))
+    (cond (tty (append '("ssh" "-t" "-o" "LogLevel=ERROR") (cdr ssh)))
+          ((null? args) (cons "ssh" (cons "-t" (cdr ssh))))
+          (else ssh))))
 
 ;; In a short cluster the first value-taking flag consumes the suffix.
 ;; In particular -T means tab size to GNU ls but tree layout to eza.
@@ -104,5 +106,6 @@
            (if (equal? program "ls") (ls-plan words style)
                (cons "local" (cons program (apply append (map (lambda (arg) (operand program arg)) words)))))))
         ((and (= (length args) 2) (equal? (car args) "shell")) (remote-command (cadr args) '()))
-        ((and (>= (length args) 3) (equal? (car args) "at")) (remote-command (cadr args) (cddr args)))
-        (else (error "usage: t run PROGRAM [ARG ...] | t shell LOCATION | t at LOCATION PROGRAM [ARG ...]"))))
+        ((and (>= (length args) 3) (member (car args) '("at" "tty")))
+          (remote-command (cadr args) (cddr args) #:tty (equal? (car args) "tty")))
+        (else (error "usage: t run PROGRAM [ARG ...] | t shell LOCATION | t at|tty LOCATION PROGRAM [ARG ...]"))))

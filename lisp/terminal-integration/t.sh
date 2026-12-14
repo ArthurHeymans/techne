@@ -5,7 +5,7 @@ set -eu
 # Older sessions have no CLI hint. Resolve relative to the sourced
 # integration, never the project the user has since changed into.
 case "${1-}" in
-    run|shell|at|edit)
+    run|shell|at|tty|edit)
         if [ "${TECHNE_SHELL_CLI:-techne}" = techne ]; then
             for cli in "${0%/*}"/../../target/debug/techne "${0%/*}"/../../target/release/techne techne; do
                 if command -v "$cli" >/dev/null 2>&1; then
@@ -42,7 +42,7 @@ case "$*" in
                 *) exec "${TECHNE_SHELL_CLI:-techne}" --open "$PWD/$2" ;;
             esac
         fi
-        echo 'usage: t last | t buffer | t edit FILE | t run PROGRAM [ARG ...] | t shell LOCATION | t at LOCATION PROGRAM [ARG ...]' >&2
+        echo 'usage: t last | t buffer | t edit FILE | t run PROGRAM [ARG ...] | t shell LOCATION | t at|tty LOCATION PROGRAM [ARG ...]' >&2
         exit 2
         ;;
 esac
