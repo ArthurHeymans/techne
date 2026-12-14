@@ -103,6 +103,11 @@ if status is-interactive; and test "$TERM_PROGRAM" = techne
                         if test "$argv[1]" = --
                             set -e argv[1]
                         end
+                        if test (count $argv) -gt 1
+                            echo 'cd: expected one remote directory. Missing a semicolon? Try: cd /ssh:HOST:~/; COMMAND' >&2
+                            echo 'Or run: t tty /ssh:HOST:~/ COMMAND' >&2
+                            return 2
+                        end
                         __techne_dispatch shell $argv
                     else if test "$icons" = yes; and isatty stdout
                         set -lx TECHNE_LISTING_STYLE eza
