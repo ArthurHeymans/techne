@@ -13,8 +13,9 @@ if [[ $- == *i* && ${TERM_PROGRAM-} == techne && ! ${__techne_installed-} ]]; th
         printf '\033]7;file://%s%s\033\\\033]133;A\033\\' "${HOSTNAME-}" "$path"
     }
     PROMPT_COMMAND=(__techne_done "${PROMPT_COMMAND[@]}" __techne_precmd)
-    if [[ -n ${TECHNE_LAST-} ]] && ! type t &>/dev/null; then
-        __techne_helper=$(realpath -- "${BASH_SOURCE[0]}")
-        function t { command sh "${__techne_helper%/*}/t.sh" "$@"; }
+    if [[ -n ${TECHNE_LAST-} ]]; then
+        __techne_source=$(realpath -- "${BASH_SOURCE[0]}")
+        __techne_dir=${__techne_source%/*}
+        source "$__techne_dir/files.sh"
     fi
 fi

@@ -4,13 +4,13 @@ if [[ -o interactive && ${TERM_PROGRAM-} == techne ]]; then
     __techne_preexec() { printf '\033]133;C\033\\'; }
     __techne_precmd() {
         printf '\033]133;D;%d\033\\' "$?"
-        local path=${PWD//%/%25}
-        printf '\033]7;file://%s%s\033\\\033]133;A\033\\' "$HOST" "$path"
+        local cwd=${PWD//\%/%25}
+        printf '\033]7;file://%s%s\033\\\033]133;A\033\\' "$HOST" "$cwd"
     }
     add-zsh-hook preexec __techne_preexec
     add-zsh-hook precmd __techne_precmd
-    if [[ -n ${TECHNE_LAST-} ]] && ! type t &>/dev/null; then
-        __techne_helper=${${(%):-%x}:A:h}/t.sh
-        function t { command sh "$__techne_helper" "$@"; }
+    if [[ -n ${TECHNE_LAST-} ]]; then
+        __techne_dir=${${(%):-%x}:A:h}
+        source "$__techne_dir/files.sh"
     fi
 fi

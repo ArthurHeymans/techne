@@ -1,0 +1,7 @@
+(import (techne))
+(require "paths.scm")
+(guard (e ((error-object? e)
+           (display (string-append "t: " (error-object-message e) "\n") (current-error-port))
+           (exit 2)))
+  (for-each (lambda (field) (display field) (write-char #\x0))
+            (shell-path-plan (cdr (command-line)))))

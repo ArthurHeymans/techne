@@ -6,10 +6,40 @@ if status is-interactive; and test "$TERM_PROGRAM" = techne
     function __techne_postexec --on-event fish_postexec
         printf '\e]133;D;%d\a' $status
     end
-    if set -q TECHNE_LAST; and not type -q t
+    if set -q TECHNE_LAST; and not functions -q __techne_dispatch
         set -l helper (path dirname (realpath (status filename)))/t.sh
-        function t --inherit-variable helper
+        function __techne_dispatch --inherit-variable helper
             command sh "$helper" $argv
+        end
+        if not type -q t
+            function t
+                __techne_dispatch $argv
+            end
+        end
+        # Keep Fish's own cd history, zoxide and user functions for local
+        # operands. Inspect argv only after Fish has parsed the command.
+        for name in cd ls cat head tail less more stat file du wc grep rg find fd tree eza bat sort uniq cut diff cmp cp mv mkdir rmdir rm touch chmod tee sha256sum b3sum awk sed jq tar gzip xz zstd
+            type -q $name; or continue
+            set -l original __techne_local_$name
+            if functions -q $name
+                functions -c $name $original
+            end
+            function $name --inherit-variable name --inherit-variable original
+                if set -q argv[1]; and string match -q '/ssh:*' -- $argv
+                    if test "$name" = cd
+                        if test "$argv[1]" = --
+                            set -e argv[1]
+                        end
+                        __techne_dispatch shell $argv
+                    else
+                        __techne_dispatch run $name $argv
+                    end
+                else if functions -q $original
+                    $original $argv
+                else
+                    command $name $argv
+                end
+            end
         end
     end
     function __techne_precmd --on-event fish_prompt

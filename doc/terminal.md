@@ -102,11 +102,10 @@ without the editor as `(techne terminal)` (after `(use-package-directory! "packa
 ## Command history and pipelines
 
 Open `M-x shell`. It runs your real shell on the same kind of PTY as
-`M-x terminal`. Source **one** script from this checkout in the shell or
-its interactive startup file. For example, from the checkout root:
+`M-x terminal`. Local Bash, Fish and Zsh load the integration at startup
+without editing your dotfiles. At the first prompt, try:
 
 ```sh
-source lisp/terminal-integration/fish  # or bash or zsh
 seq 5
 t last | sort -r | t buffer
 ```
@@ -131,20 +130,82 @@ soft wraps but cannot separate stderr, background output or reconstruct
 text after a screen redraw. A pager's alternate screen isn't a text log.
 
 Local `M-x shell` also publishes the latest result as a private file in
-`$XDG_RUNTIME_DIR`. With that directory set, the scripts define `t` if
-there isn't already a command by that name. Keep `t.sh` beside the script.
+`$XDG_RUNTIME_DIR`, or in a private directory in `/tmp` when it is unset.
+The scripts define `t` if there isn't already a command by that name.
 
 * `t last` writes the previous result to stdout. Wait for the next prompt
   before using it. Each completed command replaces that result.
 * `command | t buffer` stores up to 1 MiB of UTF-8 input separately,
   without terminal rendering. Only `C-c C-v` opens it. A new successful
   pipe replaces the pending text, not any buffer already opened.
-* `t edit FILE` invokes `techne --open` for one file. Put `techne` on PATH.
+* `t edit FILE` invokes `techne --open` for one file. On Linux the local
+  shell gets the running executable's path as `TECHNE_SHELL_CLI`. On other
+  systems put `techne` on PATH.
 
 The shell and its children can read the two runtime files. Techne removes
 both on normal PTY shutdown. A crash can leave them until runtime directory
 cleanup. Use `M-x terminal` instead if you don't want output in runtime
 files. Neither command installs scripts on remote hosts.
+
+### SSH paths in a local shell
+
+In a local `M-x shell`, try these examples with your own SSH alias in
+place of `build`:
+
+```sh
+ls /ssh:build:~/src
+cat /ssh:build:/etc/os-release | grep PRETTY_NAME
+diff README.md /ssh:build:~/src/project/README.md
+cp /ssh:build:~/out/build.log ./build.log
+cp ./notes.txt '/ssh:build:~/work/meeting notes.txt'
+printf 'done\n' | tee /ssh:build:~/work/status
+```
+
+When all `ls` operands are on one SSH host, Techne runs `ls` there. This
+shows the server's `..` and symlink targets, including absolute Nix store
+links. Mixed listings and other programs run **locally**. For those, the
+integration passes remote operands as paths on temporary SSHFS mounts.
+It shares a mount within one command for
+paths on the same host, port and base (home or root), then unmounts it.
+This supports mixed local and remote arguments, including different hosts.
+Changes to mounted files affect the remote machine. Output such as `find`
+results can name the temporary mount, which expires when the command exits.
+Use `t at` for stable server paths, large searches and builds.
+
+The scripts wrap common file commands, including `ls`, `cat`, `rg`,
+`grep`, `find`, `head`, `tail`, `wc`, `diff`, `cp`, `mv`, `mkdir`, `rm`
+and `tee`. `t run PROGRAM ...` applies the same path handling to any local
+executable. Fish delegates local calls to the previous function, including
+zoxide's `cd`. Bash and Zsh leave existing functions alone. Use `t shell`
+or `t run` if a function or alias takes precedence.
+
+```sh
+t run git -C /ssh:build:~/src/project status
+t at /ssh:build:~/src/project git status
+cd /ssh:build:~/src/project
+```
+
+`t at` executes a single program **on the server** in that directory.
+`cd` with a remote operand (or `t shell LOCATION`) starts an interactive
+SSH session there. Use `exit` to resume your unchanged local shell. Run
+`cd` on its own: a following `&& command` belongs to the local shell after
+SSH returns. Inside SSH use the server's ordinary paths and shell setup.
+This is not a switch of the terminal's Techne node or editor route.
+
+* A standalone `/ssh:[user@]host[#port]:path` operand is recognized after
+  shell parsing. Empty paths, `~` and relative paths start in the login
+  directory. Use one hop, or an SSH config alias with `ProxyJump`. Mounted
+  operands reject `..` and SSHFS restricts escaping symlinks.
+* Globs, `<`, `>` and substitutions are processed by your local shell
+  before argument handling. Use `cat` or `tee` for remote input/output,
+  or `t at /ssh:build:~/src sh -c 'wc -l *.c'` for server-side expansion.
+* These helpers require Bash 4.4+ and OpenSSH with noninteractive access
+  (`BatchMode=yes`). File operands also need SSHFS with `contain_symlinks`,
+  SFTP on the server, working FUSE, `fusermount3` and `mountpoint` locally.
+  `cd` and `t at` do not need FUSE. None needs `techne-node` on the server.
+  Mounts are private to the user, not a sandbox. If the helper is killed
+  before cleanup, unmount the leftover `$TECHNE_LAST.mnt.*` directory
+  with `fusermount3 -u` before removing the empty directory.
 
 ## Benchmarks
 

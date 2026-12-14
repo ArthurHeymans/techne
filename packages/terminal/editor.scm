@@ -1,6 +1,6 @@
 ;;; A local PTY and a screen per buffer. The existing process primitives
 ;;; own the child; all policy, parsing, projection and input live here.
-(import (techne editor) (techne terminal) (techne uuid))
+(import (techne editor) (techne terminal) (techne uuid) (only (techne path) path-directory))
 (require "../../lisp/editor/session.scm")
 (require "../../lisp/editor/remote.scm")
 (require "../../lisp/editor/operations.scm")
@@ -417,7 +417,7 @@ Press Return to send it; Escape or control-G cancels it."
 (define-command (shell-piped-buffer s n)
   "Open text sent to this shell with a pipeline ending in t buffer."
   (let ((read-inbox (inbox (live-state s))))
-    (unless read-inbox (error "Use a local M-x shell with XDG_RUNTIME_DIR set"))
+    (unless read-inbox (error "Use a local M-x shell"))
     (let ((bytes (read-inbox)))
       (unless bytes (error "Pipe text to t buffer first"))
       (show-output! s (utf8->string bytes) "Piped shell output"))))
@@ -445,8 +445,11 @@ Press Return to send it; Escape or control-G cancels it."
 ;; Only M-x shell opts into publishing the most recent display text, and
 ;; only locally. No terminal sequence chooses a filename or an editor action.
 (define (with-last-output enabled run)
-  (let ((root (and enabled (get-environment-variable "XDG_RUNTIME_DIR"))))
-    (if (not (and root (string-prefix? "/" root))) (run #f #f #f)
+  (if (not enabled) (run #f #f #f)
+      (let* ((runtime (get-environment-variable "XDG_RUNTIME_DIR"))
+             (temporary? (not (and runtime (string-prefix? "/" runtime))))
+             (root (if temporary? (string-append "/tmp/techne-shell-" (uuid-v4)) runtime)))
+        (when temporary? (create-directory root #o700))
         (let ((dir (open-pinned-dir root #f)) (leaf (string-append "techne-last-" (uuid-v4))))
           (dynamic-wind
             (lambda () #f)
@@ -457,7 +460,8 @@ Press Return to send it; Escape or control-G cancels it."
             (lambda ()
               (guard (e (#t #f)) (pinned-dir-delete! dir leaf))
               (guard (e (#t #f)) (pinned-dir-delete! dir (string-append leaf ".in")))
-              (pinned-dir-close! dir)))))))
+              (pinned-dir-close! dir)
+              (when temporary? (guard (e (#t #f)) (delete-path root #f)))))))))
 
 ;; The node owns the remote PTY; the editor keeps its grid locally.
 (define (call-with-terminal-pty dir program args t read #:last [last-path #f])
@@ -478,7 +482,10 @@ Press Return to send it; Escape or control-G cancels it."
      "sh" command
      (lambda (p) (read p host))
      #:pty #t
-     #:environment (append (if last-path (list (cons "TECHNE_LAST" last-path)) '())
+     #:environment (append (if last-path
+                               (list (cons "TECHNE_LAST" last-path)
+                                     (cons "TECHNE_SHELL_CLI" (guard (e (#t "techne")) (file-truename "/proc/self/exe"))))
+                               '())
                            '(("TERM" . "xterm-256color") ("COLORTERM" . "truecolor") ("TERM_PROGRAM" . "techne"))))))
 
 (define (start-terminal! s dir program args #:interactive [interactive #f] #:popup-root [root #f] #:reuse [reuse #f])
@@ -577,13 +584,19 @@ Start it on the machine of the current buffer's directory."
 
 (define-command (shell s n)
   "Open an interactive terminal with local output reuse.
-Source the shell integration to browse command history and pipe t last."
+Local Bash, Fish and Zsh load the shell integration automatically."
   (open-shell! s (default-directory s) #f #:reuse #t))
 
 (define (open-shell! s dir root #:reuse [reuse #f])
   (let* ((shell (get-environment-variable "SHELL"))
          (program (and (not (remote-path? dir)) (if (and shell (not (string=? shell ""))) shell "sh"))))
-    (start-terminal! s dir program '() #:interactive #t #:popup-root root #:reuse reuse)))
+    (if (and reuse program (member (file-name program) '("bash" "fish" "zsh")))
+        ;; Resolve the shipped scripts beside our loaded package, never
+        ;; relative to the project in which the shell happens to start.
+        (let* ((editor (package-path (find-package '(techne terminal))))
+               (launcher (file-truename (string-append (path-directory editor) "/../../lisp/terminal-integration/start.sh"))))
+          (start-terminal! s dir "sh" (list launcher program) #:interactive #t #:reuse #t))
+        (start-terminal! s dir program '() #:interactive #t #:popup-root root #:reuse reuse))))
 
 (define-command (terminal-here s n)
   "Open a fresh shell in this pane at the project root.

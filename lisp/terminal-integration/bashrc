@@ -1,0 +1,3 @@
+if [[ -r ~/.bashrc ]]; then source ~/.bashrc; fi
+XDG_DATA_DIRS=${XDG_DATA_DIRS#"$TECHNE_INTEGRATION/startup:"}
+source "$TECHNE_INTEGRATION/bash"
