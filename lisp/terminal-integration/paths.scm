@@ -51,35 +51,47 @@
          (ssh ((caddr (find-method 'ssh)) hop '() (append (list "sh" "-c" script "techne" cwd) args))))
     (if (null? args) (cons "ssh" (cons "-t" (cdr ssh))) ssh)))
 
-;; SSHFS deliberately refuses readlink on absolute and upward links. Let
-;; the host's ls report those links and the real parent directory instead.
-;; Never send a local filename to a server, even after an explicit --.
-(define (remote-listing args)
-  (let loop ((rest args) (prefix #f) (options? #t) (out '()))
+;; GNU ls accepts a separate value only for required arguments. In a
+;; short cluster the first value-taking flag consumes the entire suffix.
+(define (ls-needs-value? arg)
+  (if (string-prefix? "--" arg)
+      (member arg '("--block-size" "--format" "--hide" "--ignore" "--indicator-style"
+                    "--quoting-style" "--sort" "--tabsize" "--time" "--time-style" "--width"))
+      (let loop ((i 1))
+        (and (< i (string-length arg))
+             (if (memv (string-ref arg i) '(#\I #\T #\w))
+                 (= (+ i 1) (string-length arg)) (loop (+ i 1)))))))
+
+;; Classify options once for both routes. A pattern like /ssh:box:*.o is
+;; still a pattern, even when another argument requires a local mount.
+(define (ls-plan args)
+  (let loop ((rest args) (options? #t) (hosts '()) (local '()) (remote '()))
     (if (null? rest)
-        (and prefix
-             (let ((ssh (remote-command prefix (cons "ls" (reverse out)))))
-               (cons "ssh" (cons "-n" (cdr ssh)))))
+        ;; SSHFS refuses readlink on absolute and upward links. Use the
+        ;; server's ls only when every file belongs to that one server.
+        (if (and (pair? hosts) (car hosts) (every (lambda (h) (equal? h (car hosts))) hosts))
+            (let ((ssh (remote-command (car hosts) (cons "ls" (reverse remote)))))
+              (cons "ssh" (cons "-n" (cdr ssh))))
+            (append '("local" "ls") (apply append (reverse local))))
         (let ((arg (car rest)))
-          (cond ((and options? (string-prefix? "-" arg) (> (string-length arg) 1))
-                 (loop (cdr rest) prefix (not (equal? arg "--")) (cons arg out)))
-                ((string-prefix? "/ssh:" arg)
-                 (let* ((route (location-prefix arg)) (path (location-path arg))
-                        (home (home-relative path)))
-                   (and (or (not prefix) (equal? prefix route))
-                        (loop (cdr rest) route options?
-                              (cons (if home (string-append "./" home) path) out)))))
-                (else #f))))))
+          (if (and options? (string-prefix? "-" arg) (> (string-length arg) 1))
+              (if (and (ls-needs-value? arg) (pair? (cdr rest)))
+                  (loop (cddr rest) #t hosts (cons (list "local" arg "local" (cadr rest)) local)
+                        (cons (cadr rest) (cons arg remote)))
+                  (loop (cdr rest) (not (equal? arg "--")) hosts (cons (list "local" arg) local) (cons arg remote)))
+              (let* ((field (operand "ls" arg)) (mounted? (equal? (car field) "mount"))
+                     (path (and mounted? (location-path arg))) (home (and path (home-relative path))))
+                (loop (cdr rest) options? (cons (and mounted? (location-prefix arg)) hosts)
+                      (cons field local) (cons (if home (string-append "./" home) path) remote))))))))
 
 (define (shell-path-plan args)
   "Plan t run, shell or at for ARGS as NUL-safe argument fields."
   (cond ((and (>= (length args) 2) (equal? (car args) "run"))
          (when (or (string-prefix? "-" (cadr args)) (string-prefix? "/ssh:" (cadr args)))
            (error "Expected a local program name" (cadr args)))
-         (let* ((program (cadr args)) (words (cddr args))
-                (operands (map (lambda (arg) (operand program arg)) words)))
-           (or (and (equal? program "ls") (remote-listing words))
-               (cons "local" (cons program (apply append operands))))))
+         (let ((program (cadr args)) (words (cddr args)))
+           (if (equal? program "ls") (ls-plan words)
+               (cons "local" (cons program (apply append (map (lambda (arg) (operand program arg)) words)))))))
         ((and (= (length args) 2) (equal? (car args) "shell")) (remote-command (cadr args) '()))
         ((and (>= (length args) 3) (equal? (car args) "at")) (remote-command (cadr args) (cddr args)))
         (else (error "usage: t run PROGRAM [ARG ...] | t shell LOCATION | t at LOCATION PROGRAM [ARG ...]"))))

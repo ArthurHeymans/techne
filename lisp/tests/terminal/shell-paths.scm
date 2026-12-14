@@ -72,6 +72,16 @@
                     (read (string-append text chunk))))))
           #:directory home)))))
 
+(define-test "ls option values are not file operands"
+  (define (where . args) (car (shell-path-plan (append '("run" "ls") args '("/ssh:box:~/src")))))
+  (for-each (lambda (flag) (check flag "ssh" (where flag "*.o")))
+            '("-I" "-alI" "--ignore" "--hide" "--sort" "--time-style" "-w" "-T"))
+  (check "attached value still leaves local path" "local" (where "-I*.o" "here"))
+  (check "after separator" "local" (where "--" "-I" "here"))
+  (check "pattern is literal even in a mixed command"
+         '("local" "ls" "local" "-I" "local" "/ssh:other:*.o" "local" "here" "mount" "box:" "" "src")
+         (shell-path-plan '("run" "ls" "-I" "/ssh:other:*.o" "here" "/ssh:box:~/src"))))
+
 (define-test "mixed ls operands stay local"
   (for-each (lambda (tail)
               (assert-equal "local" (car (shell-path-plan (append '("run" "ls" "/ssh:box:~/") tail)))))
