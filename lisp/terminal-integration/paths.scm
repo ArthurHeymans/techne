@@ -64,15 +64,23 @@
 
 ;; Classify options once for both routes. A pattern like /ssh:box:*.o is
 ;; still a pattern, even when another argument requires a local mount.
-(define (ls-plan args)
+(define (ls-plan args style)
+  ;; SSH has no tty here. Request presentation explicitly only when the
+  ;; local destination is a terminal. User flags follow our defaults.
+  (define (listing words)
+    (cond ((equal? style "eza")
+           (append '("sh" "-c" "if command -v eza >/dev/null; then exec eza --icons=always --color=always \"$@\"; fi; exec ls --color=always \"$@\"" "ls") words))
+          ((equal? style "color") (append '("ls" "--color=always") words))
+          (else (cons "ls" words))))
   (let loop ((rest args) (options? #t) (hosts '()) (local '()) (remote '()))
     (if (null? rest)
         ;; SSHFS refuses readlink on absolute and upward links. Use the
         ;; server's ls only when every file belongs to that one server.
         (if (and (pair? hosts) (car hosts) (every (lambda (h) (equal? h (car hosts))) hosts))
-            (let ((ssh (remote-command (car hosts) (cons "ls" (reverse remote)))))
+            (let ((ssh (remote-command (car hosts) (listing (reverse remote)))))
               (cons "ssh" (cons "-n" (cdr ssh))))
-            (append '("local" "ls") (apply append (reverse local))))
+            (append (if (equal? style "eza") '("local" "eza" "local" "--icons=auto") '("local" "ls"))
+                    (apply append (reverse local))))
         (let ((arg (car rest)))
           (if (and options? (string-prefix? "-" arg) (> (string-length arg) 1))
               (if (and (ls-needs-value? arg) (pair? (cdr rest)))
@@ -84,13 +92,13 @@
                 (loop (cdr rest) options? (cons (and mounted? (location-prefix arg)) hosts)
                       (cons field local) (cons (if home (string-append "./" home) path) remote))))))))
 
-(define (shell-path-plan args)
-  "Plan t run, shell or at for ARGS as NUL-safe argument fields."
+(define (shell-path-plan args #:style [style #f])
+  "Plan ARGS as NUL-safe fields, using STYLE for interactive listings."
   (cond ((and (>= (length args) 2) (equal? (car args) "run"))
          (when (or (string-prefix? "-" (cadr args)) (string-prefix? "/ssh:" (cadr args)))
            (error "Expected a local program name" (cadr args)))
          (let ((program (cadr args)) (words (cddr args)))
-           (if (equal? program "ls") (ls-plan words)
+           (if (equal? program "ls") (ls-plan words style)
                (cons "local" (cons program (apply append (map (lambda (arg) (operand program arg)) words)))))))
         ((and (= (length args) 2) (equal? (car args) "shell")) (remote-command (cadr args) '()))
         ((and (>= (length args) 3) (equal? (car args) "at")) (remote-command (cadr args) (cddr args)))

@@ -1,6 +1,12 @@
 # Keep the requested program in the shell's foreground process group. The
 # Scheme planner returns NUL-delimited argv fields, never code to evaluate.
 set -eu
+# The planner's stdout is a pipe even when the listing is interactive.
+if [[ -t 1 && $1 == run && ${2-} == ls ]]; then
+    export TECHNE_LISTING_STYLE=${TECHNE_LISTING_STYLE:-color}
+else
+    unset TECHNE_LISTING_STYLE
+fi
 exec {plan}< <("${TECHNE_SHELL_CLI:-techne}" run "${BASH_SOURCE[0]%/*}/plan.scm" "$@")
 planner=$!
 mapfile -d '' -t fields <&"$plan"

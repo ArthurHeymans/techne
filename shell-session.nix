@@ -13,14 +13,14 @@ in pkgs.testers.runNixOSTest {
       openssh.authorizedKeys.keys = [ keys.snakeOilEd25519PublicKey ];
     };
     programs.bash.promptInit = ''PS1="REMOTE-READY> "'';
-    environment.systemPackages = [ pkgs.hello ];
+    environment.systemPackages = [ pkgs.hello pkgs.eza ];
   };
   nodes.client = {
     virtualisation.memorySize = 2048;
     users.users.tester = user;
     boot.kernelModules = [ "fuse" ];
     programs.fuse.enable = true;
-    environment.systemPackages = with pkgs; [ fish zsh starship zoxide sshfs util-linux git ];
+    environment.systemPackages = with pkgs; [ fish zsh starship zoxide sshfs util-linux git eza ];
     programs.ssh.extraConfig = ''
       Host server
         User tester
@@ -34,6 +34,7 @@ in pkgs.testers.runNixOSTest {
     client.wait_for_unit("multi-user.target")
     server.succeed("echo server > /tmp/techne-side; install -d -o tester /home/tester/fixture; echo stream-active > /home/tester/stream")
     client.succeed("echo client > /tmp/techne-side")
+    server.succeed("mkdir /home/tester/icons && touch /home/tester/icons/main.rs")
     server.succeed("cd /home/tester/fixture && printf 'B\\nA\\n' > 'two words' && ln -s ${pkgs.hello}/bin/hello .profile && ln -s ../missing broken")
     client.succeed("install -o tester -m 600 ${keys.snakeOilEd25519PrivateKey} /home/tester/id_test")
     client.wait_until_succeeds("su - tester -c 'ssh -o BatchMode=yes server true'")

@@ -163,7 +163,12 @@ printf 'done\n' | tee /ssh:build:~/work/status
 
 When all `ls` operands are on one SSH host, Techne runs `ls` there. This
 shows the server's `..` and symlink targets, including absolute Nix store
-links. Mixed listings and other programs run **locally**. For those, the
+links. Interactive listings request color. If Fish aliases `ls` to
+`eza --icons=auto`, Techne uses the server's `eza` for icons and colors,
+falling back to colored `ls` if `eza` is missing. Pipes and redirected
+output use plain `ls` unless you request styling explicitly.
+
+Mixed listings and other programs run **locally**. For those, the
 integration passes remote operands as paths on temporary SSHFS mounts.
 It shares a mount within one command for
 paths on the same host, port and base (home or root), then unmounts it.

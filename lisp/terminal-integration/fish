@@ -24,13 +24,22 @@ if status is-interactive; and test "$TERM_PROGRAM" = techne
             if functions -q $name
                 functions -c $name $original
             end
-            function $name --inherit-variable name --inherit-variable original
+            # Keep the presentation requested by a Fish eza alias. Never
+            # ship a user's function body or shell source to another host.
+            set -l icons no
+            if test "$name" = ls; and functions --details --verbose ls | string match -qr '^alias ls=eza .*--icons=auto( |$)'
+                set icons yes
+            end
+            function $name --inherit-variable name --inherit-variable original --inherit-variable icons
                 if set -q argv[1]; and string match -q '/ssh:*' -- $argv
                     if test "$name" = cd
                         if test "$argv[1]" = --
                             set -e argv[1]
                         end
                         __techne_dispatch shell $argv
+                    else if test "$icons" = yes; and isatty stdout
+                        set -lx TECHNE_LISTING_STYLE eza
+                        __techne_dispatch run ls $argv
                     else
                         __techne_dispatch run $name $argv
                     end

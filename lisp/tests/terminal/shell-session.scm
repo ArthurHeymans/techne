@@ -34,7 +34,15 @@
   (let ((listing (reference "ls -al ./fixture")))
     (assert-contains ".profile -> /nix/store/" (cadr listing))
     (assert-contains "broken -> ../missing" (cadr listing))
-    (check "remote listing including absolute and broken links" listing (result "ls -al /ssh:server:~/fixture")))
+    (check "piped listing including absolute and broken links" listing (result "ls -al /ssh:server:~/fixture | cat")))
+  (when (equal? (get-environment-variable "TECHNE_TEST_PROFILE") "remote-fish")
+    (check "matching local fixture" '(0 "") (result "mkdir icons; touch icons/main.rs"))
+    (let ((local (result "ls -1 icons")))
+      (assert-contains "main.rs" (cadr local))
+      (assert-false (equal? (cadr local) "main.rs\n"))
+      (check "remote Fish alias icons" local (result "ls -1 /ssh:server:~/icons")))
+    (check "piped listing has no icons or ANSI" '(0 "main.rs\n")
+           (result "ls -1 /ssh:server:~/icons | cat")))
   (compare "t at /ssh:server:~/fixture pwd" "cd fixture && pwd")
   (compare "cat '/ssh:server:~/fixture/two words' | sort" "sort 'fixture/two words'")
   (check "copy in" '(0 "") (result "cp '/ssh:server:~/fixture/two words' copy"))
@@ -198,7 +206,9 @@
   (when (memq 'custom-cd options) (config ".zshrc" "cd() { cd_result=ok; builtin cd \"$@\"; }\n"))
   (when (memq 'plugins options)
     (create-directory (string-append home "/fish") #o700)
-    (config "fish/config.fish" "zoxide init fish --cmd cd | source\nstarship init fish | source\n"))
+    (config "fish/config.fish"
+            (string-append "zoxide init fish --cmd cd | source\nstarship init fish | source\n"
+                           (if (memq 'remote options) "alias ls='eza --icons=auto'\n" ""))))
   (when (memq 'handoff options) (config ".bashrc" "exec fish\n")))
 
 (if (and (get-environment-variable "TECHNE_TEST_PROFILE") (member "session" (command-line)))
