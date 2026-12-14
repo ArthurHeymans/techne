@@ -73,6 +73,18 @@
   (terminal-resize! t 2 10)
   (check "logical line without prompt" "abcdef\n" (entry-output (event 'command-end))))
 
+(define-test "transcript follows cursor clamping and edits past an old wrap"
+  (define log (make-transcript))
+  (define t (make-terminal 3 8 #:reflow #t))
+  (define (event kind) (transcript-event! log t kind 0 "/"))
+  (event 'prompt) (feed t "12345") (event 'command-start)
+  (terminal-resize! t 3 4) (feed t "X")
+  (check "first character at clamped cursor" "X" (entry-output (event 'command-end)))
+  (feed t "\r\n") (event 'prompt) (event 'command-start)
+  (feed t "abcdef") (terminal-resize! t 3 10)
+  (feed t (csi "1A") (csi "5G") "XY界" (csi "1B"))
+  (check "extension after widening" "abcdXY界ef" (entry-output (event 'command-end))))
+
 (define-test "wrapping, split sequences, and cell editing"
   (let ((t (make-terminal 3 6)))
     (feed t "hello!" "X")

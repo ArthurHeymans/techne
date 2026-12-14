@@ -10,7 +10,18 @@
   (rendition rendition rendition-set!)
   (barrier barrier? barrier-set!)
   (prompt terminal-row-prompt? prompt-set!)
-  (continuation continuation continuation-set!))
+  (continuation wrap-column continuation-set!))
+
+;; Widening preserves the old wrap, not the padding to its right. Later
+;; writes can occupy that padding. Count them for both capture and reflow,
+;; including edits made by cursor motion, insert mode and wide glyphs.
+(define (continuation r)
+  (let ((wrap (wrap-column r)))
+    (and wrap
+         (if (= wrap (terminal-row-columns r)) wrap
+             (let ((cells (terminal-row-cells r)))
+               (let trim ((n (vector-length cells)))
+                 (if (and (> n wrap) (not (vector-ref cells (- n 1)))) (trim (- n 1)) n)))))))
 
 (define (terminal-row-double-width? r)
   "Return whether terminal row R has double-width columns."
@@ -311,7 +322,14 @@ With REFLOW, rewrap saved lines on width changes."
                                     (mark (active-boundary t)))
                                 (when (and mark (eq? r (boundary-row mark)))
                                   (boundary-row-set! mark new)
-                                  (boundary-column-set! mark (min limit (boundary-column mark))))
+                                  ;; A mark at the cursor must move with it. An
+                                  ;; older mark can still be just past the row.
+                                  (let ((at-cursor? (and (= j (sy s))
+                                                         (= (boundary-column mark)
+                                                            (+ (sx s) (if (wrap? s) 1 0))))))
+                                    (boundary-column-set! mark
+                                      (if at-cursor? (min (- limit 1) (sx s))
+                                          (min limit (boundary-column mark))))))
                                 new))))))))
            (lines-set! s v) (sy-set! s (- (sy s) skip))
             (let* ((r (vector-ref v (sy s))) (limit (if (terminal-row-double-width? r) (max 1 (quotient cols 2)) cols)))
