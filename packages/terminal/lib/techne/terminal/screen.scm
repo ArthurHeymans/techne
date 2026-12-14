@@ -23,9 +23,17 @@
   (left left left-set!) (right right right-set!)
   (wrap wrap? wrap-set!) (saved saved saved-set!))
 
+;; The active prompt or command boundary moves with its cells. History
+;; numbers alone cannot identify it after reflow renumbers scrollback.
+(define-record-type boundary
+  (make-boundary row column index) boundary?
+  (row boundary-row boundary-row-set!) (column boundary-column boundary-column-set!)
+  (index boundary-index boundary-index-set!))
+
 (define-record-type terminal
   (%terminal rows cols main alt alternate history first next modes style protected
-             g0 g1 shifted tabs title state header reply resize-request event level page-length cursor-style ansi-modes dec-modes link apc-size reflow) terminal?
+             g0 g1 shifted tabs title state header reply resize-request event level page-length cursor-style ansi-modes dec-modes link apc-size reflow boundary) terminal?
+  (boundary active-boundary boundary-set!)
   (rows terminal-rows rows-set!) (cols terminal-columns columns-set!)
   (main main main-set!) (alt alt alt-set!)
   (alternate terminal-alternate? alternate-set!)
@@ -87,7 +95,7 @@ With REFLOW, rewrap saved lines on width changes."
     (%terminal rows cols (fresh-screen rows cols) (fresh-screen rows cols) #f
                (make-vector (max 0 limit) #f) 0 0 '(wrap cursor) '() #f
                #f #f #f (default-tabs cols) "" 'ground "" send resize event 65 #f 2
-               (make-hash-table) (make-hash-table) #f 0 reflow)))
+               (make-hash-table) (make-hash-table) #f 0 reflow #f)))
 
 (define (active t) (if (terminal-alternate? t) (alt t) (main t)))
 (define (terminal-x t)
@@ -298,7 +306,13 @@ With REFLOW, rewrap saved lines on width changes."
                              (vector-copy! copy 0 cells 0 (min limit n))
                              (when (and (< limit n) (eq? (vector-ref cells limit) 'tail))
                                (vector-set! copy (- limit 1) #f))
-                             (make-row cols copy #f (rendition r) (barrier? r) (terminal-row-prompt? r) #f))))))))
+                              (let ((new (make-row cols copy #f (rendition r) (barrier? r) (terminal-row-prompt? r)
+                                                   (and (continuation r) (min limit (continuation r)))))
+                                    (mark (active-boundary t)))
+                                (when (and mark (eq? r (boundary-row mark)))
+                                  (boundary-row-set! mark new)
+                                  (boundary-column-set! mark (min limit (boundary-column mark))))
+                                new))))))))
            (lines-set! s v) (sy-set! s (- (sy s) skip))
             (let* ((r (vector-ref v (sy s))) (limit (if (terminal-row-double-width? r) (max 1 (quotient cols 2)) cols)))
               (sx-set! s (min (sx s) (- limit 1))))

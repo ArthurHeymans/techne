@@ -39,6 +39,40 @@
            '(1 "/before/" "[scrollback truncated]\nc\nd\ne\n")
            (list (entry-id e) (entry-directory e) (entry-output e)))))
 
+(define-test "transcript marks use cell columns, not string offsets or whole rows"
+  (define log (make-transcript))
+  (define t (make-terminal 4 20 #:reflow #t))
+  (define (event kind) (transcript-event! log t kind 0 "/"))
+  (feed t "界e\x301;") (event 'prompt) (feed t "$ echo") (event 'command-start)
+  (feed t "result")
+  (let ((e (event 'command-end)))
+    (check "prompt after unterminated output" "$ echo" (entry-label e))
+    (check "output starts mid-row" "result" (entry-output e))))
+
+(define-test "transcript retains styled spaces across wraps and resize"
+  (define log (make-transcript))
+  (define t (make-terminal 3 4 #:reflow #t))
+  (define (event kind) (transcript-event! log t kind 0 "/"))
+  (event 'prompt) (feed t "$ a\r\n") (event 'command-start)
+  (feed t (csi "31m") "ab  cd" (csi "0m"))
+  (check "soft wrap" "ab  cd" (entry-output (event 'command-end)))
+  (feed t "\r\n") (event 'prompt) (feed t "$ b\r\n") (event 'command-start)
+  (feed t "abc") (terminal-resize! t 3 8)
+  (check "live row" "abc" (entry-output (event 'command-end)))
+  (feed t "\r\n") (event 'prompt) (feed t "$ c\r\n") (event 'command-start)
+  (feed t "one two three\r\n2\r\n3\r\n4\r\n") (terminal-resize! t 3 5)
+  (check "reflowed history" "one two three\n2\n3\n4\n" (entry-output (event 'command-end))))
+
+(define-test "resize keeps a mid-row boundary across history and the live grid"
+  (define log (make-transcript))
+  (define t (make-terminal 2 6 #:reflow #t))
+  (define (event kind) (transcript-event! log t kind 0 "/"))
+  (event 'prompt) (feed t "$ ") (event 'command-start)
+  (feed t "abcdef\r\n")
+  (terminal-resize! t 2 4)
+  (terminal-resize! t 2 10)
+  (check "logical line without prompt" "abcdef\n" (entry-output (event 'command-end))))
+
 (define-test "wrapping, split sequences, and cell editing"
   (let ((t (make-terminal 3 6)))
     (feed t "hello!" "X")
