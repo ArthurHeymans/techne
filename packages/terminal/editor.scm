@@ -1,6 +1,6 @@
 ;;; A local PTY and a screen per buffer. The existing process primitives
 ;;; own the child; all policy, parsing, projection and input live here.
-(import (techne editor) (techne terminal))
+(import (techne editor) (techne terminal) (techne uuid) (only (techne path) path-directory))
 (require "../../lisp/editor/session.scm")
 (require "../../lisp/editor/remote.scm")
 (require "../../lisp/editor/operations.scm")
@@ -9,8 +9,10 @@
 (require "terminal-graphics.scm")
 
 (define-record-type terminal-session
-  (%terminal screen projection directory popup-root process reader drawer dirty writer pending size status input pane-size graphics password-probe)
+  (%terminal screen projection directory popup-root process reader drawer dirty writer pending size status input pane-size graphics password-probe transcript inbox)
   terminal-session?
+  (transcript transcript)
+  (inbox inbox inbox-set!)
   (popup-root popup-root)
   (screen screen) (projection projection) (directory directory directory-set!)
   (process process process-set!) (reader reader reader-set!)
@@ -178,6 +180,8 @@
     ("C-c M-d" terminal-char-mode) ("C-c C-c" terminal-interrupt) ("C-c C-k" terminal-kill-process)
     ("C-c C-p" terminal-previous-prompt) ("C-c C-n" terminal-next-prompt)
     ("C-c C-w" terminal-send-password)
+    ("C-c C-o" shell-last-output) ("C-c C-y" shell-copy-output)
+    ("C-c C-h" shell-history) ("C-c C-f" shell-last-failure) ("C-c C-v" shell-piped-buffer)
     ("C-c M-p" terminal-previous-link) ("C-c M-n" terminal-next-link)
     ("RET" terminal-open-link)
     ("<f12>" terminal-copy-mode) ("M-x" execute-extended-command)))
@@ -388,8 +392,81 @@ Press Return to send it; Escape or control-G cancels it."
                                              #:stdin 'null #:stdout 'null #:stderr 'null)))))
         (message! s "No terminal hyperlink at point"))))
 
+(define (shell-entries s)
+  (let* ((state (session-of (current-buffer s)))
+         (entries (and state (transcript-entries (transcript state)))))
+    (unless state (error "Use this command in a terminal"))
+    (unless (pair? entries) (error "No completed command; source the matching lisp/terminal-integration script"))
+    entries))
+
+(define (entry-title e)
+  (string-append "#" (number->string (entry-id e)) "  exit " (number->string (entry-status e)) "  "
+                 (string-join (string-split (entry-label e) "\n") " ") "  " (entry-directory e)))
+
+(define (show-output! s text title)
+  (let* ((d (make-document text))
+         (name (let loop ((i 1))
+                 (let ((n (string-append "*shell output " (number->string i) "*")))
+                   (if (buffer-named n) (loop (+ 1 i)) n)))))
+    (pop-to-buffer! s (make-generated-buffer! name d 'log-mode))
+    (message! s title)))
+
+(define (show-entry! s e)
+  (show-output! s (entry-output e) (entry-title e)))
+
+(define-command (shell-piped-buffer s n)
+  "Open text sent to this shell with a pipeline ending in t buffer."
+  (let ((read-inbox (inbox (live-state s))))
+    (unless read-inbox (error "Use a local M-x shell"))
+    (let ((bytes (read-inbox)))
+      (unless bytes (error "Pipe text to t buffer first"))
+      (show-output! s (utf8->string bytes) "Piped shell output"))))
+
+(define-command (shell-last-output s n)
+  "Open the last command's displayed output as a searchable text buffer."
+  (show-entry! s (car (shell-entries s))))
+
+(define-command (shell-copy-output s n)
+  "Copy the last command's displayed output without its prompt."
+  (kill-save! s (entry-output (car (shell-entries s))) #f #f)
+  (message! s "Copied shell output"))
+
+(define-command (shell-last-failure s n)
+  "Open the most recent failed command's output."
+  (let ((entry (find (lambda (e) (not (zero? (entry-status e)))) (shell-entries s))))
+    (if entry (show-entry! s entry) (message! s "No failed commands in shell history"))))
+
+(define-command (shell-history s n)
+  "Open a command's output by prompt, status or directory."
+  (let ((choices (map (lambda (e) (cons (entry-title e) e)) (shell-entries s))))
+    (completing-read s "Shell output: " (map car choices)
+                     #:accept (lambda (s c) (show-entry! s (cdr (assoc (candidate-text c) choices)))))))
+
+;; Only M-x shell opts into publishing the most recent display text, and
+;; only locally. No terminal sequence chooses a filename or an editor action.
+(define (with-last-output enabled run)
+  (if (not enabled) (run #f #f #f)
+      (let* ((runtime (get-environment-variable "XDG_RUNTIME_DIR"))
+             (resolved (and runtime (string-prefix? "/" runtime)
+                            (guard (e ((not (cancelled-condition? e)) #f)) (canonical-dir-path runtime))))
+             (temporary? (not resolved))
+             (root (or resolved (string-append "/tmp/techne-shell-" (uuid-v4)))))
+        (when temporary? (create-directory root #o700))
+        (let ((dir (open-pinned-dir root #f)) (leaf (string-append "techne-last-" (uuid-v4))))
+          (dynamic-wind
+            (lambda () #f)
+            (lambda ()
+              (run (string-append root "/" leaf)
+                   (lambda (text) (pinned-dir-publish-private! dir leaf (string->utf8 text)))
+                   (lambda () (pinned-dir-read-bytes dir (string-append leaf ".in") 1048576))))
+            (lambda ()
+              (guard (e (#t #f)) (pinned-dir-delete! dir leaf))
+              (guard (e (#t #f)) (pinned-dir-delete! dir (string-append leaf ".in")))
+              (pinned-dir-close! dir)
+              (when temporary? (guard (e (#t #f)) (delete-path root #f)))))))))
+
 ;; The node owns the remote PTY; the editor keeps its grid locally.
-(define (call-with-terminal-pty dir program args t read)
+(define (call-with-terminal-pty dir program args t read #:last [last-path #f])
   (let* ((dir (if (remote-path? dir) (remote-absolute-path dir) dir))
          (node (location-endpoint dir))
          (facts (and node (node-facts node)))
@@ -407,9 +484,17 @@ Press Return to send it; Escape or control-G cancels it."
      "sh" command
      (lambda (p) (read p host))
      #:pty #t
-     #:environment '(("TERM" . "xterm-256color") ("COLORTERM" . "truecolor") ("TERM_PROGRAM" . "techne")))))
+     ;; Only local children inherit the editor's inbox. Remote spawn
+     ;; accepts string values, not the local #f removal convention.
+     #:environment (append (cond (node '())
+                                (last-path
+                                 (list (cons "TECHNE_LAST" last-path)
+                                       (cons "TECHNE_SHELL_CLI" (guard (e (#t "techne")) (file-truename "/proc/self/exe")))))
+                                (else '(("TECHNE_LAST" . #f) ("TECHNE_SHELL_CLI" . #f))))
+                           '(("TERM" . "xterm-256color") ("COLORTERM" . "truecolor") ("TERM_PROGRAM" . "techne"))))))
 
-(define (start-terminal! s dir program args #:interactive [interactive #f] #:popup-root [root #f])
+(define (start-terminal! s dir program args #:interactive [interactive #f] #:popup-root [root #f] #:reuse [reuse #f])
+  (define publish #f)
   (let* ((name (let loop ((i 1))
                  (let ((name (if (= i 1) "*terminal*" (string-append "*terminal " (number->string i) "*"))))
                    (if (buffer-named name) (loop (+ i 1)) name))))
@@ -417,16 +502,21 @@ Press Return to send it; Escape or control-G cancels it."
          (t (make-terminal (car size) (cadr size) #:history history-limit #:reflow #t
                            #:reply (lambda (text) (send! s state text))
                            #:event (lambda (kind value)
-                                      (if (eq? kind 'directory)
-                                          (let ((cwd (terminal-directory-uri dir host value)))
-                                            (when cwd (directory-set! state cwd)))
-                                          (terminal-graphics-event! (graphics state) (screen state) kind value
-                                                                    (lambda (answer) (send! s state answer)))))
+                                      (case kind
+                                        ((directory)
+                                         (let ((cwd (terminal-directory-uri dir host value)))
+                                           (when cwd (directory-set! state cwd))))
+                                        ((prompt command-start command-end)
+                                         (let ((e (transcript-event! (transcript state) (screen state) kind value (directory state))))
+                                           (when (and e publish)
+                                             (guard (err (#t (message! s (error-text err)))) (publish (entry-output e))))))
+                                        (else (terminal-graphics-event! (graphics state) (screen state) kind value
+                                                                       (lambda (answer) (send! s state answer))))))
                            #:resize (lambda (rows cols)
                                       (let ((p (process state)))
                                         (when p (process-resize p rows cols))))))
          (projection (make-terminal-projection d history-limit)))
-    (set! state (%terminal t projection dir root #f #f #f #f #f '() 0 "Starting" 'semi size (make-terminal-graphics) #f))
+    (set! state (%terminal t projection dir root #f #f #f #f #f '() 0 "Starting" 'semi size (make-terminal-graphics) #f (make-transcript) #f))
     (let ((b (make-generated-buffer! name d 'terminal-mode #:state state)))
       ;; The buffer belongs to the editor; the PTY, input handlers and grid
       ;; belong to this generation. Preserve the last projected text, not
@@ -456,11 +546,15 @@ Press Return to send it; Escape or control-G cancels it."
            (lambda ()
               (let ((exit-status
                      (guard (e ((not (cancelled-condition? e)) (error-text e)))
-                        (call-with-terminal-pty dir program args t
-                          (lambda (p endpoint-host)
-                            (set! host endpoint-host)
-                            (process-set! state p) (status-set! state #f)
-                            (read-output! s b state p))))))
+                        (with-last-output (and reuse (not (remote-path? dir)))
+                          (lambda (last-path write-last read-inbox)
+                            (inbox-set! state read-inbox)
+                            (set! publish write-last)
+                            (call-with-terminal-pty dir program args t
+                              (lambda (p endpoint-host)
+                                (set! host endpoint-host)
+                                (process-set! state p) (status-set! state #f)
+                                (read-output! s b state p)) #:last last-path))))))
                 (process-set! state #f)
                 (pending-set! state '()) (size-set! state 0)
                 (when (writer state) (task-cancel (writer state)) (writer-set! state #f))
@@ -493,10 +587,21 @@ Press Return to send it; Escape or control-G cancels it."
 Start it on the machine of the current buffer's directory."
   (open-shell! s (default-directory s) #f))
 
-(define (open-shell! s dir root)
+(define-command (shell s n)
+  "Open an interactive terminal with local output reuse.
+Local Bash, Fish and Zsh load the shell integration automatically."
+  (open-shell! s (default-directory s) #f #:reuse #t))
+
+(define (open-shell! s dir root #:reuse [reuse #f])
   (let* ((shell (get-environment-variable "SHELL"))
          (program (and (not (remote-path? dir)) (if (and shell (not (string=? shell ""))) shell "sh"))))
-    (start-terminal! s dir program '() #:interactive #t #:popup-root root)))
+    (if (and reuse program (member (file-name program) '("bash" "fish" "zsh")))
+        ;; Resolve the shipped scripts beside our loaded package, never
+        ;; relative to the project in which the shell happens to start.
+        (let* ((editor (package-path (find-package '(techne terminal))))
+               (launcher (file-truename (string-append (path-directory editor) "/../../lisp/terminal-integration/start.sh"))))
+          (start-terminal! s dir "sh" (list launcher program) #:interactive #t #:reuse #t))
+        (start-terminal! s dir program '() #:interactive #t #:popup-root root #:reuse reuse))))
 
 (define-command (terminal-here s n)
   "Open a fresh shell in this pane at the project root.

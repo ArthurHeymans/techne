@@ -4,6 +4,7 @@
   (editor "editor.scm"
     (commands
       (terminal "Open a new terminal running the user's shell.")
+      (shell "Open an interactive terminal with local output reuse.")
       (terminal-toggle "Toggle the project's shell without killing it.")
       (terminal-here "Open a fresh shell in this pane at the project root.")
       (terminal-command "Read a shell command and run it on a new terminal.")

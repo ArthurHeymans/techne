@@ -99,6 +99,153 @@ one projection roughly every 16 ms during a burst. EOF flushes the last
 update immediately. The screen, parser and key encoder live in `packages/terminal` and can be used
 without the editor as `(techne terminal)` (after `(use-package-directory! "packages/terminal")`).
 
+## Command history and pipelines
+
+Open `M-x shell`. It runs your real shell on the same kind of PTY as
+`M-x terminal`. Local Bash, Fish and Zsh load the integration at startup
+without editing your dotfiles. At the first prompt, try:
+
+```sh
+seq 5
+t last | sort -r | t buffer
+```
+
+Press `C-c C-v` in the terminal to open the five lines in reverse order.
+`C-x o` returns to the shell when the output opened in a second pane.
+
+| In the terminal | Action |
+| --- | --- |
+| `C-c C-h` | Search recent prompts, exit codes and directories. Return opens the chosen output. |
+| `C-c C-o` | Open the last command's displayed output in a read-only buffer. |
+| `C-c C-y` | Copy the last output without its prompt. |
+| `C-c C-f` | Open the last failed command's output. |
+| `C-c C-v` | Open the last text piped to `t buffer`. |
+
+The first four commands also work in `M-x terminal` with integration.
+The scripts mark execution and exit with OSC 133 C and D. Techne keeps
+32 results per terminal in memory, including the displayed prompt and
+input as a label. Labels are never executed. Output is the tail of the
+visible text, limited by scrollback and 65,536 characters. This joins
+soft wraps but cannot separate stderr, background output or reconstruct
+text after a screen redraw. A pager's alternate screen isn't a text log.
+
+Local `M-x shell` also publishes the latest result as a private file in
+`$XDG_RUNTIME_DIR`, or in a private directory in `/tmp` when it is unset.
+The scripts define `t` if there isn't already a command by that name.
+
+* `t last` writes the previous result to stdout. Wait for the next prompt
+  before using it. Each completed command replaces that result.
+* `command | t buffer` stores up to 1 MiB of UTF-8 input separately,
+  without terminal rendering. Only `C-c C-v` opens it. A new successful
+  pipe replaces the pending text, not any buffer already opened.
+* `t edit FILE` invokes `techne --open` for one file. On Linux the local
+  shell gets the running executable's path as `TECHNE_SHELL_CLI`. On other
+  systems put `techne` on PATH.
+
+The shell and its children can read the two runtime files. Techne removes
+both on normal PTY shutdown. A crash can leave them until runtime directory
+cleanup. Use `M-x terminal` instead if you don't want output in runtime
+files. Neither command installs scripts on remote hosts.
+
+### SSH paths in a local shell
+
+In a local `M-x shell`, try these examples with your own SSH alias in
+place of `build`:
+
+```sh
+ls /ssh:build:~/src
+cat /ssh:build:/etc/os-release | grep PRETTY_NAME
+diff README.md /ssh:build:~/src/project/README.md
+cp /ssh:build:~/out/build.log ./build.log
+cp ./notes.txt '/ssh:build:~/work/meeting notes.txt'
+printf 'done\n' | tee /ssh:build:~/work/status
+```
+
+When all `ls` operands are on one SSH host, Techne runs `ls` there. This
+shows the server's `..` and symlink targets, including absolute Nix store
+links. Interactive listings request color. If Fish aliases `ls` to
+`eza --icons=auto`, Techne uses the server's `eza` for icons and colors,
+falling back to colored `ls` if `eza` is missing. Pipes and redirected
+output use plain `ls` unless you request styling explicitly.
+
+Mixed listings and other programs run **locally**. For those, the
+integration passes remote operands as paths on temporary SSHFS mounts.
+It shares a mount within one command for
+paths on the same host, port and base (home or root), then unmounts it.
+This supports mixed local and remote arguments, including different hosts.
+Changes to mounted files affect the remote machine. Output such as `find`
+results can name the temporary mount, which expires when the command exits.
+Use `t at` for stable server paths, large searches and builds.
+
+The scripts wrap common file commands, including `ls`, `cat`, `rg`,
+`grep`, `find`, `head`, `tail`, `wc`, `diff`, `cp`, `mv`, `mkdir`, `rm`
+and `tee`. `t run PROGRAM ...` applies the same path handling to any local
+executable. Fish delegates local calls to the previous function, including
+zoxide's `cd`. Bash and Zsh leave existing functions alone. Use `t shell`
+or `t run` if a function or alias takes precedence.
+
+```sh
+t run git -C /ssh:build:~/src/project status
+t at /ssh:build:~/src/project git status
+cd /ssh:build:~/src/project
+```
+
+`t at` executes a single program **on the server** in that directory.
+For an interactive program use `t tty /ssh:build:~/ sudo dmesg`. It
+requests a remote terminal and returns to the local prompt on exit.
+`cd` with a remote operand (or `t shell LOCATION`) starts an interactive
+SSH session there. Use `exit` to resume your unchanged local shell.
+Inside SSH use the server's ordinary paths and shell setup.
+This is not a switch of the terminal's Techne node or editor route.
+
+With the default Fish bindings in a local `M-x shell`:
+
+* Press Tab after `/ssh:` for hosts known to Fish, then after
+  `/ssh:build:~/` for remote entries. `cd` offers directories only.
+  Tab uses a bounded SSH request and GNU `find` on the server. Typing
+  alone does not connect. Names containing control characters are omitted.
+* Enter recognizes `cd /ssh:build:~/; sudo dmesg` as shorthand for one
+  `t tty` command. Use literal words only. For quoted arguments use `t tty`
+  directly. For several commands, enter the remote shell first.
+
+These shortcuts do not replace custom Fish key bindings. In other shells,
+scripts or with custom bindings, never rely on `cd LOCATION; command`
+to run the command remotely: it can run locally after SSH exits.
+
+* A standalone `/ssh:[user@]host[#port]:path` operand is recognized after
+  shell parsing. Empty paths, `~` and relative paths start in the login
+  directory. Use one hop, or an SSH config alias with `ProxyJump`. Mounted
+  operands reject `..` and SSHFS restricts escaping symlinks.
+* Globs, `<`, `>` and substitutions are processed by your local shell
+  before argument handling. Use `cat` or `tee` for remote input/output,
+  or `t at /ssh:build:~/src sh -c 'wc -l *.c'` for server-side expansion.
+* These helpers require Bash 4.4+ and OpenSSH with noninteractive access
+  (`BatchMode=yes`). File operands also need SSHFS with `contain_symlinks`,
+  SFTP on the server, working FUSE, `fusermount3` and `mountpoint` locally.
+  `cd` and `t at` do not need FUSE. None needs `techne-node` on the server.
+  Mounts are private to the user, not a sandbox. If the helper is killed
+  before cleanup, unmount the leftover `$TECHNE_LAST.mnt.*` directory
+  with `fusermount3 -u` before removing the empty directory.
+
+## Verifying shell integration
+
+The normal Scheme suite opens `M-x shell` through editor keys in a fresh
+editor process for each startup profile. It uses real PTYs, not the desktop
+or your dotfiles. `nix develop` supplies Fish, Zsh, Bash, zoxide and Starship.
+
+```
+target/debug/techne test lisp/tests/terminal/shell-session.scm
+target/debug/techne test lisp/tests/terminal/shell-paths.scm
+```
+
+The three `remote-` profiles skip outside the VM check. On a KVM-enabled
+x86-64 Linux builder, run `nix build -L --no-link .#checks.x86_64-linux.shell-session`.
+It boots a client and server on a private network, runs the installed editor
+as an ordinary user and compares shell results with independent SSH commands.
+The two machines have different contents at the same path. The test also
+interrupts an active SSHFS reader and checks mount cleanup. No personal
+SSH host, account or key is needed.
+
 ## Benchmarks
 
 The `terminal-bench` example runs the Scheme parser and document projection

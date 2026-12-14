@@ -1,9 +1,28 @@
 # Source from ~/.bashrc to report the cwd and semantic prompts to Techne.
 if [[ $- == *i* && ${TERM_PROGRAM-} == techne && ! ${__techne_installed-} ]]; then
     __techne_installed=1
+    # PS0 runs after Bash reads a complete command, before execution.
+    PS0=${PS0-}$'\033]133;C\033\\'
+    __techne_done() {
+        local result=$?
+        printf '\033]133;D;%d\033\\' "$result"
+        return "$result"
+    }
     __techne_precmd() {
         local path=${PWD//%/%25}
         printf '\033]7;file://%s%s\033\\\033]133;A\033\\' "${HOSTNAME-}" "$path"
     }
-    PROMPT_COMMAND+=(__techne_precmd)
+    # Bash before 5.1 runs only element zero. Keep scalar hooks scalar;
+    # newlines also terminate a trailing comment in the user's hook.
+    if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )) &&
+       [[ $(declare -p PROMPT_COMMAND 2>/dev/null) =~ ^declare[[:space:]]-[[:alpha:]]*a[[:alpha:]]*[[:space:]] ]]; then
+        PROMPT_COMMAND=(__techne_done "${PROMPT_COMMAND[@]}" __techne_precmd)
+    else
+        PROMPT_COMMAND=$'__techne_done\n'"${PROMPT_COMMAND-}"$'\n__techne_precmd'
+    fi
+    if [[ -n ${TECHNE_LAST-} ]]; then
+        __techne_source=$(realpath -- "${BASH_SOURCE[0]}")
+        __techne_dir=${__techne_source%/*}
+        source "$__techne_dir/files.sh"
+    fi
 fi

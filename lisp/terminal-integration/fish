@@ -1,7 +1,130 @@
 # Source from a Fish config to report the cwd and semantic prompts.
 if status is-interactive; and test "$TERM_PROGRAM" = techne
+    function __techne_preexec --on-event fish_preexec
+        printf '\e]133;C\a'
+    end
+    function __techne_postexec --on-event fish_postexec
+        printf '\e]133;D;%d\a' $status
+    end
+    if set -q TECHNE_LAST; and not functions -q __techne_dispatch
+        set -l helper (path dirname (realpath (status filename)))/t.sh
+        function __techne_dispatch --inherit-variable helper
+            command sh "$helper" $argv
+        end
+        if not type -q t
+            function t
+                __techne_dispatch $argv
+            end
+        end
+        # Only an explicit Tab may contact a host. Fish also calls completion
+        # providers while generating autosuggestions in the background.
+        function __techne_tab --inherit-variable helper
+            set -g __techne_candidates
+            set -l token (commandline -ct | string unescape)
+            if string match -qr '^/ssh:[^:]*$' -- "$token"
+                set -l user (string replace -r '^/ssh:([^@]*@)?.*$' '$1' -- "$token")
+                for host in (__fish_print_hostnames | string match -r '^[[:alnum:]_.-]+$' | sort -u)
+                    set -ga __techne_candidates "/ssh:$user$host:"
+                end
+            else if string match -qr '^/ssh:[^:/]+:' -- "$token"
+                set -l dir (string replace -r '[^/:]*$' '' -- "$token")
+                if string match -q '*:~' -- "$token"
+                    set -ga __techne_candidates "$token/"
+                else
+                    set -l words (commandline -opc)
+                    set -l filter
+                    if test "$words[1]" = cd
+                        set filter -type d
+                    end
+                    # Discard partial replies, including a filename cut by
+                    # the byte limit. Never evaluate remote text as Fish.
+                    set -l entries (command timeout 5 sh "$helper" at "$dir" find -L . -mindepth 1 -maxdepth 1 $filter -printf '%y%f\0' </dev/null 2>/dev/null | command head -c 1048576 | string split0)
+                    if test $pipestatus[1] -ne 0
+                        commandline -f repaint
+                        return
+                    end
+                    for entry in $entries
+                        if string match -qr '[[:cntrl:]/]' -- "$entry"
+                            continue
+                        end
+                        set -l name (string sub -s 2 -- "$entry")
+                        if string match -q 'd*' -- "$entry"
+                            set name "$name/"
+                        end
+                        set -ga __techne_candidates "$dir$name"
+                    end
+                end
+            end
+            commandline -f complete
+        end
+        # At Enter the two jobs still belong to one editable Fish line.
+        # Once cd is running it cannot redirect the following job. Restrict
+        # the shorthand to literal arguments, never evaluate a shell string.
+        function __techne_enter
+            set -l line (commandline | string collect)
+            if string match -qr '^[ \t]*cd[ \t]+/ssh:[^;]+;[ \t]*\S' -- "$line"
+                set -l parts (string match -rg '^[ \t]*cd[ \t]+(/ssh:[a-zA-Z0-9_@.#-]+:[~/a-zA-Z0-9_.-]*)[ \t]*;[ \t]*([a-zA-Z0-9_./-]+(?:[ \t]+[a-zA-Z0-9_./:=+-]+)*)[ \t]*;?[ \t]*$' -- "$line")
+                if test (count $parts) != 2
+                    echo 'Use t tty LOCATION PROGRAM ... or enter the remote shell first.' >&2
+                    commandline -f repaint
+                    return
+                end
+                commandline -r -- "__techne_dispatch tty $parts[1] $parts[2]"
+            end
+            commandline -f execute
+        end
+        if not bind --user tab >/dev/null 2>&1
+            bind tab __techne_tab
+        end
+        if not bind --user enter >/dev/null 2>&1
+            bind enter __techne_enter
+        end
+        # Keep Fish's own cd history, zoxide and user functions for local
+        # operands. Inspect argv only after Fish has parsed the command.
+        set -l programs cd ls cat head tail less more stat file du wc grep rg find fd tree eza bat sort uniq cut diff cmp cp mv mkdir rmdir rm touch chmod tee sha256sum b3sum awk sed jq tar gzip xz zstd
+        for name in $programs t
+            complete -c $name -f -n 'string match -q "/ssh:*" -- (commandline -ct)' -a '$__techne_candidates'
+        end
+        for name in $programs
+            type -q $name; or continue
+            set -l original __techne_local_$name
+            if functions -q $name
+                functions -c $name $original
+            end
+            # Keep the presentation requested by a Fish eza alias. Never
+            # ship a user's function body or shell source to another host.
+            set -l icons no
+            if test "$name" = ls; and functions --details --verbose ls | string match -qr '^alias ls=eza .*--icons=auto( |$)'
+                set icons yes
+            end
+            function $name --inherit-variable name --inherit-variable original --inherit-variable icons
+                if set -q argv[1]; and string match -q '/ssh:*' -- $argv
+                    if test "$name" = cd
+                        if test "$argv[1]" = --
+                            set -e argv[1]
+                        end
+                        if test (count $argv) -gt 1
+                            echo 'cd: expected one remote directory. Missing a semicolon? Try: cd /ssh:HOST:~/; COMMAND' >&2
+                            echo 'Or run: t tty /ssh:HOST:~/ COMMAND' >&2
+                            return 2
+                        end
+                        __techne_dispatch shell $argv
+                    else if test "$icons" = yes; and isatty stdout
+                        set -lx TECHNE_LISTING_STYLE eza
+                        __techne_dispatch run ls $argv
+                    else
+                        __techne_dispatch run $name $argv
+                    end
+                else if functions -q $original
+                    $original $argv
+                else
+                    command $name $argv
+                end
+            end
+        end
+    end
     function __techne_precmd --on-event fish_prompt
         set -l path (string replace -a '%' '%25' -- "$PWD")
-        printf '\e]7;file://%s%s\e\\\e]133;A\e\\' (hostname) "$path"
+        printf '\e]7;file://%s%s\a\e]133;A\a' (hostname) "$path"
     end
 end

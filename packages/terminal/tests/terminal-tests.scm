@@ -10,6 +10,92 @@
 (define (cells t y) (terminal-row-cells (terminal-row t y)))
 (define (feed t . pieces) (for-each (lambda (s) (terminal-feed! t s)) pieces))
 
+(define-test "command marks delimit displayed text across scrolling and split reads"
+  (define log (make-transcript))
+  (define t (make-terminal 3 12 #:history 8 #:reflow #t
+              #:event (lambda (k v) (transcript-event! log t k v "/work/"))))
+  (define (osc s) (feed t esc "]133;" s "\x07;"))
+  (osc "D;1") (osc "A") (feed t "$ seq 5\r\n") (osc "C")
+  (feed t "1\r\n2\r\n3\r\n4\r\n5\r\n") (osc "D;0") (osc "D;1")
+  (osc "A") (feed t "$ fail\r\n") (osc "C")
+  (feed t (csi "31m") "a bad result!" (csi "0m")) (osc "D;bad") (osc "D;2")
+  (check "labels, status, soft wrap, no final newline and no prompt leakage"
+         '((2 "$ fail" 2 "a bad result!") (1 "$ seq 5" 0 "1\n2\n3\n4\n5\n"))
+         (map (lambda (e) (list (entry-id e) (entry-label e) (entry-status e) (entry-output e)))
+              (transcript-entries log))))
+
+(define-test "a transcript marks evicted lines and ignores alternate screen prompts"
+  (define log (make-transcript))
+  (define dir "/before/")
+  (define t (make-terminal 2 12 #:history 2 #:reflow #t
+              #:event (lambda (k v) (transcript-event! log t k v dir))))
+  (define (osc s) (feed t esc "]133;" s "\x07;"))
+  (osc "A") (feed t "$ job\r\n") (osc "C")
+  (set! dir "/after/")
+  (feed t (csi "?1049h") "private") (osc "A") (osc "C") (osc "D;1")
+  (feed t (csi "?1049l") "a\r\nb\r\nc\r\nd\r\ne\r\n") (osc "D;0")
+  (let ((e (car (transcript-entries log))))
+    (check "original directory and retained output only"
+           '(1 "/before/" "[scrollback truncated]\nc\nd\ne\n")
+           (list (entry-id e) (entry-directory e) (entry-output e)))))
+
+(define-test "transcript marks use cell columns, not string offsets or whole rows"
+  (define log (make-transcript))
+  (define t (make-terminal 4 20 #:reflow #t))
+  (define (event kind) (transcript-event! log t kind 0 "/"))
+  (feed t "界e\x301;") (event 'prompt) (feed t "$ echo") (event 'command-start)
+  (feed t "result")
+  (let ((e (event 'command-end)))
+    (check "prompt after unterminated output" "$ echo" (entry-label e))
+    (check "output starts mid-row" "result" (entry-output e))))
+
+(define-test "transcript retains styled spaces across wraps and resize"
+  (define log (make-transcript))
+  (define t (make-terminal 3 4 #:reflow #t))
+  (define (event kind) (transcript-event! log t kind 0 "/"))
+  (event 'prompt) (feed t "$ a\r\n") (event 'command-start)
+  (feed t (csi "31m") "ab  cd" (csi "0m"))
+  (check "soft wrap" "ab  cd" (entry-output (event 'command-end)))
+  (feed t "\r\n") (event 'prompt) (feed t "$ b\r\n") (event 'command-start)
+  (feed t "abc") (terminal-resize! t 3 8)
+  (check "live row" "abc" (entry-output (event 'command-end)))
+  (feed t "\r\n") (event 'prompt) (feed t "$ c\r\n") (event 'command-start)
+  (feed t "one two three\r\n2\r\n3\r\n4\r\n") (terminal-resize! t 3 5)
+  (check "reflowed history" "one two three\n2\n3\n4\n" (entry-output (event 'command-end))))
+
+(define-test "resize keeps a mid-row boundary across history and the live grid"
+  (define log (make-transcript))
+  (define t (make-terminal 2 6 #:reflow #t))
+  (define (event kind) (transcript-event! log t kind 0 "/"))
+  (event 'prompt) (feed t "$ ") (event 'command-start)
+  (feed t "abcdef\r\n")
+  (terminal-resize! t 2 4)
+  (terminal-resize! t 2 10)
+  (check "logical line without prompt" "abcdef\n" (entry-output (event 'command-end))))
+
+(define-test "transcript follows cursor clamping and edits past an old wrap"
+  (define log (make-transcript))
+  (define t (make-terminal 3 8 #:reflow #t))
+  (define (event kind) (transcript-event! log t kind 0 "/"))
+  (event 'prompt) (feed t "12345") (event 'command-start)
+  (terminal-resize! t 3 4) (feed t "X")
+  (check "first character at clamped cursor" "X" (entry-output (event 'command-end)))
+  (feed t "\r\n") (event 'prompt) (event 'command-start)
+  (feed t "abcdef") (terminal-resize! t 3 10)
+  (feed t (csi "1A") (csi "5G") "XY界" (csi "1B"))
+  (check "extension after widening" "abcdXY界ef" (entry-output (event 'command-end))))
+
+(define-test "colored log lines stay compact until an edit needs cells"
+  (define t (make-terminal 3 80 #:reflow #t))
+  (feed t (csi "32m") "[1.234] " (csi "0m") "device: " (csi "33m") "ready" (csi "0m"))
+  (assert-equal "[1.234] device: ready" (car (terminal-row-runs (terminal-row t 0))))
+  (feed t "\rXY")
+  (assert-equal "XY.234] device: ready" (substring (row t 0) 0 21))
+  (check "unchanged styles" '(2 #f 3)
+         (map (lambda (i) (let ((fg (assq 'fg (cdr (vector-ref (cells t 0) i))))) (and fg (cdr fg)))) '(3 10 17)))
+  (feed t "\r\n" (csi "8m") "hidden" (csi "0m") " visible")
+  (assert-false (terminal-row-runs (terminal-row t 1))))
+
 (define-test "wrapping, split sequences, and cell editing"
   (let ((t (make-terminal 3 6)))
     (feed t "hello!" "X")

@@ -10,7 +10,18 @@
   (rendition rendition rendition-set!)
   (barrier barrier? barrier-set!)
   (prompt terminal-row-prompt? prompt-set!)
-  (continuation continuation continuation-set!))
+  (continuation wrap-column continuation-set!))
+
+;; Widening preserves the old wrap, not the padding to its right. Later
+;; writes can occupy that padding. Count them for both capture and reflow,
+;; including edits made by cursor motion, insert mode and wide glyphs.
+(define (continuation r)
+  (let ((wrap (wrap-column r)))
+    (and wrap
+         (if (= wrap (terminal-row-columns r)) wrap
+             (let ((cells (terminal-row-cells r)))
+               (let trim ((n (vector-length cells)))
+                 (if (and (> n wrap) (not (vector-ref cells (- n 1)))) (trim (- n 1)) n)))))))
 
 (define (terminal-row-double-width? r)
   "Return whether terminal row R has double-width columns."
@@ -23,9 +34,17 @@
   (left left left-set!) (right right right-set!)
   (wrap wrap? wrap-set!) (saved saved saved-set!))
 
+;; The active prompt or command boundary moves with its cells. History
+;; numbers alone cannot identify it after reflow renumbers scrollback.
+(define-record-type boundary
+  (make-boundary row column index) boundary?
+  (row boundary-row boundary-row-set!) (column boundary-column boundary-column-set!)
+  (index boundary-index boundary-index-set!))
+
 (define-record-type terminal
   (%terminal rows cols main alt alternate history first next modes style protected
-             g0 g1 shifted tabs title state header reply resize-request event level page-length cursor-style ansi-modes dec-modes link apc-size reflow) terminal?
+             g0 g1 shifted tabs title state header reply resize-request event level page-length cursor-style ansi-modes dec-modes link apc-size reflow boundary) terminal?
+  (boundary active-boundary boundary-set!)
   (rows terminal-rows rows-set!) (cols terminal-columns columns-set!)
   (main main main-set!) (alt alt alt-set!)
   (alternate terminal-alternate? alternate-set!)
@@ -54,6 +73,16 @@
   (let ((data (row-data r)))
     (cond ((string? data) (list data '() #f)) ((pair? data) data) (else #f))))
 
+;; Append-only logs often change colour several times per row. Keep their
+;; ASCII text and style boundaries until an edit actually needs cells.
+(define-record-type styled-line
+  (styled-line data) styled-line?
+  (data styled-data))
+
+(define (terminal-row-runs r)
+  "Return R's ASCII text and newest-first (start end style) runs, or #f."
+  (let ((data (row-data r))) (and (styled-line? data) (styled-data data))))
+
 (define ascii-characters
   (list->vector (map (lambda (i) (string (integer->char i))) (iota 95 32))))
 
@@ -61,10 +90,13 @@
   "Return the cell vector for row R, materializing it if needed."
   (let ((data (row-data r)))
     (if (vector? data) data
-        (let* ((data (terminal-row-ascii r)) (text (car data)) (attrs (cadr data)) (n (string-length text))
-               (cells (make-vector (terminal-row-columns r) (caddr data))))
-          (do ((i 0 (+ i 1))) ((= i n))
-            (vector-set! cells i (cons (vector-ref ascii-characters (- (char->integer (string-ref text i)) 32)) attrs)))
+        (let* ((runs (terminal-row-runs r)) (ascii (or runs (terminal-row-ascii r)))
+               (text (car ascii)) (cells (make-vector (terminal-row-columns r) (and (not runs) (caddr ascii)))))
+          (define (fill! from to attrs)
+            (do ((i from (+ i 1))) ((= i to))
+              (vector-set! cells i (cons (vector-ref ascii-characters (- (char->integer (string-ref text i)) 32)) attrs))))
+          (if runs (for-each (lambda (span) (apply fill! span)) (cdr runs))
+              (fill! 0 (string-length text) (cadr ascii)))
           (row-data-set! r cells)
           cells))))
 (define (fresh-screen rows cols)
@@ -87,7 +119,7 @@ With REFLOW, rewrap saved lines on width changes."
     (%terminal rows cols (fresh-screen rows cols) (fresh-screen rows cols) #f
                (make-vector (max 0 limit) #f) 0 0 '(wrap cursor) '() #f
                #f #f #f (default-tabs cols) "" 'ground "" send resize event 65 #f 2
-               (make-hash-table) (make-hash-table) #f 0 reflow)))
+               (make-hash-table) (make-hash-table) #f 0 reflow #f)))
 
 (define (active t) (if (terminal-alternate? t) (alt t) (main t)))
 (define (terminal-x t)
@@ -298,7 +330,20 @@ With REFLOW, rewrap saved lines on width changes."
                              (vector-copy! copy 0 cells 0 (min limit n))
                              (when (and (< limit n) (eq? (vector-ref cells limit) 'tail))
                                (vector-set! copy (- limit 1) #f))
-                             (make-row cols copy #f (rendition r) (barrier? r) (terminal-row-prompt? r) #f))))))))
+                              (let ((new (make-row cols copy #f (rendition r) (barrier? r) (terminal-row-prompt? r)
+                                                   (and (continuation r) (min limit (continuation r)))))
+                                    (mark (active-boundary t)))
+                                (when (and mark (eq? r (boundary-row mark)))
+                                  (boundary-row-set! mark new)
+                                  ;; A mark at the cursor must move with it. An
+                                  ;; older mark can still be just past the row.
+                                  (let ((at-cursor? (and (= j (sy s))
+                                                         (= (boundary-column mark)
+                                                            (+ (sx s) (if (wrap? s) 1 0))))))
+                                    (boundary-column-set! mark
+                                      (if at-cursor? (min (- limit 1) (sx s))
+                                          (min limit (boundary-column mark))))))
+                                new))))))))
            (lines-set! s v) (sy-set! s (- (sy s) skip))
             (let* ((r (vector-ref v (sy s))) (limit (if (terminal-row-double-width? r) (max 1 (quotient cols 2)) cols)))
               (sx-set! s (min (sx s) (- limit 1))))
