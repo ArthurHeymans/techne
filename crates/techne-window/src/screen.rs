@@ -436,4 +436,29 @@ mod tests {
         assert!(top > 0 && top <= shown, "{top} lines on, {shown} shown before");
         assert!(caret_shown(&layout, &screen));
     }
+
+    #[test]
+    fn paint_only_highlight_update_does_not_scroll() {
+        let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
+        let mut layout = Layout::new(15.0, "monospace");
+        let mut screen = Screen::default();
+        screen.set_size(1000.0, 22.0 * layout.line_height());
+        let mut rt = Runtime::with_document(Document::new(&text), "emacs").unwrap();
+        let s = rt.snapshot();
+        screen.take(&mut layout, s);
+        screen.frame(&mut layout);
+        // Scroll away from the caret via wheel, then add a foreground-only highlight.
+        let scroll = screen.wheel(&mut layout, 10.0, 10.0, 10).expect("scroll");
+        rt.handle(scroll);
+        let s = rt.snapshot();
+        assert!(screen.take(&mut layout, s).is_empty());
+        rt.eval(
+            "(define-face paint-only \"Foreground only.\" #:fg \"#f07850\")
+             (define-minor-mode paint-mode \"Colour only.\" #:layer (lambda (d from to) (list (list from to 'paint-only))))
+             (run-command (current-session) 'paint-mode 1)",
+        )
+        .unwrap();
+        let s = rt.snapshot();
+        assert!(screen.take(&mut layout, s).is_empty(), "paint-only face updates must not trigger scrolling");
+    }
 }

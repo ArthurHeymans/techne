@@ -18,10 +18,12 @@ use std::{collections::HashMap, sync::Arc};
 use glyphon::{Attrs, Buffer, Cursor, Family, FontSystem, Metrics, Shaping, Style as FontStyle, Weight as FontWeight, Wrap};
 use techne_editor::{
     images::Image,
-    present::{Block, Conceal, Fold, Hang, Inlay, Slant, StyleId, Weight},
+    present::{Block, Conceal, Fold, Hang, Highlight, Inlay, Slant, StyleId, Weight},
     segment::{self, Segment, next_visible_segment, segment_at, visible_pos},
 };
 use techne_text::{motion, ropey::Rope};
+
+use crate::render::Rgb;
 
 /// The text shaped for a segment: a stray carriage return would start a new
 /// line for the shaper, so it is shown as a space (same byte length); inlays
@@ -184,9 +186,14 @@ impl Inlays {
         out
     }
 
+    /// Whether shaped offsets equal source offsets (no inlays or conceals).
+    pub fn is_identity(&self) -> bool {
+        self.inlays.is_empty() && self.conceals.is_empty()
+    }
+
     /// Each inlay's shaped range and style: those at one place one after
     /// another.
-    fn shown(&self) -> impl Iterator<Item = (usize, usize, StyleId)> + '_ {
+    pub fn shown(&self) -> impl Iterator<Item = (usize, usize, StyleId)> + '_ {
         let mut at_place = (usize::MAX, 0);
         self.inlays.iter().map(move |&(at, len, style)| {
             if at_place.0 != at {
@@ -199,8 +206,28 @@ impl Inlays {
     }
 }
 
+/// A stretch of a segment in one foreground colour, in shaped-text byte offsets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ColorSpan {
+    pub from: usize,
+    pub to: usize,
+    pub color: Rgb,
+}
+
+/// Cache key for a painted copy of a shaped segment: its geometry key plus
+/// normalized non-default foreground colour spans.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PaintKey {
+    geom: String,
+    colors: Vec<ColorSpan>,
+}
+
 struct Shaped {
     buffer: Buffer,
+    /// Wrap width used when shaping (`None` when `truncate_lines`).
+    wrap_width: Option<f32>,
+    base: Shape,
+    runs: Vec<RunSpan>,
     /// Byte offsets (in the segment) where its visual lines start.
     starts: Vec<usize>,
     /// Its visual lines, top and height.
@@ -208,11 +235,23 @@ struct Shaped {
     used: u64,
 }
 
-pub struct Buffers<'a>(&'a HashMap<String, Shaped>);
+struct Painted {
+    buffer: Buffer,
+    used: u64,
+}
+
+pub struct Buffers<'a> {
+    shaped: &'a HashMap<String, Shaped>,
+    painted: &'a HashMap<PaintKey, Painted>,
+}
 
 impl<'a> Buffers<'a> {
     pub fn get(&self, key: &str) -> Option<&'a Buffer> {
-        self.0.get(key).map(|s| &s.buffer)
+        self.shaped.get(key).map(|s| &s.buffer)
+    }
+
+    pub fn painted(&self, key: &PaintKey) -> Option<&'a Buffer> {
+        self.painted.get(key).map(|p| &p.buffer)
     }
 }
 
@@ -339,6 +378,7 @@ pub struct Layout {
     /// columns, laid out in characters).
     char_width: f32,
     cache: HashMap<String, Shaped>,
+    painted: HashMap<PaintKey, Painted>,
     frame: u64,
     /// The inlays of the pane being laid out (`set_inlays`), and the
     /// weight and slant of each one's style.
@@ -367,6 +407,7 @@ impl Layout {
             truncate_lines: false,
             char_width: 0.0,
             cache: HashMap::new(),
+            painted: HashMap::new(),
             frame: 0,
             inlays: Vec::new(),
             inlay_shapes: Vec::new(),
@@ -450,9 +491,12 @@ impl Layout {
     pub fn begin_frame(&mut self) {
         self.frame += 1;
         self.fonts.shape_run_cache.trim(600);
+        let frame = self.frame;
         if self.cache.len() > 2000 {
-            let frame = self.frame;
             self.cache.retain(|_, s| s.used + 2 >= frame);
+        }
+        if self.painted.len() > 2000 {
+            self.painted.retain(|_, p| p.used + 2 >= frame);
         }
     }
 
@@ -476,52 +520,45 @@ impl Layout {
         let frame = self.frame;
         let key = &self.key(text, base, runs);
         if !self.cache.contains_key(key) {
-            let buffer = self.build_buffer(text, base, runs);
+            let wrap_width = (!self.truncate_lines).then(|| self.width.max(1.0));
+            let buffer = build_buffer_with(&mut self.fonts, &self.family, self.metrics.font_size, wrap_width, text, base, runs, &[]);
             let starts = buffer.layout_runs().map(|r| r.glyphs.iter().map(|g| g.start).min().unwrap_or(0)).collect();
             let mut lines: Vec<Line> = buffer.layout_runs().map(|r| Line { top: r.line_top, height: r.line_height }).collect();
             if lines.is_empty() {
                 lines.push(Line { top: 0.0, height: metrics(self.metrics.font_size, base.height).line_height });
             }
-            self.cache.insert(key.to_string(), Shaped { buffer, starts, lines, used: frame });
+            self.cache.insert(
+                key.to_string(),
+                Shaped { buffer, wrap_width, base: base.clone(), runs: runs.to_vec(), starts, lines, used: frame },
+            );
         }
         let s = self.cache.get_mut(key).expect("just inserted");
         s.used = frame;
         s
     }
 
-    /// Shape `text` once, in stretches of one shape.
-    fn build_buffer(&mut self, text: &str, base: &Shape, runs: &[RunSpan]) -> Buffer {
-        let mut buffer = Buffer::new(&mut self.fonts, metrics(self.metrics.font_size, base.height));
-        if self.truncate_lines {
-            buffer.set_wrap(Wrap::None);
-            buffer.set_size(None, None);
-        } else {
-            buffer.set_wrap(Wrap::WordOrGlyph);
-            buffer.set_size(Some(self.width.max(1.0)), None);
+    /// A painted copy of the shaped segment `geom` with per-glyph foreground
+    /// colours applied via `Attrs::color`, cached independently of geometry.
+    pub fn paint(&mut self, geom: &str, colors: Vec<ColorSpan>) -> Option<PaintKey> {
+        let key = PaintKey { geom: geom.to_string(), colors };
+        if let Some(entry) = self.painted.get_mut(&key) {
+            entry.used = self.frame;
+            return Some(key);
         }
-        // The text in stretches of one shape, the runs' boundaries on
-        // character boundaries.
-        let floor = |i: usize| (0..=i.min(text.len())).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
-        let ceil = |i: usize| (i.min(text.len())..=text.len()).find(|&i| text.is_char_boundary(i)).unwrap_or(text.len());
-        let mut spans: Vec<(&str, &Shape)> = Vec::new();
-        let mut at = 0;
-        for (from, to, s) in runs {
-            let (from, to) = (floor(*from), ceil(*to));
-            if at < from {
-                spans.push((&text[at..from], base));
-            }
-            if from.max(at) < to {
-                spans.push((&text[from.max(at)..to], s));
-                at = to;
-            }
-        }
-        if at < text.len() || spans.is_empty() {
-            spans.push((&text[at..], base));
-        }
-        let this = Layout::attrs_of(&self.family, self.metrics.font_size);
-        buffer.set_rich_text(spans.iter().map(|(t, s)| (*t, this(s))), &this(base), Shaping::Advanced, None);
-        buffer.shape_until_scroll(&mut self.fonts, false);
-        buffer
+        let shaped = self.cache.get(geom)?;
+        let text = shaped.buffer.lines.first().map_or("", |l| l.text());
+        let buffer = build_buffer_with(
+            &mut self.fonts,
+            &self.family,
+            self.metrics.font_size,
+            shaped.wrap_width,
+            text,
+            &shaped.base,
+            &shaped.runs,
+            &key.colors,
+        );
+        self.painted.insert(key.clone(), Painted { buffer, used: self.frame });
+        Some(key)
     }
 
     /// `attrs`, without borrowing the whole layout (its font system is
@@ -569,9 +606,19 @@ impl Layout {
         self.cache.get(key).map(|s| &s.buffer)
     }
 
+    #[cfg(test)]
+    pub fn painted_buffer(&self, key: &PaintKey) -> Option<&Buffer> {
+        self.painted.get(key).map(|p| &p.buffer)
+    }
+
+    #[cfg(test)]
+    pub fn cache_counts(&self) -> (usize, usize) {
+        (self.cache.len(), self.painted.len())
+    }
+
     /// The font system, and the shaped buffers to draw with it.
     pub fn split(&mut self) -> (&mut FontSystem, Buffers<'_>) {
-        (&mut self.fonts, Buffers(&self.cache))
+        (&mut self.fonts, Buffers { shaped: &self.cache, painted: &self.painted })
     }
 
     /// The segment `s` as shaped: its text with its inlays, where they
@@ -954,6 +1001,218 @@ pub fn inlays(layout: &Layout, placed: &[Placed]) -> Vec<(Rect, StyleId)> {
     out
 }
 
+/// Shape `text` once, combining shape runs and optional foreground colour spans
+/// into `set_rich_text`. Colour boundaries never split `Attrs::compatible` runs.
+#[allow(clippy::too_many_arguments)]
+fn build_buffer_with(
+    fonts: &mut FontSystem,
+    own_family: &str,
+    font_size: f32,
+    wrap_width: Option<f32>,
+    text: &str,
+    base: &Shape,
+    runs: &[RunSpan],
+    colors: &[ColorSpan],
+) -> Buffer {
+    let mut buffer = Buffer::new(fonts, metrics(font_size, base.height));
+    match wrap_width {
+        None => {
+            buffer.set_wrap(Wrap::None);
+            buffer.set_size(None, None);
+        }
+        Some(w) => {
+            buffer.set_wrap(Wrap::WordOrGlyph);
+            buffer.set_size(Some(w), None);
+        }
+    }
+    let floor = |i: usize| (0..=i.min(text.len())).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
+    let ceil = |i: usize| (i.min(text.len())..=text.len()).find(|&i| text.is_char_boundary(i)).unwrap_or(text.len());
+    let mut spans: Vec<(&str, &Shape, Option<Rgb>)> = Vec::new();
+    let mut at = 0usize;
+    let mut ri = 0usize;
+    let mut ci = 0usize;
+    while at < text.len() {
+        while ri < runs.len() && ceil(runs[ri].1) <= at {
+            ri += 1;
+        }
+        while ci < colors.len() && ceil(colors[ci].to) <= at {
+            ci += 1;
+        }
+        let (shape, r_end) = match runs.get(ri) {
+            Some((from, to, s)) => {
+                let (f, t) = (floor(*from), ceil(*to));
+                if at < f { (base, f) } else { (s, t) }
+            }
+            None => (base, text.len()),
+        };
+        let (color, c_end) = match colors.get(ci) {
+            Some(c) => {
+                let (f, t) = (floor(c.from), ceil(c.to));
+                if at < f { (None, f) } else { (Some(c.color), t) }
+            }
+            None => (None, text.len()),
+        };
+        let next = r_end.min(c_end).min(text.len());
+        if next > at {
+            spans.push((&text[at..next], shape, color));
+            at = next;
+        } else if ri < runs.len() && ceil(runs[ri].1) <= at {
+            ri += 1;
+        } else if ci < colors.len() && ceil(colors[ci].to) <= at {
+            ci += 1;
+        } else {
+            break;
+        }
+    }
+    if spans.is_empty() {
+        spans.push((text, base, None));
+    }
+    let attrs_of = Layout::attrs_of(own_family, font_size);
+    let default_attrs = attrs_of(base);
+    buffer.set_rich_text(
+        spans.iter().map(|(t, s, c)| {
+            let a = attrs_of(s);
+            (
+                *t,
+                match c {
+                    Some(rgb) => a.color(rgb.glyphon()),
+                    None => a,
+                },
+            )
+        }),
+        &default_attrs,
+        Shaping::Advanced,
+        None,
+    );
+    buffer.shape_until_scroll(fonts, false);
+    buffer
+}
+
+/// Apply `color` (or clear back to the default foreground when `None`) over
+/// `[from, to)` in a sorted, non-overlapping, adjacent-merged list of colour spans.
+pub fn overlay_color(spans: &mut Vec<ColorSpan>, from: usize, to: usize, color: Option<Rgb>) {
+    if from >= to {
+        return;
+    }
+    if spans.last().is_none_or(|last| last.to <= from) {
+        if let Some(color) = color {
+            if let Some(last) = spans.last_mut()
+                && last.to == from
+                && last.color == color
+            {
+                last.to = to;
+            } else {
+                spans.push(ColorSpan { from, to, color });
+            }
+        }
+        return;
+    }
+    let mut out: Vec<ColorSpan> = Vec::with_capacity(spans.len() + 2);
+    let push = |out: &mut Vec<ColorSpan>, span: ColorSpan| {
+        if span.from >= span.to {
+            return;
+        }
+        if let Some(last) = out.last_mut()
+            && last.to == span.from
+            && last.color == span.color
+        {
+            last.to = span.to;
+        } else {
+            out.push(span);
+        }
+    };
+    let mut inserted = false;
+    for &s in spans.iter() {
+        if s.to <= from {
+            push(&mut out, s);
+        } else if s.from >= to {
+            if !inserted {
+                if let Some(color) = color {
+                    push(&mut out, ColorSpan { from, to, color });
+                }
+                inserted = true;
+            }
+            push(&mut out, s);
+        } else {
+            if s.from < from {
+                push(&mut out, ColorSpan { from: s.from, to: from, color: s.color });
+            }
+            if !inserted {
+                if let Some(color) = color {
+                    push(&mut out, ColorSpan { from, to, color });
+                }
+                inserted = true;
+            }
+            if s.to > to {
+                push(&mut out, ColorSpan { from: to, to: s.to, color: s.color });
+            }
+        }
+    }
+    if !inserted && let Some(color) = color {
+        push(&mut out, ColorSpan { from, to, color });
+    }
+    *spans = out;
+}
+
+/// Foreground colour spans for a placed segment in shaped-text byte coordinates,
+/// normalized with `pane_fg` omitted (rendered via `TextArea::default_color`).
+/// Precedence: `pane_fg` < `layers` < `selections` (`region_fg`) < `inlays`.
+pub fn segment_colors(
+    p: &Placed,
+    pane_fg: Rgb,
+    layers: &[Highlight],
+    selections: &[(usize, usize)],
+    region_fg: Option<Rgb>,
+    fg_of: impl Fn(StyleId) -> Option<Rgb>,
+) -> Vec<ColorSpan> {
+    let mut spans = Vec::new();
+    let identity = p.inlays.is_identity();
+    for h in layers {
+        if h.from >= p.seg.end || h.to <= p.seg.start {
+            continue;
+        }
+        let Some(fg) = fg_of(h.style) else { continue };
+        let color = (fg != pane_fg).then_some(fg);
+        let a = h.from.max(p.seg.start) - p.seg.start;
+        let b = h.to.min(p.seg.end) - p.seg.start;
+        if identity {
+            overlay_color(&mut spans, a, b, color);
+        } else {
+            for (sa, sb) in p.inlays.text_ranges(a, b) {
+                overlay_color(&mut spans, sa, sb, color);
+            }
+        }
+    }
+    if let Some(fg) = region_fg {
+        let color = (fg != pane_fg).then_some(fg);
+        for &(a, h) in selections {
+            if a == h {
+                continue;
+            }
+            let (from, to) = (a.min(h), a.max(h));
+            if from >= p.seg.end || to <= p.seg.start {
+                continue;
+            }
+            let sa = from.max(p.seg.start) - p.seg.start;
+            let sb = to.min(p.seg.end) - p.seg.start;
+            if identity {
+                overlay_color(&mut spans, sa, sb, color);
+            } else {
+                for (ra, rb) in p.inlays.text_ranges(sa, sb) {
+                    overlay_color(&mut spans, ra, rb, color);
+                }
+            }
+        }
+    }
+    if !p.inlays.inlays.is_empty() {
+        for (a, b, style) in p.inlays.shown() {
+            let color = fg_of(style).filter(|&c| c != pane_fg);
+            overlay_color(&mut spans, a, b, color);
+        }
+    }
+    spans
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1299,5 +1558,166 @@ mod tests {
         let next = l.scroll_pixels(&t, 0, height);
         assert_eq!(t.byte_to_line(next), shown_whole, "{shown_whole} lines were shown");
         assert_eq!(l.scroll_pixels(&t, next, -height), 0, "and back");
+    }
+
+    #[test]
+    fn per_glyph_foreground_colors_preserve_precedence_inlays_conceals_and_theme() {
+        let t = Rope::from_str("let [[hide]]x = 1;\n");
+        let mut l = Layout::new(14.0, "monospace");
+        l.set_width(800.0);
+        l.set_conceals(&[Conceal { from: 4, to: 12 }]);
+        // Two inlays at x's end (byte 13): one with its own fg, one with default fg (None).
+        l.set_inlays(&[Inlay { at: 13, text: ": i32".into(), style: 3 }, Inlay { at: 13, text: "!".into(), style: 4 }], |_| {
+            (Weight::Normal, Slant::Normal)
+        });
+        let placed = l.frame(&t, 0, 1000.0);
+        let p = &placed[0];
+        // Shaped text is "let x: i32! = 1;" (bytes: "let " 0..4, "x" 4..5, ": i32" 5..10, "!" 10..11, " = 1;" 11..16).
+        let pane_fg = Rgb(200, 200, 200);
+        let layer_fg = Rgb(220, 80, 80);
+        let region_fg = Rgb(20, 20, 20);
+        let inlay_fg = Rgb(80, 180, 240);
+        let fg_of = |id: StyleId| match id {
+            1 => Some(layer_fg),
+            2 => Some(pane_fg),
+            3 => Some(inlay_fg),
+            _ => None,
+        };
+        let layers = vec![Highlight { from: 0, to: 3, style: 2 }, Highlight { from: 12, to: 18, style: 1 }];
+        // Without region_fg, selection leaves layer fg intact; inlays still take their own / default fg.
+        let no_region_fg = segment_colors(p, pane_fg, &layers, &[(12, 16)], None, fg_of);
+        assert_eq!(
+            no_region_fg,
+            [
+                ColorSpan { from: 4, to: 5, color: layer_fg },
+                ColorSpan { from: 5, to: 10, color: inlay_fg },
+                ColorSpan { from: 11, to: 16, color: layer_fg },
+            ]
+        );
+        // With region_fg, selection overrides layer fg over [12..16), but inlays keep their own / default fg.
+        let with_region_fg = segment_colors(p, pane_fg, &layers, &[(12, 16)], Some(region_fg), fg_of);
+        assert_eq!(
+            with_region_fg,
+            [
+                ColorSpan { from: 4, to: 5, color: region_fg },
+                ColorSpan { from: 5, to: 10, color: inlay_fg },
+                ColorSpan { from: 11, to: 14, color: region_fg },
+                ColorSpan { from: 14, to: 16, color: layer_fg },
+            ]
+        );
+        let geom_before = l.cache_counts().0;
+        let key = l.paint(&p.key, with_region_fg).expect("painted");
+        let buf = l.painted_buffer(&key).expect("cached");
+        let glyph_at = |byte: usize| {
+            buf.layout_runs().flat_map(|r| r.glyphs.iter()).find(|g| g.start <= byte && byte < g.end).expect("glyph").color_opt
+        };
+        assert_eq!(glyph_at(0), None, "style matching pane_fg uses default_color");
+        assert_eq!(glyph_at(4), Some(region_fg.glyphon()), "selection overrides layer fg");
+        assert_eq!(glyph_at(5), Some(inlay_fg.glyphon()), "inlay keeps its own fg over selection");
+        assert_eq!(glyph_at(10), None, "inlay without fg falls back to pane_fg, not region_fg");
+        assert_eq!(glyph_at(14), Some(layer_fg.glyphon()), "layer fg past selection");
+        // Theme update: changing pane_fg and layer fg updates painted glyphs without adding geometry entries.
+        let new_pane_fg = Rgb(10, 10, 10);
+        let new_layer_fg = Rgb(40, 200, 90);
+        let updated = segment_colors(p, new_pane_fg, &layers, &[], None, |id| match id {
+            1 => Some(new_layer_fg),
+            2 => Some(pane_fg),
+            3 => Some(inlay_fg),
+            _ => None,
+        });
+        let key2 = l.paint(&p.key, updated).expect("repainted");
+        let buf2 = l.painted_buffer(&key2).expect("cached");
+        let glyph2_at = |byte: usize| {
+            buf2.layout_runs().flat_map(|r| r.glyphs.iter()).find(|g| g.start <= byte && byte < g.end).expect("glyph").color_opt
+        };
+        assert_eq!(glyph2_at(0), Some(pane_fg.glyphon()), "old pane_fg highlight now differs from new pane_fg");
+        assert_eq!(glyph2_at(4), Some(new_layer_fg.glyphon()));
+        assert_eq!(l.cache_counts().0, geom_before, "paint updates never grow geometry cache");
+    }
+
+    #[test]
+    fn paint_only_updates_preserve_geometry_and_reuse_caches_on_dense_colored_output() {
+        let palette =
+            [Rgb(110, 120, 140), Rgb(240, 200, 80), Rgb(230, 100, 110), Rgb(110, 210, 120), Rgb(120, 160, 240), Rgb(220, 180, 90)];
+        let mut text = String::new();
+        let mut layers = Vec::new();
+        for row in 0..45 {
+            let start = text.len();
+            let line = format!(".rw-r--r-- {:>4}k arthur 14 Dec 13:48 file-{row:02}.scm\n", row + 1);
+            // 12 dense foreground-only spans per row, matching `eza -al` permission + column styling.
+            for (i, &(a, b)) in
+                [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 7), (7, 8), (8, 10), (11, 16), (17, 23), (24, 36), (37, 48)].iter().enumerate()
+            {
+                layers.push(Highlight { from: start + a, to: start + b, style: (i % palette.len()) as StyleId });
+            }
+            text.push_str(&line);
+        }
+        let rope = Rope::from_str(&text);
+        let mut l = Layout::new(14.0, "monospace");
+        l.set_width(1200.0);
+        l.begin_frame();
+        let placed = l.frame(&rope, 0, 2000.0);
+        assert_eq!(placed.len(), 46, "45 colored rows plus trailing empty line");
+        let geom_count = l.cache_counts().0;
+        let pane_fg = Rgb(205, 214, 244);
+        let mut paint_keys = Vec::new();
+        for p in &placed[..45] {
+            let colors = segment_colors(p, pane_fg, &layers, &[], None, |id| Some(palette[id as usize]));
+            assert!(colors.len() >= 10, "expected dense colour spans: {}", colors.len());
+            let key = l.paint(&p.key, colors).expect("painted");
+            let geom_buf = l.buffer(&p.key).expect("geom");
+            let paint_buf = l.painted_buffer(&key).expect("paint");
+            let geom_runs: Vec<_> = geom_buf.layout_runs().map(|r| (r.line_top, r.line_height, r.glyphs.len())).collect();
+            let paint_runs: Vec<_> = paint_buf.layout_runs().map(|r| (r.line_top, r.line_height, r.glyphs.len())).collect();
+            assert_eq!(paint_runs, geom_runs, "painting must preserve line geometry and glyph count");
+            paint_keys.push(key);
+        }
+        assert_eq!(l.cache_counts(), (geom_count, 45));
+        // Second frame with identical dense colours hits both geometry and paint caches.
+        l.begin_frame();
+        let placed2 = l.frame(&rope, 0, 2000.0);
+        for (p, prev) in placed2[..45].iter().zip(&paint_keys) {
+            let colors = segment_colors(p, pane_fg, &layers, &[], None, |id| Some(palette[id as usize]));
+            let key = l.paint(&p.key, colors).expect("hit");
+            assert_eq!(&key, prev);
+        }
+        assert_eq!(l.cache_counts(), (geom_count, 45), "unchanged dense colored frame reuses both caches");
+    }
+
+    #[test]
+    fn per_glyph_colors_preserve_unicode_bidi_and_ligature_shaping() {
+        let t = Rope::from_str("café 日本語 abc שלום def -> != ===\n");
+        let mut l = Layout::new(14.0, "monospace");
+        l.set_width(1200.0);
+        let placed = l.frame(&t, 0, 1000.0);
+        let p = &placed[0];
+        let s = t.line(0).to_string();
+        let hebrew_start = s.find("שלום").unwrap();
+        let hebrew_end = hebrew_start + "שלום".len();
+        let arrow_start = s.find("->").unwrap();
+        let neq_start = s.find("!=").unwrap();
+        let c_utf8 = Rgb(100, 220, 120);
+        let c_rtl = Rgb(240, 120, 120);
+        let c_op = Rgb(120, 160, 250);
+        let c_op2 = Rgb(250, 200, 90);
+        // Colour boundary inside "->" and across UTF-8 and BiDi runs must not break shaping.
+        let colors = vec![
+            ColorSpan { from: 0, to: "café".len(), color: c_utf8 },
+            ColorSpan { from: hebrew_start, to: hebrew_end, color: c_rtl },
+            ColorSpan { from: arrow_start, to: arrow_start + 1, color: c_op },
+            ColorSpan { from: arrow_start + 1, to: neq_start + 2, color: c_op2 },
+        ];
+        let key = l.paint(&p.key, colors).expect("painted");
+        let geom = l.buffer(&p.key).unwrap();
+        let painted = l.painted_buffer(&key).unwrap();
+        let geom_glyphs: Vec<_> = geom.layout_runs().flat_map(|r| r.glyphs.iter().map(|g| (g.start, g.end, g.x.to_bits()))).collect();
+        let paint_glyphs: Vec<_> = painted.layout_runs().flat_map(|r| r.glyphs.iter().map(|g| (g.start, g.end, g.x.to_bits()))).collect();
+        assert_eq!(paint_glyphs, geom_glyphs, "per-glyph colours must not alter shaping, BiDi or ligature positions");
+        let rtl_glyphs: Vec<_> =
+            painted.layout_runs().flat_map(|r| r.glyphs.iter()).filter(|g| g.start >= hebrew_start && g.start < hebrew_end).collect();
+        assert!(!rtl_glyphs.is_empty());
+        assert!(rtl_glyphs.iter().all(|g| g.color_opt == Some(c_rtl.glyphon())), "every RTL glyph gets the Hebrew span colour");
+        let utf8_glyphs: Vec<_> = painted.layout_runs().flat_map(|r| r.glyphs.iter()).filter(|g| g.start < "café".len()).collect();
+        assert!(utf8_glyphs.iter().all(|g| g.color_opt == Some(c_utf8.glyphon())));
     }
 }
