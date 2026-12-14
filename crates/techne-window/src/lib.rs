@@ -241,16 +241,8 @@ fn needs_geometry(style: &Style) -> bool {
 
 /// Emit text pieces for one placed segment: one piece for normal or all-indented
 /// segments, or two pieces when only wrapped continuation lines hang.
-fn segment_pieces<'a>(
-    p: &layout::Placed,
-    source: Source<'a>,
-    left: f32,
-    pane_top: f32,
-    text_width: f32,
-    clip: Rect,
-    color: Rgb,
-    pieces: &mut Vec<Piece<'a>>,
-) {
+fn segment_pieces<'a>(p: &layout::Placed, source: Source<'a>, clip: Rect, color: Rgb, pieces: &mut Vec<Piece<'a>>) {
+    let Rect { x: left, y: pane_top, w: text_width, .. } = clip;
     if p.indent == 0.0 {
         pieces.push(Piece { source, left, top: pane_top + p.top, clip, color });
     } else if p.indent_first || p.lines.len() <= 1 {
@@ -698,7 +690,7 @@ impl App {
                 } else {
                     Source::Segment(&p.key)
                 };
-                segment_pieces(p, source, left, area.top, area.text_width(), clip, pane_fg, &mut pieces);
+                segment_pieces(p, source, clip, pane_fg, &mut pieces);
             }
             // The mode line spans the pane and the gaps beside it; a divider
             // is in the middle of the gap on its right.
@@ -1313,13 +1305,13 @@ mod chrome_tests {
         let fg = Rgb(200, 200, 200);
         let paint = layout.paint(&placed[1].key, vec![layout::ColorSpan { from: 0, to: 5, color: Rgb(255, 0, 0) }]).unwrap();
         let mut plain_pieces = Vec::new();
-        segment_pieces(&placed[1], Source::Painted(paint), 10.0, 0.0, 200.0, clip, fg, &mut plain_pieces);
+        segment_pieces(&placed[1], Source::Painted(paint), clip, fg, &mut plain_pieces);
         assert_eq!(plain_pieces.len(), 1, "non-hanging colored segment draws in a single piece");
         assert_eq!(plain_pieces[0].left, 10.0);
 
         let hang_paint = layout.paint(&placed[0].key, vec![layout::ColorSpan { from: 0, to: 10, color: Rgb(0, 255, 0) }]).unwrap();
         let mut hang_pieces = Vec::new();
-        segment_pieces(&placed[0], Source::Painted(hang_paint), 10.0, 0.0, 200.0, clip, fg, &mut hang_pieces);
+        segment_pieces(&placed[0], Source::Painted(hang_paint), clip, fg, &mut hang_pieces);
         assert_eq!(hang_pieces.len(), 2, "hanging wrapped segment draws first line and indented tail");
         assert_eq!(hang_pieces[0].left, 10.0);
         assert!((hang_pieces[1].left - (10.0 + placed[0].indent)).abs() < 0.01);
