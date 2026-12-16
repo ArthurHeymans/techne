@@ -189,11 +189,14 @@ impl Scene {
         &mut self,
         event: impl smithay::backend::input::PointerAxisEvent<B>,
     ) -> Result<()> {
-        use smithay::{backend::input::Axis, input::pointer::AxisFrame};
+        use smithay::{
+            backend::input::{Axis, AxisSource},
+            input::pointer::AxisFrame,
+        };
         let mut frame = AxisFrame::new(self.start.elapsed().as_millis() as u32).source(event.source());
         for axis in [Axis::Horizontal, Axis::Vertical] {
             if let Some(value) = event.amount(axis).or_else(|| event.amount_v120(axis).map(|a| a / 8.)) {
-                frame = frame.value(axis, value);
+                frame = if value == 0. && event.source() == AxisSource::Finger { frame.stop(axis) } else { frame.value(axis, value) };
             }
             if let Some(value) = event.amount_v120(axis) {
                 frame = frame.v120(axis, value as i32);

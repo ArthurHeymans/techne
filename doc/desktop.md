@@ -1,4 +1,45 @@
-# Private Wayland desktops
+# Wayland desktops
+
+## Native Linux session
+
+Run from a free login VT as your normal user. Use the DRM primary node
+for the GPU connected to your monitors, not its render node. For example:
+
+```sh
+nix develop .#window
+cargo build -p techne-cli --features kms
+TECHNE_OUTPUTS=DP-6,DP-4 target/debug/techne desktop --kms /dev/dri/card2 README.md -- foot
+```
+
+Techne takes the seat through libseat, drives KMS directly and reads
+keyboards and pointers through libinput. No parent compositor is involved.
+`Ctrl+Alt+F1` through `Ctrl+Alt+F12` ask the seat to change VTs. Switching
+away pauses the display and input, not the applications. **There is no
+screen lock.** Do not leave an unattended session on another VT.
+
+`TECHNE_OUTPUTS` names the connectors to enable, left to right. Omit it
+for all connected outputs in probe order. The `(techne monitors)` library
+chooses modes and assigns a separate display controller to each connector.
+The layout is fixed at startup, on one GPU. Restarting the compositor to
+change monitors disconnects every client.
+
+To exercise the seat without switching the host VT, build the debug binary
+as above and boot the disposable NixOS VM from the checkout root. It needs
+KVM and a render node that supports EGL. Choose a free monitor socket:
+
+```sh
+nix build .#kms-vm
+export TECHNE_ROOT="$PWD" TECHNE_RENDER_NODE=/dev/dri/renderD129
+export TECHNE_MONITOR="$(mktemp -d)/qemu.sock"
+result/bin/run-techne-kms-vm
+```
+
+The VM uses two virtio scanouts and a local QEMU monitor. Connect with
+`socat - UNIX-CONNECT:"$TECHNE_MONITOR"` from another terminal. Use
+`sendkey ctrl-alt-f2`, then `sendkey ctrl-alt-f1`. Check the serial log
+for `seat paused` followed by `seat active`. Enter `quit` to end the VM.
+
+## Nested session
 
 `techne desktop --nested` opens a desktop inside a window, not on a TTY.
 Build with `cargo build -p techne-cli --features desktop` in
@@ -163,7 +204,7 @@ The window shell supplies software Vulkan for the editor. XDG popups can
 use keyboard and pointer grabs within the focused application. They are
 constrained to its tile, including when another window is captured.
 
-It is not a login session: no DRM, session lock, hotplug, DMA-BUF, XWayland,
+There is no session lock, display hotplug, client DMA-BUF import, XWayland,
 or screen sharing. The editor draws its own minibuffer;
 a separate overlay above arbitrary guest surfaces is not implemented.
 

@@ -20,7 +20,7 @@ use smithay::{
     },
     reexports::{
         calloop::EventLoop,
-        drm::control::{Device, ModeTypeFlags, connector},
+        drm::control::{Device, Mode, ModeTypeFlags, connector, crtc},
         input::Libinput,
     },
     utils::{Logical, Point, Transform},
@@ -38,6 +38,8 @@ pub enum Event {
 }
 
 struct Scanout {
+    connector: connector::Info,
+    refresh: i32,
     surface: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>,
     bounds: Bounds,
     pending: bool,
@@ -47,14 +49,15 @@ pub struct Console {
     heads: Vec<Scanout>,
     pub renderer: GlesRenderer,
     buttons: std::collections::HashSet<u32>,
+    // Client delivery can be deferred while Scheme applies a selection.
+    // VT switches must only consult keys physically held on the seat.
+    keys: std::collections::HashSet<u32>,
     device: DrmDevice,
     input: Libinput,
     session: LibSeatSession,
 }
 
-fn plan(
-    device: &DrmDevice,
-) -> Result<Vec<(connector::Info, smithay::reexports::drm::control::crtc::Handle, smithay::reexports::drm::control::Mode)>> {
+fn plan(device: &DrmDevice) -> Result<Vec<(connector::Info, crtc::Handle, Mode)>> {
     let resources = device.resource_handles()?;
     let mut connected = Vec::new();
     let mut routes = Vec::new();
@@ -87,20 +90,23 @@ fn plan(
     let mut vm = Vm::new();
     let result = (|| -> Result<_, techne_vm::vm::Error> {
         vm.eval_source("(import (techne monitors))")?;
-        let args = [names.into_value(&mut vm)?, routes.into_value(&mut vm)?, preferred.into_value(&mut vm)?, order.into_value(&mut vm)?];
+        let args =
+            [names.into_value(&mut vm)?, routes.clone().into_value(&mut vm)?, preferred.into_value(&mut vm)?, order.into_value(&mut vm)?];
         let value = vm.call_global("monitor-plan", &args)?;
         vm.get::<Vec<Vec<usize>>>(&value)
     })()
     .map_err(|e| anyhow::anyhow!("monitor-plan: {}", e.msg))?;
     ensure!((1..=8).contains(&result.len()), "expected 1 to 8 outputs");
     let mut seen = std::collections::HashSet::new();
+    let mut assigned = std::collections::HashSet::new();
     result
         .iter()
         .map(|row| {
             let &[index, route, mode] = row.as_slice() else { bail!("invalid monitor plan") };
             ensure!(seen.insert(index), "duplicate connector");
             let output = connected.get(index).context("unknown connector")?;
-            let crtc = *resources.crtcs().get(route).context("unknown CRTC")?;
+            ensure!(routes[index].contains(&route) && assigned.insert(route), "invalid controller for {output}");
+            let crtc = resources.crtcs()[route];
             Ok((output.clone(), crtc, *output.modes().get(mode).context("unknown mode")?))
         })
         .collect()
@@ -132,29 +138,38 @@ impl Console {
         let formats = renderer.egl_context().dmabuf_render_formats().clone();
         let mut heads = Vec::new();
         let (mut width, mut height) = (0, 0);
-        device.reset_state()?;
-        for (connector, crtc, mode) in layout {
+        // Validate the entire layout before disabling any connector.
+        for (_, _, mode) in &layout {
             let (w, h) = mode.size();
-            let bounds = Bounds::new((width, 0).into(), scene::size(w.into(), h.into())?);
-            let drm = device.create_surface(crtc, mode, &[connector.handle()])?;
-            let allocator = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
-            let surface = GbmBufferedSurface::new(drm, allocator, &[Fourcc::Xrgb8888, Fourcc::Argb8888], formats.clone())?;
-            eprintln!("techne: {connector} {w}x{h} @ {} Hz, x={width}", mode.vrefresh());
-            screens.push(bounds);
-            heads.push(Scanout { surface, bounds, pending: false });
+            screens.push(Bounds::new((width, 0).into(), scene::size(w.into(), h.into())?));
             width += i32::from(w);
             height = height.max(i32::from(h));
         }
-        let size = scene::size(width, height)?;
+        let size = scene::size(width, height)
+            .with_context(|| format!("desktop {width}x{height} too large, select fewer monitors with TECHNE_OUTPUTS"))?;
+        device.reset_state()?;
+        for ((connector, crtc, mode), &bounds) in layout.into_iter().zip(screens.iter()) {
+            let (w, h) = mode.size();
+            let drm = device.create_surface(crtc, mode, &[connector.handle()])?;
+            let allocator = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
+            let surface = GbmBufferedSurface::new(drm, allocator, &[Fourcc::Xrgb8888, Fourcc::Argb8888], formats.clone())?;
+            eprintln!("techne: {connector} {w}x{h} @ {} Hz, x={}", mode.vrefresh(), bounds.loc.x);
+            heads.push(Scanout { connector, refresh: mode.vrefresh() as i32 * 1000, surface, bounds, pending: false });
+        }
         handle.insert_source(notifier, |event, _, wake| wake.native.push(Event::Drm(event))).map_err(|e| e.error)?;
         let mut input = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
         input.udev_assign_seat(&session.seat()).map_err(|()| anyhow::anyhow!("assign input seat"))?;
         handle
             .insert_source(LibinputInputBackend::new(input.clone()), |event, _, wake| wake.native.push(Event::Input(event)))
             .map_err(|e| e.error)?;
-        Ok((Self { heads, renderer, buttons: Default::default(), device, input, session }, size))
+        Ok((Self { heads, renderer, keys: Default::default(), buttons: Default::default(), device, input, session }, size))
     }
 
+    pub fn monitor(&self, index: usize) -> (String, (i32, i32), i32) {
+        let head = &self.heads[index];
+        let (w, h) = head.connector.size().unwrap_or_default();
+        (head.connector.to_string(), (w as i32, h as i32), head.refresh)
+    }
     pub fn ready(&self) -> bool {
         self.device.is_active() && self.session.is_active() && self.heads.iter().all(|head| !head.pending)
     }
@@ -177,6 +192,7 @@ impl Console {
                 for button in self.buttons.drain() {
                     s.button(button, ButtonState::Released);
                 }
+                self.keys.clear();
                 s.cancel_deferred_keys();
                 for key in s.seat.get_keyboard().unwrap().pressed_keys() {
                     s.key(key, KeyState::Released);
@@ -216,7 +232,8 @@ impl Console {
                 if event.count() != u32::from(state == KeyState::Pressed) {
                     return Ok(());
                 }
-                let mods = s.seat.get_keyboard().unwrap().modifier_state();
+                let ctrl = self.keys.contains(&37) || self.keys.contains(&105);
+                let alt = self.keys.contains(&64) || self.keys.contains(&108);
                 // libinput reports XKB keycodes (evdev codes plus eight).
                 let vt = match code.raw() {
                     67..=76 => Some(code.raw() - 66),
@@ -225,22 +242,29 @@ impl Console {
                 };
                 if let Some(vt) = vt
                     && state == KeyState::Pressed
-                    && mods.ctrl
-                    && mods.alt
+                    && ctrl
+                    && alt
                 {
                     if let Err(e) = self.session.change_vt(vt as i32) {
                         eprintln!("switch VT: {e}");
                     }
-                } else if state == KeyState::Pressed
-                    || s.seat.get_keyboard().unwrap().pressed_keys().contains(&code)
-                    || !s.deferred_keys.is_empty()
-                {
+                } else {
+                    match state {
+                        KeyState::Pressed => {
+                            self.keys.insert(code.raw());
+                        }
+                        KeyState::Released if !self.keys.remove(&code.raw()) => return Ok(()),
+                        KeyState::Released => {}
+                    }
                     s.host_key(code, state);
                 }
             }
             InputEvent::PointerMotion { event } => self.motion(s, s.pointer_location + event.delta())?,
             InputEvent::PointerMotionAbsolute { event } => self.motion(s, event.position_transformed((s.size.w, s.size.h).into()))?,
             InputEvent::PointerButton { event } => {
+                if event.seat_button_count() != u32::from(event.state() == ButtonState::Pressed) {
+                    return Ok(());
+                }
                 let code = event.button_code();
                 if event.state() == ButtonState::Pressed {
                     if !self.buttons.insert(code) {

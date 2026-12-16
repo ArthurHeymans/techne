@@ -232,17 +232,22 @@ pub struct Scene {
     layout: u64,
 }
 impl Scene {
-    pub fn new(dh: &DisplayHandle, size: Extent, screens: &[Bounds]) -> Result<Self> {
+    pub fn new(dh: &DisplayHandle, size: Extent, screens: &[Bounds], backend: &crate::render::Backend) -> Result<Self> {
         OutputManagerState::new_with_xdg_output::<Self>(dh);
         let outputs = screens
             .iter()
             .enumerate()
             .map(|(i, &rect)| {
+                let (name, mm, refresh) = match backend {
+                    #[cfg(feature = "kms")]
+                    crate::render::Backend::Console(console) => console.monitor(i),
+                    _ => (format!("techne-{}", i + 1), (0, 0), 60_000),
+                };
                 let output = Output::new(
-                    format!("techne-{}", i + 1),
-                    PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "Techne".into(), model: "Virtual".into() },
+                    name.clone(),
+                    PhysicalProperties { size: mm.into(), subpixel: Subpixel::Unknown, make: "Techne".into(), model: name },
                 );
-                let mode = Mode { size: rect.size, refresh: 60_000 };
+                let mode = Mode { size: rect.size, refresh };
                 output.change_current_state(Some(mode), None, None, Some((rect.loc.x, rect.loc.y).into()));
                 output.set_preferred(mode);
                 output.create_global::<Self>(dh);
