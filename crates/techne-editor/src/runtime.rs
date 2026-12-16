@@ -1368,6 +1368,12 @@ impl Runtime {
         self.eval("(editor-set-launcher! %desktop-launch!)").map(drop)
     }
 
+    /// A supervised window can ask the desktop compositor to cycle active output focus.
+    pub fn install_desktop_frame_switcher(&mut self, switch: impl Fn(i64) -> Result<(), String> + 'static) -> Result<(), Error> {
+        self.vm.register_fn("%desktop-other-frame!", switch);
+        self.eval("(editor-set-frame-switcher! %desktop-other-frame!)").map(drop)
+    }
+
     /// Frontend setup, once per runtime, before opening the first file.
     /// A broken personal configuration must not prevent recovery.
     pub fn setup_user_session(&mut self) {

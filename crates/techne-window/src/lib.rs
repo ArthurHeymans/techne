@@ -746,7 +746,7 @@ impl App {
         let capture = !self.capture_in_flight && self.captures.iter().any(|(_, after)| snap.id >= *after);
         if renderer.draw(fonts, frame_bg, &rects, &images, &texts, capture) {
             if let Some(link) = &mut self.desktop {
-                link.place(snap, &self.screen.shown, pad, renderer.size(), !self.unanswered.is_empty());
+                link.place(snap, &self.screen.shown, (pad, Screen::gap(&self.layout), scale), renderer.size(), !self.unanswered.is_empty());
             }
             if capture {
                 let readback = renderer.captured.take().unwrap_or_else(|| Err("the renderer did not produce a capture".into()));
@@ -1266,11 +1266,17 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
     let (tx, events) = mpsc::channel();
     let load = args.load;
     let launch = desktop.as_ref().map(desktop::Link::launcher);
+    let switch_frame = desktop.as_ref().map(desktop::Link::frame_switcher);
     let setup = move |rt: &mut techne_editor::runtime::Runtime| {
         if let Some(send) = &launch
             && let Err(e) = rt.install_desktop_launcher(send.clone())
         {
             eprintln!("techne: desktop launcher: {e}");
+        }
+        if let Some(send) = &switch_frame
+            && let Err(e) = rt.install_desktop_frame_switcher(send.clone())
+        {
+            eprintln!("techne: desktop frame switcher: {e}");
         }
         rt.setup_user_session();
         if load {

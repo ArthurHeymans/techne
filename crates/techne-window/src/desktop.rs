@@ -54,6 +54,13 @@ impl Link {
             socket.send(&bytes).map(|_| ()).map_err(|e| format!("Launch: {e}"))
         }
     }
+    pub fn frame_switcher(&self) -> impl Fn(i64) -> Result<(), String> + Send + Sync + Clone + 'static {
+        let socket = self.socket.clone();
+        move |delta| {
+            let bytes = serde_json::to_vec(&serde_json::json!({"other_frame": delta})).map_err(|e| e.to_string())?;
+            socket.send(&bytes).map(|_| ()).map_err(|e| format!("OtherFrame: {e}"))
+        }
+    }
     pub fn update(&mut self, state: String, host: &mut attach::Link) {
         self.state = Some(state);
         self.restore(host);
@@ -64,7 +71,14 @@ impl Link {
             host.send(Input::Desktop { state: state.clone() });
         }
     }
-    pub fn place(&mut self, snap: &Snapshot, shown: &[Shown], pad: f32, (w, h): (f32, f32), answered_input: bool) {
+    pub fn place(
+        &mut self,
+        snap: &Snapshot,
+        shown: &[Shown],
+        (pad, gap, scale): (f32, f32, f32),
+        (w, h): (f32, f32),
+        answered_input: bool,
+    ) {
         let output = Rect { x: 0., y: 0., w, h };
         let Some(active) = snap.panes.get(snap.focus).and_then(|p| p.display.desktop) else { return };
         let epoch = active.epoch;
@@ -80,7 +94,12 @@ impl Link {
                 continue;
             }
             let a = shown.area;
-            let tile = Rect { x: (a.left + pad).round(), y: a.top.round(), w: a.width.floor(), h: a.text.floor() };
+            let pane_left = pad + a.left;
+            let left = if a.left > 0.0 { (pane_left - gap / 2.0 + scale / 2.0).ceil() } else { 0.0 };
+            let right = if a.gap { (pane_left + a.width + gap / 2.0 - scale / 2.0).floor() } else { w };
+            let top = a.top.round();
+            let bottom = (a.top + a.text).round();
+            let tile = Rect { x: left, y: top, w: (right - left).max(0.0), h: (bottom - top).max(0.0) };
             if let Some(r) = tile.intersect(output) {
                 tiles.push((id, pane.view, r.x as i32, r.y as i32, r.w as i32, r.h as i32));
             }

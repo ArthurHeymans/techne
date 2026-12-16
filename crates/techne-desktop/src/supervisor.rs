@@ -29,6 +29,7 @@ type Tiles = Vec<(u64, u64, i32, i32, i32, i32)>;
 enum Request {
     Place(u64, usize, Option<u64>, Tiles),
     Launch(Launch),
+    OtherFrame { other_frame: i32 },
 }
 
 struct Pending {
@@ -226,6 +227,19 @@ impl Supervisor {
                     }
                     continue;
                 }
+                Ok(Request::OtherFrame { other_frame }) => {
+                    let count = s.outputs.len();
+                    if count > 1 {
+                        let next = (s.active as i32 + other_frame).rem_euclid(count as i32) as usize;
+                        if let Some(canvas) = s.canvas(next) {
+                            s.active = next;
+                            s.focused_view = None;
+                            s.applied_epoch = None;
+                            s.focus(Some(canvas));
+                        }
+                    }
+                    continue;
+                }
                 Err(_) => continue,
             };
             if epoch != self.epoch || tiles.len() > 512 {
@@ -279,7 +293,19 @@ impl Supervisor {
                     .filter(|t| t.0 == w.id)
                     .map(|&(_, view, x, y, width, height)| (view, Bounds::new((x, y).into(), (width, height).into())))
                     .collect::<Vec<_>>();
-                let (placement, rect) = if let Some((i, _)) = views.iter().enumerate().max_by_key(|(_, (_, r))| r.size.w * r.size.h) {
+                let current_primary = match w.placement {
+                    Placement::Views { primary, .. } => Some(primary),
+                    _ => None,
+                };
+                let best = views.iter().enumerate().fold(None::<(usize, u64)>, |best, (i, &(view, r))| {
+                    let area = r.size.w as u64 * r.size.h as u64;
+                    match best {
+                        None => Some((i, area)),
+                        Some((_, best_area)) if area > best_area || (area == best_area && Some(view) == current_primary) => Some((i, area)),
+                        _ => best,
+                    }
+                });
+                let (placement, rect) = if let Some((i, _)) = best {
                     let (primary, rect) = views.remove(i);
                     (Placement::Views { primary, copies: views }, rect)
                 } else {
@@ -292,6 +318,11 @@ impl Supervisor {
                     if w.visible() {
                         w.configure(Some(w.id) == s.focus);
                     }
+                }
+                if let Placement::Views { primary, .. } = w.placement {
+                    w.present(primary);
+                } else {
+                    w.presented = None;
                 }
             }
             if changed {

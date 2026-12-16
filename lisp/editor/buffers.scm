@@ -820,8 +820,12 @@ with ~ for the home directory, as Emacs abbreviates it."
 ;; A file's buffer is marked modified while it has unsaved edits; other
 ;; buffers are not saved anywhere.
 (define (buffer-annotation b)
-  (let ((d (buffer-document b)))
-    (string-append (if (and (document-path d) (document-dirty? d)) "modified  " "") (or (document-path d) ""))))
+  (let ((d (buffer-document b))
+        (st (buffer-state b)))
+    (cond ((and (pair? st) (eq? (car st) 'desktop-guest))
+           (string-append "[Wayland " (number->string (cadr st)) "]"))
+          (else
+           (string-append (if (and (document-path d) (document-dirty? d)) "modified  " "") (or (document-path d) ""))))))
 
 (define-command (switch-to-buffer s n)
   "Show another buffer in the focused pane, previewing it while choosing."
@@ -841,6 +845,9 @@ with ~ for the home directory, as Emacs abbreviates it."
 Panes showing it, in S and in every other attached session, show the
 next buffer, also those \\[minibuffer-abort] in an open minibuffer
 would bring back. A file's document stays open, with its unsaved edits."
+  (let ((st (buffer-state b)))
+    (when (and (pair? st) (eq? (car st) 'desktop-guest))
+      (error "Cannot kill a running Wayland application buffer")))
   (let ((rest (remove (lambda (x) (eq? x b)) (buffer-list))))
     (when (null? rest) (error "The only buffer"))
     (for-each (lambda (s)
