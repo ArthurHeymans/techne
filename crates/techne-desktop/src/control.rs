@@ -14,6 +14,8 @@ use std::{
 #[serde(rename_all = "kebab-case")]
 pub enum Command {
     State,
+    Editor(String),
+    Restart,
     Next(u64, u64),
     Look(String),
     Resize(i32, i32),

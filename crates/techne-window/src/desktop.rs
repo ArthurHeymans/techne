@@ -1,0 +1,71 @@
+//! The supervised window inherits a private datagram socket as stdin.
+//! Send only the geometry used to draw, never text or editor input.
+use crate::{Wake, screen::Shown};
+use std::{
+    io,
+    os::{fd::AsFd, unix::net::UnixDatagram},
+    time::Duration,
+};
+use techne_editor::{
+    attach,
+    present::{Input, Snapshot},
+};
+use winit::event_loop::EventLoopProxy;
+
+pub(super) struct Link {
+    socket: UnixDatagram,
+    state: Option<String>,
+    last: Vec<u8>,
+}
+impl Link {
+    pub fn open(proxy: EventLoopProxy<Wake>) -> io::Result<Self> {
+        let socket = UnixDatagram::from(io::stdin().as_fd().try_clone_to_owned()?);
+        socket.peer_addr()?;
+        socket.set_write_timeout(Some(Duration::from_millis(1)))?;
+        let reader = socket.try_clone()?;
+        std::thread::Builder::new().name("desktop-events".into()).spawn(move || {
+            let mut buf = vec![0; 65536];
+            while let Ok(n) = reader.recv(&mut buf) {
+                let Ok(text) = std::str::from_utf8(&buf[..n]) else { break };
+                if proxy.send_event(Wake::Desktop(text.to_owned())).is_err() {
+                    break;
+                }
+            }
+        })?;
+        Ok(Self { socket, state: None, last: Vec::new() })
+    }
+    pub fn update(&mut self, state: String, host: &mut attach::Link) {
+        self.state = Some(state);
+        self.restore(host);
+    }
+    pub fn restore(&mut self, host: &mut attach::Link) {
+        self.last.clear();
+        if let Some(state) = &self.state {
+            host.send(Input::Desktop { state: state.clone() });
+        }
+    }
+    pub fn place(&mut self, snap: &Snapshot, shown: &[Shown], pad: f32) {
+        let Some((epoch, mut focus)) = snap.panes.get(snap.focus).and_then(|p| p.display.desktop) else { return };
+        if snap.minibuffer.is_some() || !snap.key_hints.is_empty() {
+            focus = 0;
+        }
+        let mut tiles = Vec::new();
+        for (pane, shown) in snap.panes.iter().zip(shown) {
+            let Some((e, id)) = pane.display.desktop else { return };
+            if e != epoch {
+                return;
+            }
+            if id == 0 {
+                continue;
+            }
+            let a = shown.area;
+            if a.width >= 1. && a.text >= 1. {
+                tiles.push((id, (a.left + pad).round() as i32, a.top.round() as i32, a.width.floor() as i32, a.text.floor() as i32));
+            }
+        }
+        let bytes = serde_json::to_vec(&(epoch, focus, tiles)).unwrap();
+        if bytes != self.last && self.socket.send(&bytes).is_ok() {
+            self.last = bytes;
+        }
+    }
+}

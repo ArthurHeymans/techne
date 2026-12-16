@@ -5,6 +5,8 @@ mod input;
 mod nested;
 mod render;
 mod scene;
+mod supervisor;
+use supervisor::Supervisor;
 
 use anyhow::{Result, bail};
 use control::{Command, Request};
@@ -38,11 +40,23 @@ struct Wake {
 }
 
 fn run(args: &[String]) -> Result<()> {
-    let [mode, width, height] = args else { bail!("usage: techne desktop --headless WIDTH HEIGHT (controlled by (techne desktop))") };
-    if mode != "--headless" && mode != "--nested-control" {
-        bail!("expected --headless or --nested-control")
-    }
-    let size = scene::size(width.parse()?, height.parse()?)?;
+    const USAGE: &str = "usage: techne desktop --nested [FILE] [-- PROGRAM ARG...]\n       techne desktop --headless WIDTH HEIGHT (controlled by (techne desktop))";
+    let (mode, size, start) = match args {
+        [mode, w, h] if mode == "--headless" || mode == "--nested-control" => (mode.as_str(), scene::size(w.parse()?, h.parse()?)?, None),
+        [mode, rest @ ..] if mode == "--nested" => {
+            let mut parts = rest.splitn(2, |arg| arg == "--");
+            let files = parts.next().unwrap();
+            if files.len() > 1 {
+                bail!(USAGE)
+            }
+            (mode.as_str(), scene::size(1280, 800)?, Some((files.first(), parts.next())))
+        }
+        [help] if help == "--help" => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        _ => bail!(USAGE),
+    };
     let dir = tempfile::Builder::new().prefix("techne-desktop-").tempdir()?;
     let socket = ListeningSocket::bind_absolute(dir.path().join("wayland-0"))?;
     let mut display = Display::<Scene>::new()?;
@@ -55,19 +69,29 @@ fn run(args: &[String]) -> Result<()> {
     for fd in [socket.as_fd(), display.as_fd()] {
         handle.insert_source(Generic::new(fd.try_clone_to_owned()?, Interest::READ, Mode::Level), |_, _, _| Ok(PostAction::Continue))?;
     }
-    let (tx, rx) = channel::channel();
-    handle
-        .insert_source(rx, |event, _, wake| match event {
-            channel::Event::Msg(request) => wake.control = Some(request),
-            channel::Event::Closed => wake.closed = true,
-        })
-        .map_err(|e| e.error)?;
-    control::start(tx, dir.path())?;
+    let mut supervisor = None;
+    let mut guest = None;
+    if let Some((file, program)) = start {
+        supervisor = Some(Supervisor::spawn(dir.path(), file.map(Into::into), &handle, &mut scene)?);
+        if let Some([name, args @ ..]) = program {
+            guest = Some(supervisor::client(dir.path(), name).args(args).spawn()?);
+        }
+    } else {
+        let (tx, rx) = channel::channel();
+        handle
+            .insert_source(rx, |event, _, wake| match event {
+                channel::Event::Msg(request) => wake.control = Some(request),
+                channel::Event::Closed => wake.closed = true,
+            })
+            .map_err(|e| e.error)?;
+        control::start(tx, dir.path())?;
+    }
     let mut wake = Wake::default();
     let mut next_frame = Instant::now();
     let mut waiting: Option<(u64, Instant, Request)> = None;
     loop {
-        let deadline = scene.dirty.then_some(next_frame).into_iter().chain(waiting.as_ref().map(|w| w.1)).min();
+        let reap = supervisor.as_ref().map(|_| Instant::now() + Duration::from_millis(200));
+        let deadline = scene.dirty.then_some(next_frame).into_iter().chain(waiting.as_ref().map(|w| w.1)).chain(reap).min();
         events.dispatch(deadline.map(|d| d.saturating_duration_since(Instant::now())), &mut wake)?;
         if wake.closed {
             return Ok(());
@@ -82,6 +106,16 @@ fn run(args: &[String]) -> Result<()> {
                 return Ok(());
             }
         }
+        if let Some(process) = &mut guest
+            && process.try_wait()?.is_some()
+        {
+            guest = None;
+        }
+        if let Some(owner) = &mut supervisor
+            && !owner.dispatch(dir.path(), &handle, &mut scene)?
+        {
+            return Ok(());
+        }
         if scene.dirty && Instant::now() >= next_frame {
             renderer.draw(&mut scene, false)?;
             next_frame = Instant::now() + Duration::from_millis(16);
@@ -94,6 +128,20 @@ fn run(args: &[String]) -> Result<()> {
                 Command::Next(seq, ms) if seq == scene.seq && ms != 0 => {
                     waiting = Some((seq, Instant::now() + Duration::from_millis(ms.min(1000)), req));
                 }
+                Command::Editor(ref file) if supervisor.is_none() => {
+                    let file = (!file.is_empty()).then(|| file.into());
+                    let result = Supervisor::spawn(dir.path(), file, &handle, &mut scene).map(|owner| {
+                        supervisor = Some(owner);
+                        scene.state()
+                    });
+                    req.answer(result, None);
+                }
+                Command::Restart if supervisor.is_some() => {
+                    let result = supervisor.as_mut().unwrap().restart().map(|()| scene.state());
+                    req.answer(result, None);
+                }
+                Command::Editor(_) | Command::Restart => req.answer(Err(anyhow::anyhow!("no such editor transition")), None),
+                Command::Layout(..) if supervisor.is_some() => req.answer(Err(anyhow::anyhow!("editor owns layout")), None),
                 Command::Look(_) => {
                     let pixels = renderer.draw(&mut scene, true)?;
                     req.answer(Ok(scene.state()), pixels);

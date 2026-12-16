@@ -33,6 +33,7 @@
 #![recursion_limit = "256"]
 
 mod capture;
+mod desktop;
 mod keys;
 mod layout;
 #[cfg(test)]
@@ -143,6 +144,7 @@ fn args(args: Vec<String>) -> Result<Args, String> {
 /// Woken when the runtime has output.
 enum Wake {
     Runtime,
+    Desktop(String),
     Captured(capture::Completion),
 }
 
@@ -213,6 +215,7 @@ struct App {
     capture_worker: capture::Worker,
     capture_in_flight: bool,
     capture_epoch: u64,
+    desktop: Option<desktop::Link>,
 }
 
 /// Text to draw: a shaped segment of a pane (by its key in the layout's
@@ -395,6 +398,9 @@ impl App {
                     self.reported_viewport = None;
                     self.captures.clear();
                     self.capture_epoch += 1;
+                    if let Some(link) = &mut self.desktop {
+                        link.restore(&mut self.host);
+                    }
                     eprintln!("techne: the runtime stopped; a new one has the unsaved edits");
                 }
                 Event::Ended => {
@@ -738,6 +744,9 @@ impl App {
         let Some(renderer) = &mut self.renderer else { return };
         let capture = !self.capture_in_flight && self.captures.iter().any(|(_, after)| snap.id >= *after);
         if renderer.draw(fonts, frame_bg, &rects, &images, &texts, capture) {
+            if let Some(link) = &mut self.desktop {
+                link.place(snap, &self.screen.shown, pad);
+            }
             if capture {
                 let readback = renderer.captured.take().unwrap_or_else(|| Err("the renderer did not produce a capture".into()));
                 let snap_id = snap.id;
@@ -1008,6 +1017,11 @@ impl ApplicationHandler<Wake> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Wake) {
         match event {
             Wake::Runtime => self.take_outputs(event_loop),
+            Wake::Desktop(state) => {
+                if let Some(link) = &mut self.desktop {
+                    link.update(state, &mut self.host);
+                }
+            }
             Wake::Captured(c) => {
                 self.capture_in_flight = false;
                 // A completion from before a restart must never answer a
@@ -1128,7 +1142,11 @@ impl ApplicationHandler<Wake> for App {
 
 /// Run the editor in a window, with the command line's arguments after the
 /// command's name.
-pub fn main(args: Vec<String>) -> ExitCode {
+pub fn main(mut args: Vec<String>) -> ExitCode {
+    let supervised = args.first().is_some_and(|s| s == "--desktop-client");
+    if supervised {
+        args.remove(0);
+    }
     let args = match self::args(args) {
         Ok(a) => a,
         Err(e) => {
@@ -1185,6 +1203,17 @@ pub fn main(args: Vec<String>) -> ExitCode {
     });
     let event_loop = EventLoop::<Wake>::with_user_event().build().expect("an event loop");
     let proxy = event_loop.create_proxy();
+    let desktop = if supervised {
+        match desktop::Link::open(proxy.clone()) {
+            Ok(link) => Some(link),
+            Err(e) => {
+                eprintln!("desktop link: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
     let (tx, events) = mpsc::channel();
     let load = args.load;
     let setup = move |rt: &mut techne_editor::runtime::Runtime| {
@@ -1249,6 +1278,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
         capture_worker,
         capture_in_flight: false,
         capture_epoch: 0,
+        desktop,
     };
     event_loop.run_app(&mut app).expect("the event loop");
     let App { host, failed, .. } = app;

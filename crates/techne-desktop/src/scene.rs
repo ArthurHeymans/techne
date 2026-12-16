@@ -52,6 +52,8 @@ pub struct Window {
     pub rect: Bounds,
     pub id: u64,
     pub mapped: bool,
+    pub visible: bool,
+    pub base: bool,
     pub commit: u64,
     pub drawn: u64,
 }
@@ -59,18 +61,23 @@ impl Window {
     pub fn surface(&self) -> &WlSurface {
         self.top.wl_surface()
     }
-    fn info(&self, layout: u64) -> Value {
-        let r = self.rect;
-        let app = with_states(self.surface(), |s| {
+    pub fn label(&self) -> String {
+        with_states(self.surface(), |s| {
             s.data_map
                 .get::<XdgToplevelSurfaceData>()
-                .and_then(|a| a.lock().ok()?.app_id.as_ref().map(|s| s.chars().take(128).collect::<String>()))
-        });
+                .and_then(|a| a.lock().ok()?.app_id.as_ref().map(|s| s.chars().filter(|c| !c.is_control()).take(128).collect::<String>()))
+        })
+        .unwrap_or_else(|| if self.base { "techne" } else { "Application" }.into())
+    }
+    fn info(&self, layout: u64) -> Value {
+        let r = self.rect;
+        let app = self.label();
         let buffer = with_renderer_surface_state(self.surface(), |st| st.surface_size().map(|size| [size.w, size.h])).flatten();
         json!({"id":self.id, "app":app, "rect":[r.loc.x,r.loc.y,r.size.w,r.size.h], "buffer":buffer,
+               "base":self.base, "visible":self.visible && self.mapped,
                "mapped":self.mapped, "commit":self.commit, "drawn":self.drawn, "layout":layout})
     }
-    fn configure(&self, active: bool) {
+    pub fn configure(&self, active: bool) {
         let size = self.rect.size;
         self.top.with_pending_state(|s| {
             if active {
@@ -103,6 +110,9 @@ pub struct Scene {
     pub frame: u64,
     history: VecDeque<Value>,
     pub focus: Option<u64>,
+    pub editor_pid: Option<u32>,
+    pub applied_epoch: Option<u64>,
+    pub select: Option<u64>,
     layout: u64,
 }
 impl Scene {
@@ -137,6 +147,9 @@ impl Scene {
             frame: 0,
             history: VecDeque::new(),
             focus: None,
+            editor_pid: None,
+            applied_epoch: None,
+            select: None,
             layout: 0,
         })
     }
@@ -148,8 +161,13 @@ impl Scene {
         self.history.push_back(json!([self.seq, kind, id]));
     }
     pub fn state(&self) -> Value {
-        json!({"seq":self.seq, "frame":self.frame, "layout":self.layout, "size":[self.size.w,self.size.h],
+        json!({"seq":self.seq, "frame":self.frame, "layout":self.layout, "size":[self.size.w,self.size.h], "policy":self.applied_epoch,
                "focus":self.focus, "events":self.history, "windows":self.windows.iter().map(|w|w.info(self.layout)).collect::<Vec<_>>()})
+    }
+    pub fn relayout(&mut self) {
+        self.layout += 1;
+        self.note("layout", self.layout);
+        self.dirty = true;
     }
     pub fn resize(&mut self, new: Extent) {
         if self.size == new {
@@ -173,8 +191,8 @@ impl Scene {
         match *cmd {
             Command::Resize(w, h) => self.resize(size(w, h)?),
             Command::Focus(id) => {
-                ensure!(self.windows.iter().any(|w| w.id == id && w.mapped), "window is not mapped");
-                self.focus(Some(id));
+                ensure!(self.windows.iter().any(|w| w.id == id && w.mapped && w.visible), "window is not visible");
+                self.select_window(id);
             }
             Command::Keys(id, generation, ref keys) => {
                 ensure!(generation == self.layout, "stale layout");
@@ -197,9 +215,7 @@ impl Scene {
                     win.rect = Bounds::new((x, y).into(), (w, h).into());
                     win.configure(Some(win.id) == self.focus);
                 }
-                self.layout += 1;
-                self.note("layout", self.layout);
-                self.dirty = true;
+                self.relayout();
             }
             _ => {}
         }
@@ -213,10 +229,16 @@ impl Scene {
             self.layout += 1;
             self.note("destroy", 0);
         }
-        if !self.windows.iter().any(|w| Some(w.id) == self.focus && w.mapped) {
-            let target = self.windows.iter().rev().find(|w| w.mapped).map(|w| w.id);
+        if !self.windows.iter().any(|w| Some(w.id) == self.focus && w.mapped && w.visible) {
+            let target = self.windows.iter().rev().find(|w| w.mapped && w.visible).map(|w| w.id);
             self.focus(target);
         }
+    }
+    pub fn select_window(&mut self, id: u64) {
+        if self.focus != Some(id) {
+            self.select = Some(id);
+        }
+        self.focus(Some(id));
     }
     pub fn focus(&mut self, id: Option<u64>) {
         if self.focus == id {
@@ -280,7 +302,24 @@ impl XdgShellHandler for Scene {
         });
         self.layout += 1;
         self.note("create", self.seq + 1);
-        self.windows.push(Window { top, rect: Bounds::from_size(self.size), id: self.seq, mapped: false, commit: 0, drawn: 0 });
+        let base = self.editor_pid.is_some_and(|pid| {
+            top.wl_surface().client().and_then(|c| c.get_credentials(&self.dh).ok()).is_some_and(|cred| cred.pid as u32 == pid)
+        });
+        let w = Window {
+            top,
+            rect: Bounds::from_size(self.size),
+            id: self.seq,
+            mapped: false,
+            commit: 0,
+            drawn: 0,
+            base,
+            visible: base || self.editor_pid.is_none(),
+        };
+        if base {
+            self.windows.insert(0, w);
+        } else {
+            self.windows.push(w);
+        }
     }
     fn toplevel_destroyed(&mut self, top: ToplevelSurface) {
         if let Some(index) = self.windows.iter().position(|w| w.top == top) {

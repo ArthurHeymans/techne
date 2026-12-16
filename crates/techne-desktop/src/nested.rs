@@ -36,7 +36,7 @@ pub fn handle(s: &mut Scene, event: WinitEvent) -> Result<bool> {
             }
         }
         WinitEvent::Input(event) => match event {
-            InputEvent::Keyboard { event } => s.key(event.key_code(), event.state()),
+            InputEvent::Keyboard { event } => s.host_key(event.key_code(), event.state()),
             InputEvent::PointerMotionAbsolute { event } => {
                 let xy = event.position_transformed((s.size.w, s.size.h).into());
                 s.motion(xy, None)?;
@@ -47,7 +47,7 @@ pub fn handle(s: &mut Scene, event: WinitEvent) -> Result<bool> {
                     if !pointer.is_grabbed()
                         && let Some(id) = s.motion(pointer.current_location(), None)?
                     {
-                        s.focus(Some(id));
+                        s.select_window(id);
                     }
                 }
                 s.button(event.button_code(), event.state());

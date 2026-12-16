@@ -11,21 +11,33 @@ fn image(dir: &Path, name: &str) -> Image {
 }
 
 #[cfg(feature = "desktop")]
-#[test]
-fn private_wayland_display_matches_editor_pixels() {
+fn desktop_scenario(script: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     let temp = tempfile::tempdir().unwrap();
-    let dir = std::env::var_os("TECHNE_CAPTURE_ARTIFACTS")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| temp.path().to_owned())
-        .join("desktop");
+    let dir =
+        std::env::var_os("TECHNE_CAPTURE_ARTIFACTS").map(std::path::PathBuf::from).unwrap_or_else(|| temp.path().to_owned()).join(script);
     std::fs::create_dir_all(&dir).unwrap();
     let status = Command::new(env!("CARGO_BIN_EXE_techne"))
         .arg("run")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../techne-desktop/capture.scm"))
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../techne-desktop").join(format!("{script}.scm")))
         .arg(&dir)
+        .env("TECHNE_NO_INIT", "1")
+        .env("XDG_STATE_HOME", temp.path())
         .status()
         .unwrap();
     assert!(status.success());
+    (temp, dir)
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+fn guest_and_unsaved_edit_survive_editor_crash() {
+    desktop_scenario("recovery");
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+fn private_wayland_display_matches_editor_pixels() {
+    let (_temp, dir) = desktop_scenario("capture");
     let native = image(&dir, "native.png");
     assert_eq!(native.size(), (1600, 1000));
     assert!(native.0.rgba == image(&dir, "desktop.png").0.rgba, "editor and private display disagree");

@@ -4,7 +4,8 @@
   (export desktop-open desktop-close! call-with-headless-desktop
           desktop-launch! desktop-environment desktop-state desktop-wait
           desktop-windows desktop-window window-id window-drawn? desktop-look
-          desktop-resize! desktop-layout! desktop-focus! desktop-send-keys! desktop-click!)
+          desktop-resize! desktop-layout! desktop-focus! desktop-send-keys! desktop-click!
+          desktop-start-editor! desktop-restart-editor!)
   (import (techne))
   (begin
     (define-record-type desktop
@@ -107,6 +108,12 @@
                 (when (<= left 0) (error "Desktop wait timed out" state))
                 (loop (request d "next" (field state 'seq)
                                (max 1 (quotient (* 1000 left) (jiffies-per-second))))))))))
+    (define (desktop-start-editor! d #:file [file ""])
+      "Start a supervised editor on FILE as D's window manager."
+      (request d "editor" file))
+    (define (desktop-restart-editor! d)
+      "Kill D's supervised editor. The compositor starts another without losing guest windows."
+      (request d "restart"))
     (define (desktop-resize! d width height)
       "Request a WIDTH by HEIGHT output on D. Client redraws follow asynchronously."
       (request d "resize" width height))

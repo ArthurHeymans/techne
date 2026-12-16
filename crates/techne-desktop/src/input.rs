@@ -75,6 +75,27 @@ impl Scene {
         self.note("keys", id);
         Ok(())
     }
+    /// A physical prefix can switch to editor command entry. Targeted input
+    /// never follows this path: it must not be redirected to another client.
+    pub fn host_key(&mut self, key: Keycode, state: KeyState) {
+        if state == KeyState::Pressed
+            && let Some(base) = self.windows.iter().find(|w| w.base && w.mapped).map(|w| w.id)
+            && self.focus != Some(base)
+        {
+            let keyboard = self.seat.get_keyboard().unwrap();
+            let mods = keyboard.modifier_state();
+            if (mods.ctrl || mods.alt)
+                && keyboard.with_xkb_state(self, |state| {
+                    let guard = state.xkb().lock().unwrap();
+                    // SAFETY: the keysym is copied while the keymap is locked.
+                    unsafe { guard.state() }.key_get_one_sym(key) == xkb::Keysym::x
+                })
+            {
+                self.focus(Some(base));
+            }
+        }
+        self.key(key, state);
+    }
     pub fn key(&mut self, key: Keycode, state: KeyState) {
         let time = self.start.elapsed().as_millis() as u32;
         self.seat
@@ -83,11 +104,14 @@ impl Scene {
             .input::<(), _>(self, key, state, SERIAL_COUNTER.next_serial(), time, |_, _, _| FilterResult::Forward);
     }
     pub fn motion(&mut self, location: Point<f64, Logical>, expected: Option<u64>) -> Result<Option<u64>> {
-        let hit = self.windows.iter().rev().filter(|w| w.mapped && w.rect.to_f64().contains((location.x, location.y))).find_map(|w| {
-            let origin = (w.rect.loc.x, w.rect.loc.y);
-            under_from_surface_tree(w.surface(), location, origin, WindowSurfaceType::ALL)
-                .map(|(surface, offset)| (w.id, (surface, offset.to_f64())))
-        });
+        let hit =
+            self.windows.iter().rev().filter(|w| w.mapped && w.visible && w.rect.to_f64().contains((location.x, location.y))).find_map(
+                |w| {
+                    let origin = (w.rect.loc.x, w.rect.loc.y);
+                    under_from_surface_tree(w.surface(), location, origin, WindowSurfaceType::ALL)
+                        .map(|(surface, offset)| (w.id, (surface, offset.to_f64())))
+                },
+            );
         let id = hit.as_ref().map(|v| v.0);
         ensure!(expected.is_none() || expected == id, "pointer target changed");
         let event = MotionEvent { location, serial: SERIAL_COUNTER.next_serial(), time: self.start.elapsed().as_millis() as u32 };
@@ -105,7 +129,7 @@ impl Scene {
     pub fn click(&mut self, id: u64, x: i32, y: i32) -> Result<()> {
         ensure!(!self.seat.get_pointer().unwrap().is_grabbed(), "pointer busy");
         self.motion((f64::from(x), f64::from(y)).into(), Some(id))?;
-        self.focus(Some(id));
+        self.select_window(id);
         self.button(0x110, ButtonState::Pressed);
         self.button(0x110, ButtonState::Released);
         self.note("click", id);

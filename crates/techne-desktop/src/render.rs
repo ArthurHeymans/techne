@@ -62,7 +62,7 @@ impl Backend {
         s.frame += 1;
         s.note("frame", s.frame);
         for window in &mut s.windows {
-            if window.mapped {
+            if window.mapped && window.visible {
                 window.drawn = window.commit;
                 send_frames_surface_tree(window.surface(), &s.output, s.start.elapsed(), None, |_, _| Some(s.output.clone()));
             }
@@ -79,7 +79,7 @@ fn paint(
     read: bool,
 ) -> Result<Option<<GlesRenderer as ExportMem>::TextureMapping>> {
     let mut elements = Vec::new();
-    for w in s.windows.iter().rev().filter(|w| w.mapped) {
+    for w in s.windows.iter().rev().filter(|w| w.mapped && w.visible) {
         let tree: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
             render_elements_from_surface_tree(r, w.surface(), w.rect.loc, 1., 1., Kind::Unspecified);
         elements.extend(tree.into_iter().filter_map(|e| CropRenderElement::from_element(e, 1., w.rect)));

@@ -17,6 +17,7 @@
 (require "syntax.scm")
 (require "buffers.scm")
 (require "windows.scm")
+(require "desktop.scm")
 
 (provide editor-press editor-viewport! editor-pointer! editor-focus-event! editor-click editor-message! session-quit?
          editor-panes editor-focus pane-status pane-display echo-line pane-layers pane-inlays pane-projections pane-folds cursor-shape
@@ -236,18 +237,20 @@ what the mode line segments say of the buffer."
                       (string-append "L" (number->string (line-number d (view-point view))))
                       (and focused (state-name s))
                       (and (pair? modes) (string-append "(" (string-join (map mode-label modes) " ") ")")))))
-    (string-join (append (filter (lambda (x) x) parts) (if b (mode-line-segments b) '())) "  ")))
+    (or (desktop-pane-label s view)
+        (string-join (append (filter (lambda (x) x) parts) (if b (mode-line-segments b) '())) "  "))))
 
 (define (pane-display s view)
   "Return what is drawn beside VIEW's text in session S, and its syntax.
 That is (line-numbers eob-marker language word-wrap truncate-lines
-report-pointer).
+report-pointer), plus the desktop epoch and window id in a desktop session.
 LANGUAGE the syntax language to colour it by, or #f for none (never
 without `syntax-highlight' or past `syntax-max-size'; the mode's
 `syntax-language' first, then the file's name)."
   (let* ((b (document-buffer (view-document view))) (opts (buffer-display-options b)))
-    (list (vector-ref opts 0) (vector-ref opts 1) (and (vector-ref opts 2) (buffer-parsed-language b #:limit (vector-ref opts 6)))
-          (vector-ref opts 3) (vector-ref opts 4) (and (vector-ref opts 5) (not (sget s 'transient)) (not (sget s 'private-key))))))
+    (append (list (vector-ref opts 0) (vector-ref opts 1) (and (vector-ref opts 2) (buffer-parsed-language b #:limit (vector-ref opts 6)))
+                  (vector-ref opts 3) (vector-ref opts 4) (and (vector-ref opts 5) (not (sget s 'transient)) (not (sget s 'private-key))))
+            (desktop-pane s view))))
 
 (define (echo-line s)
   "Return the echo area of session S.
