@@ -17,13 +17,14 @@
         qemu.options = [
           "-vga none" "-device virtio-vga-gl,id=gpu,max_outputs=2,xres=1280,yres=800"
           "-device qemu-xhci" "-device usb-tablet" "-serial stdio"
-          "-display egl-headless,rendernode=$TECHNE_RENDER_NODE"
-          "-monitor unix:$TECHNE_MONITOR,server=on,wait=off"
+          ''-display "egl-headless,rendernode=$TECHNE_RENDER_NODE"''
+          ''-monitor "unix:$TECHNE_MONITOR,server=on,wait=off"''
         ];
         sharedDirectories = {
-          bin = { source = ''"$TECHNE_ROOT/target/debug"''; target = "/techne/bin"; };
+          # The Linux VM runner already quotes each source in readlink.
+          bin = { source = "$TECHNE_ROOT/target/debug"; target = "/techne/bin"; };
           packages = { source = "$TECHNE_ROOT/packages"; target = "/techne/packages"; };
-          lisp = { source = ''"$TECHNE_ROOT/lisp"''; target = "/techne/lisp"; };
+          lisp = { source = "$TECHNE_ROOT/lisp"; target = "/techne/lisp"; };
         };
       };
       boot.kernelParams = [ "video=Virtual-2:1024x768e" "systemd.show_status=no" ];
@@ -45,7 +46,7 @@
           LD_LIBRARY_PATH = lib.makeLibraryPath windowLibs;
           TECHNE_LISP_DIR = "/techne/lisp";
           LIBSEAT_BACKEND = "logind";
-          VK_DRIVER_FILES = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.x86_64.json";
+          VK_DRIVER_FILES = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.parsed.cpu.name}.json";
           WGPU_BACKEND = "vulkan";
           XDG_SESSION_TYPE = "wayland";
         };
