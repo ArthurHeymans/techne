@@ -44,7 +44,7 @@ impl Link {
             host.send(Input::Desktop { state: state.clone() });
         }
     }
-    pub fn place(&mut self, snap: &Snapshot, shown: &[Shown], pad: f32, (w, h): (f32, f32)) {
+    pub fn place(&mut self, snap: &Snapshot, shown: &[Shown], pad: f32, (w, h): (f32, f32), answered_input: bool) {
         let output = Rect { x: 0., y: 0., w, h };
         let Some(active) = snap.panes.get(snap.focus).and_then(|p| p.display.desktop) else { return };
         let epoch = active.epoch;
@@ -72,9 +72,10 @@ impl Link {
             focus = 0;
         }
         let bytes = serde_json::to_vec(&(epoch, focus, tiles)).unwrap();
-        // A prefix may have entered and left command mode between two
-        // draws. Reassert focus on an input answer even for unchanged tiles.
-        if (bytes != self.last || !snap.answers.is_empty()) && self.socket.send(&bytes).is_ok() {
+        // A prefix can borrow keyboard focus and return it between draws.
+        // Count answers from the entire frame: the final snapshot alone can
+        // be an unrelated focus notification with no answers of its own.
+        if (bytes != self.last || answered_input) && self.socket.send(&bytes).is_ok() {
             self.last = bytes;
         }
     }
