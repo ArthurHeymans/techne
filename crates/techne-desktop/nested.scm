@@ -50,6 +50,25 @@
       ;; leaves it no drawable pixels. The placement must still be accepted.
       (host-keys "C-x 1")
       (desktop-wait d (lambda (s) (and (in-guest? s) (< (car (field (desktop-window s id) 'rect)) 20))))
+      ;; One live client, three views. Click the scaled lower-left copy
+      ;; while the same client already has keyboard focus. Keeping just that
+      ;; view must promote it, not switch back to the largest one.
+      (define (views n)
+        (desktop-wait d (lambda (s)
+                          (let ((w (desktop-window s id)))
+                            (and (in-guest? s) (field s 'policy) w
+                                 (= n (length (field w 'views)))
+                                 (equal? (cddr (field w 'rect)) (field w 'buffer))
+                                 (= (field w 'drawn) (field w 'commit)) w)))))
+      (host-keys "C-x 3")
+      (views 2)
+      (host-keys "C-x 2")
+      (let* ((w (views 3)) (copy (find (lambda (v) (> (caddr v) 400)) (field w 'views))))
+        (desktop-look d #:to (at "views.png"))
+        (desktop-click! d w (+ (cadr copy) 10) (+ (caddr copy) 10))
+        (desktop-wait d (lambda (s) (and (field s 'policy) (in-guest? s))))
+        (host-keys "C-x 1")
+        (unless (= (car copy) (caar (field (views 1) 'views))) (error "Wrong copy survived")))
       (desktop-resize! outer 4 400)
       (desktop-wait d (lambda (s) (and (equal? (field s 'size) '(4 400)) (field s 'policy)
                                       (not (field (desktop-window s id) 'visible)))))
