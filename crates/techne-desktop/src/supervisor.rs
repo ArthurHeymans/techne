@@ -144,7 +144,7 @@ impl Supervisor {
             self.epoch += 1;
             s.applied_epoch = None;
             let select = s.select.take().or(s.focus.filter(|id| *id != base));
-            let msg = json!({"epoch":self.epoch,"apps":current.apps,"select":select});
+            let msg = json!({"epoch":self.epoch,"base":base,"apps":current.apps,"select":select});
             self.sent = Some(current);
             self.pending = Some((Instant::now(), serde_json::to_vec(&msg)?));
         }

@@ -54,7 +54,16 @@ A missed update needs no replay."
                           (let ((entry (list (car app) (make-view (make-document "") "user") (cadr app))))
                             (show-guest! s entry) entry)))) apps))
       (let ((focus (dict-ref message "select")))
-        (cond ((and (integer? focus) (assv focus (sget s 'guests)))
+        (cond ((equal? focus (dict-ref message "base"))
+               ;; A click may already have selected a particular native pane.
+               ;; An explicit canvas request has no click to do that for it.
+               (when (guest s (pane-view s))
+                 (let ((native (find (lambda (v) (not (guest s v))) (session-panes s))))
+                   (if native (focus-view! s native)
+                       (let ((v (make-view (make-document "") "user")))
+                         (split-pane! s 'right v)
+                         (focus-view! s v))))))
+              ((and (integer? focus) (assv focus (sget s 'guests)))
                => (lambda (entry)
                     (let ((index (guest-index s entry))) (when index (sset! s 'focus index)))))))
       (sset! s 'desktop-epoch epoch))))
