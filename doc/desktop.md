@@ -26,10 +26,15 @@ activation without an `Exec` fallback are not listed.
 
 For a command with arguments, press **Alt+&** (`M-&`, Alt+Shift+7 on a US
 keyboard). Type e.g. `foot --title=logs` and press Enter. This runs `sh -c`
-in the focused pane's local directory. Both shortcuts work from application
-panes too. The desktop owns the processes, so restarting the editor does not
-close their windows. To collect output in a buffer instead, use `M-x
-async-shell-command`. That remains the `M-&` binding outside desktop sessions.
+in the local directory Techne assigns to the focused pane (`default-directory`).
+From an application pane, that's the editor's working directory, not the
+current directory inside a terminal. To choose another directory, use
+`cd ~/src && make`, for example.
+
+Both shortcuts work from application panes. The desktop owns the processes,
+so restarting the editor does not close their windows. To collect output in a
+buffer instead, use `M-x async-shell-command`. That remains the `M-&` binding
+outside desktop sessions.
 
 Applications must support Wayland. Single-instance applications may forward
 requests to an existing instance on another display. Use a separate profile

@@ -130,6 +130,12 @@ impl Supervisor {
                 match Self::spawn(dir, self.file.clone(), handle, s) {
                     Ok(mut replacement) => {
                         replacement.life = Life::Running { started: Instant::now(), failures };
+                        // The layout belongs to the old editor, but unacknowledged
+                        // launch failures still belong to this desktop.
+                        replacement.notices = std::mem::take(&mut self.notices);
+                        if let Some(notice) = self.pending.take().and_then(|p| p.notice) {
+                            replacement.notices.push_front(notice);
+                        }
                         *self = replacement;
                         return Ok(true);
                     }

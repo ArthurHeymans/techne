@@ -12,14 +12,18 @@
   (lambda (p)
     (display "[Desktop Entry]\nType=Application\nName=Sample Terminal\nOnlyShowIn=Techne;\nExec=foot --config=/dev/null --app-id=picker \"--font=DejaVu Sans Mono\" cat %U\n" p)))
 
-(define (selected? d)
-  (let* ((form `(begin (require ,(string-append (%lisp-directory) "/editor/minibuffer.scm"))
-                       (let ((s (current-session)))
-                         (and (minibuffer-open? s) (minibuffer-selected s)
-                              (candidate-text (minibuffer-selected s))))))
+(define (editor-query d module expr)
+  (let* ((form `(begin (require ,(string-append (%lisp-directory) "/editor/" module ".scm")) ,expr))
          (p (desktop-launch! d binary (list "eval" (call-with-output-string (lambda (out) (write form out)))))))
     (unless (zero? (process-wait p)) (error "editor query failed" (process-read-all p 'stderr)))
-    (equal? "Sample Terminal" (read (open-input-string (process-read-all p 'stdout))))))
+    (read (open-input-string (process-read-all p 'stdout)))))
+
+(define (selected? d)
+  (equal? "Sample Terminal"
+          (editor-query d "minibuffer"
+            '(let ((s (current-session)))
+               (and (minibuffer-open? s) (minibuffer-selected s)
+                    (candidate-text (minibuffer-selected s)))))))
 
 ;; A background job that has no window to disconnect must still be killed
 ;; when this display closes. Its shell and child share a process group.
@@ -40,7 +44,12 @@
         (desktop-wait d (lambda (s) (and (field s 'policy) (equal? (window-id w) (field s 'focus)))))))
     (dynamic-wind (lambda () #f)
       (lambda ()
-        (desktop-start-editor! d)
+        ;; Stop this private editor before the shell exits so it cannot
+        ;; acknowledge the failure. Only its replacement can display it.
+        (let* ((start (desktop-start-editor! d))
+               (pid (caddr (find (lambda (e) (equal? (cadr e) "editor-start")) (field start 'events)))))
+          (call-with-output-file (string-append (cdr (assoc "XDG_RUNTIME_DIR" (desktop-environment d))) "/fail")
+            (lambda (out) (display (string-append "kill -STOP " (number->string pid) " && exit 7\n") out))))
         (desktop-launch! d "foot" '("--config=/dev/null" "--font=DejaVu Sans Mono" "--app-id=source" "cat"))
         (desktop-wait d (lambda (s) (find-app s "source")))
         (focus-guest!)
@@ -63,20 +72,24 @@
           (keys "M-& f o o t SPC - - a p p - i d = a s y n c SPC - f SPC ' D e j a V u SPC S a n s SPC M o n o ' SPC c a t RET")
           (let* ((shell (desktop-wait d (lambda (s) (find-app s "async"))))
                  (old (window-id (base (desktop-state d)))))
+            (focus-guest!)
+            (keys "M-& s h SPC \" $ X D G _ R U N T I M E _ D I R / f a i l \" RET")
+            (desktop-wait d (lambda (s) (any (lambda (e) (equal? (cadr e) "exit")) (field s 'events))))
             (desktop-restart-editor! d)
             (desktop-wait d
               (lambda (s)
                 (unless (and (desktop-window s (window-id picked)) (desktop-window s (window-id shell)))
                   (error "A launched application died with the editor" s))
                 (and (base s) (not (= old (window-id (base s)))) (field s 'policy)
-                     (find-app s "picker") (find-app s "async"))))
+                     (find-app s "picker") (find-app s "async") (find-app s "source")
+                     ;; Restoring the layout can resize all three terminals.
+                     (every (lambda (w) (and (equal? (cddr (field w 'rect)) (field w 'buffer))
+                                             (= (field w 'drawn) (field w 'commit))))
+                            (desktop-windows s)))))
             (desktop-look d #:to (at "restored.png"))
-            ;; A failed shell command has no toplevel to wake the compositor.
+            (unless (editor-query d "dispatch" '(string-contains (document-string (messages-document)) "exited with status 7"))
+              (error "Replacement editor missed the failed command"))
             (focus-guest!)
-            (keys "M-& e x i t SPC 7 RET")
-            (desktop-wait d (lambda (s) (and (field s 'policy)
-                                             (any (lambda (event) (equal? (cadr event) "exit")) (field s 'events)))))
-            (desktop-look d #:to (at "failed.png"))
             (let ((before (field (desktop-state d) 'seq)))
               (keys "M-& s l e e p SPC 6 0 SPC & SPC w a i t RET")
               (let ((leader (desktop-wait d (lambda (s)
