@@ -67,12 +67,35 @@ impl ClientState {
 }
 impl ClientData for ClientState {}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Placement {
     Canvas,
     Fullscreen,
     Tile,
+    Views { primary: u64, copies: Vec<(u64, Bounds)> },
     Hidden,
+}
+
+/// The visible part of a pane. Use the same fit for painting and input.
+#[derive(Clone, Copy)]
+pub struct View {
+    pub id: Option<u64>,
+    pub rect: Bounds,
+    pub scale: f64,
+}
+impl View {
+    pub fn single(rect: Bounds) -> Self {
+        Self { id: None, rect, scale: 1. }
+    }
+    fn fit(id: u64, mut rect: Bounds, size: Extent) -> Self {
+        let scale = (rect.size.w as f64 / size.w as f64).min(rect.size.h as f64 / size.h as f64);
+        let width = (size.w as f64 * scale).round() as i32;
+        let height = (size.h as f64 * scale).round() as i32;
+        rect.loc.x += (rect.size.w - width) / 2;
+        rect.loc.y += (rect.size.h - height) / 2;
+        rect.size = (width, height).into();
+        Self { id: Some(id), rect, scale }
+    }
 }
 
 pub struct Window {
@@ -90,6 +113,13 @@ impl Window {
     }
     pub fn visible(&self) -> bool {
         self.mapped && self.placement != Placement::Hidden
+    }
+    pub fn views(&self) -> impl Iterator<Item = View> + '_ {
+        let (id, copies) = match &self.placement {
+            Placement::Views { primary, copies } => (Some(*primary), copies.as_slice()),
+            _ => (None, &[][..]),
+        };
+        std::iter::once(View { id, ..View::single(self.rect) }).chain(copies.iter().map(|&(id, rect)| View::fit(id, rect, self.rect.size)))
     }
     fn top(&self) -> &ToplevelSurface {
         self.tree.toplevel().expect("only Wayland windows")
@@ -125,6 +155,7 @@ impl Window {
             })
             .collect::<Vec<_>>();
         json!({"id":self.id, "app":app, "rect":[r.loc.x,r.loc.y,r.size.w,r.size.h], "buffer":buffer,"popups":popups,
+               "views":self.views().filter_map(|v| {let r = v.rect; Some((v.id?, r.loc.x, r.loc.y, r.size.w, r.size.h))}).collect::<Vec<_>>(),
                "base":self.base(), "visible":self.visible(),
                "mapped":self.mapped, "commit":self.commit, "drawn":self.drawn, "layout":layout})
     }
@@ -136,7 +167,7 @@ impl Window {
             } else {
                 s.states.unset(State::Activated);
             }
-            if self.placement == Placement::Tile {
+            if matches!(self.placement, Placement::Tile | Placement::Views { .. }) {
                 s.states.unset(State::Maximized);
                 for edge in [State::TiledTop, State::TiledRight, State::TiledBottom, State::TiledLeft] {
                     s.states.set(edge);
@@ -175,7 +206,9 @@ pub struct Scene {
     pub focus: Option<u64>,
     pub managed: bool,
     pub applied_epoch: Option<u64>,
-    pub select: Option<u64>,
+    pub select: Option<(u64, Option<u64>)>,
+    pub pointer_location: smithay::utils::Point<f64, smithay::utils::Logical>,
+    pub pointer_view: Option<View>,
     layout: u64,
 }
 impl Scene {
@@ -221,6 +254,8 @@ impl Scene {
             managed: false,
             applied_epoch: None,
             select: None,
+            pointer_location: (0., 0.).into(),
+            pointer_view: None,
             layout: 0,
         })
     }
@@ -267,7 +302,7 @@ impl Scene {
             Command::Resize(w, h) => self.resize(size(w, h)?),
             Command::Focus(id) => {
                 ensure!(self.windows.iter().any(|w| w.id == id && w.visible()), "window is not visible");
-                self.select_window(id);
+                self.select_window(id, None);
             }
             Command::Keys(id, generation, ref keys) => {
                 ensure!(generation == self.layout, "stale layout");
@@ -323,9 +358,9 @@ impl Scene {
             self.focus(target);
         }
     }
-    pub fn select_window(&mut self, id: u64) {
-        if self.focus != Some(id) {
-            self.select = Some(id);
+    pub fn select_window(&mut self, id: u64, view: Option<u64>) {
+        if self.focus != Some(id) || view.is_some() {
+            self.select = Some((id, view));
         }
         self.focus(Some(id));
     }

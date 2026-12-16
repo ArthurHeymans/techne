@@ -78,7 +78,7 @@ impl Link {
             let a = shown.area;
             let tile = Rect { x: (a.left + pad).round(), y: a.top.round(), w: a.width.floor(), h: a.text.floor() };
             if let Some(r) = tile.intersect(output) {
-                tiles.push((id, r.x as i32, r.y as i32, r.w as i32, r.h as i32));
+                tiles.push((id, pane.view, r.x as i32, r.y as i32, r.w as i32, r.h as i32));
             }
         }
         if !tiles.iter().any(|tile| tile.0 == focus) {

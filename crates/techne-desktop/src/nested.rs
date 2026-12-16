@@ -70,9 +70,9 @@ pub fn handle(s: &mut Scene, backend: &Backend, event: WinitEvent) -> Result<boo
                 if event.state() == ButtonState::Pressed {
                     let pointer = s.seat.get_pointer().unwrap();
                     if !pointer.is_grabbed()
-                        && let Some(id) = s.motion(pointer.current_location(), None)?
+                        && let Some(id) = s.motion(s.pointer_location, None)?
                     {
-                        s.select_window(id);
+                        s.select_window(id, s.pointer_view.and_then(|v| v.id));
                     }
                 }
                 s.button(event.button_code(), event.state());
@@ -89,7 +89,7 @@ pub fn handle(s: &mut Scene, backend: &Backend, event: WinitEvent) -> Result<boo
                 }
                 let pointer = s.seat.get_pointer().unwrap();
                 if !pointer.is_grabbed() {
-                    s.motion(pointer.current_location(), None)?;
+                    s.motion(s.pointer_location, None)?;
                 }
                 pointer.axis(s, frame);
                 pointer.frame(s);

@@ -118,16 +118,29 @@ impl Scene {
         self.record_input(serial, keyboard.current_focus());
     }
     pub fn motion(&mut self, location: Point<f64, Logical>, expected: Option<u64>) -> Result<Option<u64>> {
-        let hit = self.windows.iter().rev().filter(|w| w.visible() && w.rect.to_f64().contains((location.x, location.y))).find_map(|w| {
-            let origin = Point::<i32, Logical>::from(w.origin(w.rect)).to_f64();
-            w.tree
-                .surface_under(location - origin, WindowSurfaceType::ALL)
-                .map(|(surface, offset)| (w.id, (surface, origin + offset.to_f64())))
+        let local = |v: crate::scene::View| {
+            let at = Point::<f64, Logical>::from((v.rect.loc.x as f64, v.rect.loc.y as f64));
+            at + (location - at).downscale(v.scale)
+        };
+        let hit = self.windows.iter().rev().filter(|w| w.visible()).find_map(|w| {
+            w.views().filter(|v| v.rect.to_f64().contains((location.x, location.y))).find_map(|v| {
+                let origin = Point::<i32, Logical>::from(w.origin(v.rect)).to_f64();
+                w.tree
+                    .surface_under(local(v) - origin, WindowSurfaceType::ALL)
+                    .map(|(surface, offset)| (w.id, (surface, origin + offset.to_f64()), v))
+            })
         });
         let id = hit.as_ref().map(|v| v.0);
         ensure!(expected.is_none() || expected == id, "pointer target changed");
-        let event = MotionEvent { location, serial: SERIAL_COUNTER.next_serial(), time: self.start.elapsed().as_millis() as u32 };
         let pointer = self.seat.get_pointer().unwrap();
+        self.pointer_location = location;
+        // An implicit drag keeps its starting surface and transform, even
+        // when the pointer leaves the copy in which the drag started.
+        if !pointer.is_grabbed() || self.popup_grab.is_some() {
+            self.pointer_view = hit.as_ref().map(|v| v.2);
+        }
+        let location = self.pointer_view.map_or(location, local);
+        let event = MotionEvent { location, serial: SERIAL_COUNTER.next_serial(), time: self.start.elapsed().as_millis() as u32 };
         pointer.motion(self, hit.map(|v| v.1), &event);
         pointer.frame(self);
         Ok(id)
@@ -147,7 +160,7 @@ impl Scene {
             "pointer busy"
         );
         self.motion((f64::from(x), f64::from(y)).into(), Some(id))?;
-        self.select_window(id);
+        self.select_window(id, self.pointer_view.and_then(|v| v.id));
         self.button(0x110, ButtonState::Pressed);
         self.button(0x110, ButtonState::Released);
         self.note("click", id);
