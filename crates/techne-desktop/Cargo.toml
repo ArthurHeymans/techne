@@ -6,7 +6,11 @@ license.workspace = true
 publish = false
 description = "Techne's private Wayland display"
 
+[features]
+kms = ["dep:techne-vm", "smithay/backend_gbm", "smithay/backend_session_libseat", "smithay/backend_libinput", "smithay/backend_udev"]
+
 [dependencies]
+techne-vm = { path = "../techne-vm", optional = true }
 anyhow = "1"
 smithay = { version = "0.7", default-features = false, features = ["wayland_frontend", "desktop", "backend_winit"] }
 serde_json.workspace = true

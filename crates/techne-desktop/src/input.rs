@@ -183,6 +183,36 @@ impl Scene {
         pointer.frame(self);
         Ok(id)
     }
+    pub fn select_pointer(&mut self) -> Result<()> {
+        if !self.seat.get_pointer().unwrap().is_grabbed()
+            && let Some(id) = self.motion(self.pointer_location, None)?
+        {
+            self.select_window(id, self.pointer_view.and_then(|v| v.id));
+        }
+        Ok(())
+    }
+    pub fn scroll<B: smithay::backend::input::InputBackend>(
+        &mut self,
+        event: impl smithay::backend::input::PointerAxisEvent<B>,
+    ) -> Result<()> {
+        use smithay::{backend::input::Axis, input::pointer::AxisFrame};
+        let mut frame = AxisFrame::new(self.start.elapsed().as_millis() as u32).source(event.source());
+        for axis in [Axis::Horizontal, Axis::Vertical] {
+            if let Some(value) = event.amount(axis).or_else(|| event.amount_v120(axis).map(|a| a / 8.)) {
+                frame = frame.value(axis, value);
+            }
+            if let Some(value) = event.amount_v120(axis) {
+                frame = frame.v120(axis, value as i32);
+            }
+        }
+        let pointer = self.seat.get_pointer().unwrap();
+        if !pointer.is_grabbed() {
+            self.motion(self.pointer_location, None)?;
+        }
+        pointer.axis(self, frame);
+        pointer.frame(self);
+        Ok(())
+    }
     pub fn button(&mut self, button: u32, state: ButtonState) {
         let pointer = self.seat.get_pointer().unwrap();
         let event = ButtonEvent { button, state, serial: SERIAL_COUNTER.next_serial(), time: self.start.elapsed().as_millis() as u32 };

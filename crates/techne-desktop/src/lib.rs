@@ -3,6 +3,8 @@
 mod applications;
 mod control;
 mod input;
+#[cfg(feature = "kms")]
+mod kms;
 mod nested;
 mod render;
 mod scene;
@@ -35,20 +37,30 @@ pub fn main(args: Vec<String>) -> ExitCode {
 
 #[derive(Default)]
 struct Wake {
+    #[cfg(feature = "kms")]
+    native: Vec<kms::Event>,
     control: Option<Request>,
     closed: bool,
     input: Vec<smithay::backend::winit::WinitEvent>,
 }
 
 fn run(args: &[String]) -> Result<()> {
-    const USAGE: &str = "usage: techne desktop [--outputs WxH,WxH] --nested [FILE] [-- PROGRAM ARG...]\n       techne desktop --headless WIDTH HEIGHT (controlled by (techne desktop))";
+    const USAGE: &str = "usage: techne desktop --kms /dev/dri/cardN [FILE] [-- PROGRAM ARG...]\n       techne desktop [--outputs WxH,WxH] --nested [FILE] [-- PROGRAM ARG...]\n       techne desktop --headless WIDTH HEIGHT (controlled by (techne desktop))";
     let (outputs, args) = match args {
         [flag, spec, rest @ ..] if flag == "--outputs" => (Some(spec), rest),
         _ => (None, args),
     };
     let (mode, size, start) = match args {
         [mode, w, h] if mode == "--headless" || mode == "--nested-control" => (mode.as_str(), scene::size(w.parse()?, h.parse()?)?, None),
-        [mode, rest @ ..] if mode == "--nested" => {
+        [mode, rest @ ..] if mode == "--nested" || mode == "--kms" => {
+            let rest = if mode == "--kms" {
+                if outputs.is_some() || rest.is_empty() {
+                    bail!(USAGE);
+                }
+                &rest[1..]
+            } else {
+                rest
+            };
             let mut parts = rest.splitn(2, |arg| arg == "--");
             let files = parts.next().unwrap();
             if files.len() > 1 {
@@ -85,13 +97,23 @@ fn run(args: &[String]) -> Result<()> {
     let mut display = Display::<Scene>::new()?;
     let mut events = EventLoop::<Wake>::try_new()?;
     let handle = events.handle();
-    let (mut renderer, actual) = if mode == "--headless" { (render::Backend::headless()?, size) } else { nested::open(&handle, size)? };
-    let size = if screens.len() > 1 {
-        size
-    } else {
-        screens = vec![scene::Bounds::from_size(actual)];
-        actual
+    let (mut renderer, size) = match mode {
+        "--headless" => (render::Backend::headless()?, size),
+        #[cfg(feature = "kms")]
+        "--kms" => {
+            let (console, extent) = kms::Console::open(args[1].as_ref(), &mut events, &mut screens)?;
+            (render::Backend::Console(Box::new(console)), extent)
+        }
+        #[cfg(not(feature = "kms"))]
+        "--kms" => bail!("build techne-cli with --features kms"),
+        _ => {
+            let (renderer, actual) = nested::open(&handle, size)?;
+            (renderer, if screens.len() > 1 { size } else { actual })
+        }
     };
+    if screens.len() <= 1 {
+        screens = vec![scene::Bounds::from_size(size)];
+    }
     let mut scene = Scene::new(&display.handle(), size, &screens)?;
     // Keep ownership of the display in this loop. No mutable aliases to
     // Wayland state, even in event callbacks.
@@ -131,6 +153,12 @@ fn run(args: &[String]) -> Result<()> {
         }
         display.dispatch_clients(&mut scene)?;
         scene.refresh();
+        #[cfg(feature = "kms")]
+        if let render::Backend::Console(console) = &mut renderer {
+            for event in wake.native.drain(..) {
+                console.dispatch(&mut scene, event)?;
+            }
+        }
         for event in wake.input.drain(..) {
             if !nested::handle(&mut scene, &renderer, event)? {
                 return Ok(());

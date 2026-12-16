@@ -1,0 +1,268 @@
+//! A login seat. The session owns the devices, each scanout owns its own
+//! swapchain, and only the active session can submit frames or deliver input.
+use crate::{
+    Wake,
+    scene::{self, Bounds, Extent, Scene},
+};
+use anyhow::{Context, Result, bail, ensure};
+use smithay::{
+    backend::{
+        allocator::{
+            Fourcc,
+            gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
+        },
+        drm::{DrmDevice, DrmDeviceFd, DrmEvent, GbmBufferedSurface},
+        egl::{EGLContext, EGLDisplay},
+        input::{AbsolutePositionEvent, ButtonState, InputEvent, KeyState, KeyboardKeyEvent, PointerButtonEvent, PointerMotionEvent},
+        libinput::{LibinputInputBackend, LibinputSessionInterface},
+        renderer::{Bind, gles::GlesRenderer},
+        session::{Event as SessionEvent, Session, libseat::LibSeatSession},
+    },
+    reexports::{
+        calloop::EventLoop,
+        drm::control::{Device, ModeTypeFlags, connector},
+        input::Libinput,
+    },
+    utils::{Logical, Point, Transform},
+};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+use techne_vm::{api::IntoValue, vm::Vm};
+
+pub enum Event {
+    Seat(SessionEvent),
+    Drm(DrmEvent),
+    Input(InputEvent<LibinputInputBackend>),
+}
+
+struct Scanout {
+    surface: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>,
+    bounds: Bounds,
+    pending: bool,
+}
+
+pub struct Console {
+    heads: Vec<Scanout>,
+    pub renderer: GlesRenderer,
+    buttons: std::collections::HashSet<u32>,
+    device: DrmDevice,
+    input: Libinput,
+    session: LibSeatSession,
+}
+
+fn plan(
+    device: &DrmDevice,
+) -> Result<Vec<(connector::Info, smithay::reexports::drm::control::crtc::Handle, smithay::reexports::drm::control::Mode)>> {
+    let resources = device.resource_handles()?;
+    let mut connected = Vec::new();
+    let mut routes = Vec::new();
+    let mut preferred = Vec::new();
+    let mut names = Vec::new();
+    for &handle in resources.connectors() {
+        let info = device.get_connector(handle, true)?;
+        if info.state() != connector::State::Connected || info.modes().is_empty() {
+            continue;
+        }
+        let mut choices = Vec::new();
+        for &encoder in info.encoders() {
+            let possible = resources.filter_crtcs(device.get_encoder(encoder)?.possible_crtcs());
+            for (index, crtc) in resources.crtcs().iter().enumerate() {
+                if possible.contains(crtc) && !choices.contains(&index) {
+                    choices.push(index);
+                }
+            }
+        }
+        names.push(info.to_string());
+        preferred.push(
+            info.modes().iter().map(|m| m.mode_type().intersects(ModeTypeFlags::PREFERRED | ModeTypeFlags::USERDEF)).collect::<Vec<_>>(),
+        );
+        routes.push(choices);
+        connected.push(info);
+    }
+    let order = std::env::var("TECHNE_OUTPUTS").ok().map_or_else(Vec::new, |s| s.split(',').map(str::to_owned).collect());
+    // Run startup policy before taking over the connectors. Only indices
+    // cross the VM boundary. No file descriptors or kernel ids escape.
+    let mut vm = Vm::new();
+    let result = (|| -> Result<_, techne_vm::vm::Error> {
+        vm.eval_source("(import (techne monitors))")?;
+        let args = [names.into_value(&mut vm)?, routes.into_value(&mut vm)?, preferred.into_value(&mut vm)?, order.into_value(&mut vm)?];
+        let value = vm.call_global("monitor-plan", &args)?;
+        vm.get::<Vec<Vec<usize>>>(&value)
+    })()
+    .map_err(|e| anyhow::anyhow!("monitor-plan: {}", e.msg))?;
+    ensure!((1..=8).contains(&result.len()), "expected 1 to 8 outputs");
+    let mut seen = std::collections::HashSet::new();
+    result
+        .iter()
+        .map(|row| {
+            let &[index, route, mode] = row.as_slice() else { bail!("invalid monitor plan") };
+            ensure!(seen.insert(index), "duplicate connector");
+            let output = connected.get(index).context("unknown connector")?;
+            let crtc = *resources.crtcs().get(route).context("unknown CRTC")?;
+            Ok((output.clone(), crtc, *output.modes().get(mode).context("unknown mode")?))
+        })
+        .collect()
+}
+
+impl Console {
+    pub fn open(path: &Path, events: &mut EventLoop<Wake>, screens: &mut Vec<Bounds>) -> Result<(Self, Extent)> {
+        let (mut session, notifier) = LibSeatSession::new().context("open login seat")?;
+        let handle = events.handle();
+        handle.insert_source(notifier, |event, _, wake| wake.native.push(Event::Seat(event))).map_err(|e| e.error)?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !session.is_active() {
+            ensure!(Instant::now() < deadline, "waiting for the login seat to become active");
+            events.dispatch(Some(deadline.saturating_duration_since(Instant::now())), &mut Wake::default())?;
+        }
+        let fd = session
+            .open(path, rustix::fs::OFlags::RDWR | rustix::fs::OFlags::CLOEXEC)
+            .with_context(|| format!("open {}", path.display()))?;
+        let fd = DrmDeviceFd::new(fd.into());
+        let (mut device, notifier) = DrmDevice::new(fd.clone(), false)?;
+        let layout = plan(&device)?;
+        let gbm = GbmDevice::new(fd)?;
+        // SAFETY: the display owns the GBM device, the context is fresh,
+        // and this loop is its only user for the renderer's entire lifetime.
+        let renderer = unsafe {
+            let display = EGLDisplay::new(gbm.clone())?;
+            GlesRenderer::new(EGLContext::new(&display)?)?
+        };
+        let formats = renderer.egl_context().dmabuf_render_formats().clone();
+        let mut heads = Vec::new();
+        let (mut width, mut height) = (0, 0);
+        device.reset_state()?;
+        for (connector, crtc, mode) in layout {
+            let (w, h) = mode.size();
+            let bounds = Bounds::new((width, 0).into(), scene::size(w.into(), h.into())?);
+            let drm = device.create_surface(crtc, mode, &[connector.handle()])?;
+            let allocator = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
+            let surface = GbmBufferedSurface::new(drm, allocator, &[Fourcc::Xrgb8888, Fourcc::Argb8888], formats.clone())?;
+            eprintln!("techne: {connector} {w}x{h} @ {} Hz, x={width}", mode.vrefresh());
+            screens.push(bounds);
+            heads.push(Scanout { surface, bounds, pending: false });
+            width += i32::from(w);
+            height = height.max(i32::from(h));
+        }
+        let size = scene::size(width, height)?;
+        handle.insert_source(notifier, |event, _, wake| wake.native.push(Event::Drm(event))).map_err(|e| e.error)?;
+        let mut input = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
+        input.udev_assign_seat(&session.seat()).map_err(|()| anyhow::anyhow!("assign input seat"))?;
+        handle
+            .insert_source(LibinputInputBackend::new(input.clone()), |event, _, wake| wake.native.push(Event::Input(event)))
+            .map_err(|e| e.error)?;
+        Ok((Self { heads, renderer, buttons: Default::default(), device, input, session }, size))
+    }
+
+    pub fn ready(&self) -> bool {
+        self.device.is_active() && self.session.is_active() && self.heads.iter().all(|head| !head.pending)
+    }
+    pub fn draw(&mut self, scene: &Scene) -> Result<()> {
+        for head in &mut self.heads {
+            let (mut buffer, _) = head.surface.next_buffer()?;
+            let mut target = self.renderer.bind(&mut buffer)?;
+            let sync = crate::render::compose(scene, &mut self.renderer, &mut target, Transform::Normal, head.bounds, None, true)?;
+            drop(target);
+            head.surface.queue_buffer(Some(sync), None, ())?;
+            head.pending = true;
+        }
+        Ok(())
+    }
+    pub fn dispatch(&mut self, s: &mut Scene, event: Event) -> Result<()> {
+        match event {
+            Event::Seat(SessionEvent::PauseSession) => {
+                self.input.suspend();
+                self.device.pause();
+                for button in self.buttons.drain() {
+                    s.button(button, ButtonState::Released);
+                }
+                s.cancel_deferred_keys();
+                for key in s.seat.get_keyboard().unwrap().pressed_keys() {
+                    s.key(key, KeyState::Released);
+                }
+                eprintln!("techne: seat paused");
+            }
+            Event::Seat(SessionEvent::ActivateSession) => {
+                self.device.activate(true)?;
+                self.input.resume().map_err(|()| anyhow::anyhow!("resume input seat"))?;
+                for head in &mut self.heads {
+                    if head.pending {
+                        head.surface.frame_submitted()?;
+                        head.pending = false;
+                    }
+                    head.surface.reset_buffers();
+                }
+                s.dirty = true;
+                eprintln!("techne: seat active");
+            }
+            Event::Drm(DrmEvent::VBlank(crtc)) => {
+                if let Some(head) = self.heads.iter_mut().find(|h| h.surface.crtc() == crtc && h.pending) {
+                    head.surface.frame_submitted()?;
+                    head.pending = false;
+                }
+            }
+            Event::Drm(DrmEvent::Error(e)) => return Err(e.into()),
+            Event::Input(input) if self.device.is_active() && self.session.is_active() => self.input(s, input)?,
+            _ => {}
+        }
+        Ok(())
+    }
+    fn input(&mut self, s: &mut Scene, input: InputEvent<LibinputInputBackend>) -> Result<()> {
+        match input {
+            InputEvent::Keyboard { event } => {
+                let code = event.key_code();
+                let state = event.state();
+                if event.count() != u32::from(state == KeyState::Pressed) {
+                    return Ok(());
+                }
+                let mods = s.seat.get_keyboard().unwrap().modifier_state();
+                // libinput reports XKB keycodes (evdev codes plus eight).
+                let vt = match code.raw() {
+                    67..=76 => Some(code.raw() - 66),
+                    95..=96 => Some(code.raw() - 84),
+                    _ => None,
+                };
+                if let Some(vt) = vt
+                    && state == KeyState::Pressed
+                    && mods.ctrl
+                    && mods.alt
+                {
+                    if let Err(e) = self.session.change_vt(vt as i32) {
+                        eprintln!("switch VT: {e}");
+                    }
+                } else if state == KeyState::Pressed
+                    || s.seat.get_keyboard().unwrap().pressed_keys().contains(&code)
+                    || !s.deferred_keys.is_empty()
+                {
+                    s.host_key(code, state);
+                }
+            }
+            InputEvent::PointerMotion { event } => self.motion(s, s.pointer_location + event.delta())?,
+            InputEvent::PointerMotionAbsolute { event } => self.motion(s, event.position_transformed((s.size.w, s.size.h).into()))?,
+            InputEvent::PointerButton { event } => {
+                let code = event.button_code();
+                if event.state() == ButtonState::Pressed {
+                    if !self.buttons.insert(code) {
+                        return Ok(());
+                    }
+                    s.select_pointer()?;
+                } else if !self.buttons.remove(&code) {
+                    return Ok(());
+                }
+                s.button(code, event.state());
+            }
+            InputEvent::PointerAxis { event } => s.scroll(event)?,
+            _ => {}
+        }
+        Ok(())
+    }
+    fn motion(&self, s: &mut Scene, point: Point<f64, Logical>) -> Result<()> {
+        let x = point.x.clamp(0., f64::from(s.size.w - 1));
+        let head = self.heads.iter().find(|h| x < f64::from(h.bounds.loc.x + h.bounds.size.w)).unwrap();
+        let y = point.y.clamp(0., f64::from(head.bounds.size.h - 1));
+        s.motion((x, y).into(), None)?;
+        s.dirty = true;
+        Ok(())
+    }
+}
