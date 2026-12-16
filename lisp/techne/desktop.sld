@@ -6,12 +6,14 @@
           desktop-windows desktop-window window-id window-drawn? desktop-look
           desktop-resize! desktop-layout! desktop-focus! desktop-send-keys! desktop-click!
           desktop-start-editor! desktop-restart-editor!)
-  (import (techne))
+  (import (techne) (techne task))
   (begin
     (define-record-type desktop
-      (make-desktop process environment clients)
+      (make-desktop process environment clients requests worker)
       desktop?
       (process compositor)
+      (requests requests)
+      (worker worker)
       (environment desktop-environment)
       (clients clients set-clients!))
 
@@ -38,12 +40,42 @@
             (else x)))
     (define (field state key) (cadr (assq key state)))
 
+    ;; Only this display-owned task touches the pipes after startup. Once
+    ;; it accepts a request it consumes the entire reply, even if the caller
+    ;; has since been cancelled. Never queue another caller behind a dead reader.
+    (define (serve p inbox)
+      (dynamic-wind
+        (lambda () #f)
+        (lambda ()
+          (let loop ()
+            (let ((item (channel-recv inbox)))
+              (unless (eof-object? item)
+                (let* ((reply (cdr item))
+                       (result (guard (e ((task-cancelled-condition? e) (raise e))
+                                         (#t (cons #f e)))
+                                 (process-write p (car item))
+                                 (cons #t (receive-reply p)))))
+                  ;; The caller closes its mailbox on every exit. It may
+                  ;; disappear between testing for closure and sending.
+                  (guard (e ((channel-closed? reply) #f)) (channel-send reply result)))
+                (loop)))))
+        (lambda () (channel-close inbox))))
+
+    (define (exchange d message)
+      (let ((reply (make-channel 1)))
+        (dynamic-wind
+          (lambda () #f)
+          (lambda ()
+            (channel-send (requests d) (cons message reply))
+            (let ((result (channel-recv reply)))
+              (if (car result) (cdr result) (raise (cdr result)))))
+          (lambda () (channel-close reply)))))
+
     (define (request d name . args)
       (let ((message (cond ((null? args) name)
                            ((null? (cdr args)) (dict name (car args)))
                            (else (dict name (list->vector args))))))
-        (process-write (compositor d) (string-append (json->string message) "\n"))
-        (let* ((reply (data (receive-reply (compositor d))))
+        (let* ((reply (data (exchange d (string-append (json->string message) "\n"))))
                (identity (list 'desktop (cdr (assoc "XDG_RUNTIME_DIR" (desktop-environment d)))))
                (windows (map (lambda (w) (cons identity w)) (field reply 'windows))))
           (cons identity (cons (list 'windows windows) (filter (lambda (p) (not (eq? (car p) 'windows))) reply))))))
@@ -72,8 +104,9 @@ Close with desktop-close!."
                               (append (list "desktop" (if (or nested? parent) "--nested-control" "--headless")) (map number->string size))
                               #:environment (cond (parent (desktop-environment parent)) (nested? '()) (else env)))))
         (guard (e (#t (process-kill p) (process-wait p) (raise e)))
-          (let ((dir (dict-ref (receive-reply p) "runtime")))
-            (make-desktop p (append env `(("XDG_RUNTIME_DIR" . ,dir) ("WAYLAND_DISPLAY" . "wayland-0"))) '())))))
+          (let ((dir (dict-ref (receive-reply p) "runtime")) (inbox (make-channel)))
+            (make-desktop p (append env `(("XDG_RUNTIME_DIR" . ,dir) ("WAYLAND_DISPLAY" . "wayland-0")))
+                          '() inbox (spawn (lambda () (serve p inbox))))))))
 
     (define (desktop-launch! d program args)
       "Launch PROGRAM with ARGS on D, returning its process, not a window id."
@@ -86,6 +119,8 @@ Close with desktop-close!."
       (for-each process-kill (clients d))
       (for-each process-wait (clients d))
       (set-clients! d '())
+      (channel-close (requests d))
+      (task-join (worker d))
       (process-close-input (compositor d))
       (process-wait (compositor d)))
 
