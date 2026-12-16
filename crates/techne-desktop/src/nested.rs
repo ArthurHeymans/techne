@@ -54,6 +54,7 @@ pub fn handle(s: &mut Scene, backend: &Backend, event: WinitEvent) -> Result<boo
             s.dirty = true;
         }
         WinitEvent::Focus(false) => {
+            s.cancel_deferred_keys();
             for k in s.seat.get_keyboard().unwrap().pressed_keys() {
                 s.key(k, KeyState::Released);
             }

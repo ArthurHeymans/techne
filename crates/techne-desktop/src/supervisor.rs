@@ -120,6 +120,7 @@ impl Supervisor {
                 Life::Backoff(_) => 0,
                 _ => {
                     handle.remove(self.registration);
+                    s.cancel_deferred_keys();
                     s.applied_epoch = None;
                     match self.life {
                         Life::Running { .. } if status.success() => return Ok(false),

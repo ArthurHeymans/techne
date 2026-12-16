@@ -86,6 +86,14 @@ impl Scene {
     /// A physical prefix can switch to editor command entry. Targeted input
     /// never follows this path: it must not be redirected to another client.
     pub fn host_key(&mut self, key: Keycode, state: KeyState) {
+        if !self.deferred_keys.is_empty() {
+            if self.deferred_keys.len() >= 256 {
+                self.cancel_deferred_keys();
+            } else {
+                self.deferred_keys.push((key, state));
+            }
+            return;
+        }
         if state == KeyState::Pressed
             && let Some(base) = self.windows.iter().find(|w| w.base() && w.mapped).map(|w| w.id)
             && self.focus != Some(base)
@@ -105,10 +113,32 @@ impl Scene {
                     | (false, true, false, xkb::Keysym::ampersand)
                     | (false, false, true, xkb::Keysym::d)
             ) {
+                // The click goes over the policy socket and keys over
+                // Wayland. Don't let a shortcut overtake its selection.
+                if self.select.is_some() || self.applied_epoch.is_none() {
+                    self.deferred_keys.push((key, state));
+                    return;
+                }
                 self.focus(Some(base));
             }
         }
         self.key(key, state);
+    }
+    pub fn resume_keys(&mut self) {
+        if self.applied_epoch.is_some() && self.select.is_none() {
+            for (key, state) in std::mem::take(&mut self.deferred_keys) {
+                self.host_key(key, state);
+            }
+        }
+    }
+    pub fn cancel_deferred_keys(&mut self) {
+        if !self.deferred_keys.is_empty() {
+            self.deferred_keys.clear();
+            // The modifier preceding the prefix was already delivered.
+            for key in self.seat.get_keyboard().unwrap().pressed_keys() {
+                self.key(key, KeyState::Released);
+            }
+        }
     }
     pub fn key(&mut self, key: Keycode, state: KeyState) {
         let time = self.start.elapsed().as_millis() as u32;

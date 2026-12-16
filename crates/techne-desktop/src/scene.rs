@@ -82,17 +82,20 @@ pub struct View {
     pub id: Option<u64>,
     pub pane: Bounds,
     pub rect: Bounds,
-    pub scale: f64,
+    pub scale: smithay::utils::Scale<f64>,
 }
 impl View {
     pub fn single(rect: Bounds) -> Self {
-        Self { id: None, pane: rect, rect, scale: 1. }
+        Self { id: None, pane: rect, rect, scale: 1.0.into() }
     }
     fn fit(id: u64, pane: Bounds, size: Extent) -> Self {
         let mut rect = pane;
         let scale = (rect.size.w as f64 / size.w as f64).min(rect.size.h as f64 / size.h as f64);
-        let width = (size.w as f64 * scale).round() as i32;
-        let height = (size.h as f64 * scale).round() as i32;
+        let width = ((size.w as f64 * scale).round() as i32).max(1);
+        let height = ((size.h as f64 * scale).round() as i32).max(1);
+        // Fit to whole pixels first. A subpixel axis must still paint and
+        // accept input across the entire remaining row or column.
+        let scale = (width as f64 / size.w as f64, height as f64 / size.h as f64).into();
         rect.loc.x += (rect.size.w - width) / 2;
         rect.loc.y += (rect.size.h - height) / 2;
         rect.size = (width, height).into();
@@ -211,6 +214,7 @@ pub struct Scene {
     pub select: Option<(u64, Option<u64>)>,
     pub pointer_location: smithay::utils::Point<f64, smithay::utils::Logical>,
     pub pointer_view: Option<View>,
+    pub deferred_keys: Vec<(smithay::input::keyboard::Keycode, smithay::backend::input::KeyState)>,
     layout: u64,
 }
 impl Scene {
@@ -258,6 +262,7 @@ impl Scene {
             select: None,
             pointer_location: (0., 0.).into(),
             pointer_view: None,
+            deferred_keys: Vec::new(),
             layout: 0,
         })
     }
@@ -361,6 +366,7 @@ impl Scene {
         }
     }
     pub fn select_window(&mut self, id: u64, view: Option<u64>) {
+        self.cancel_deferred_keys();
         if self.focus != Some(id) || view.is_some() {
             self.select = Some((id, view));
         }
@@ -370,6 +376,7 @@ impl Scene {
         if self.focus == id {
             return;
         }
+        self.cancel_deferred_keys();
         self.end_popup_grab();
         self.delivered.clear();
         self.focus = id;
