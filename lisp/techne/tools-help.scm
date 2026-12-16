@@ -34,6 +34,8 @@ Use tool-describe to page a long docstring. Help needs no file/process grants."
             (start (tool-help "read symbol"))
             (recipes (
               ((task "Find files") (form (tool-files project #:prefix "crates/" #:limit 10)))
+              ((task "Inspect a private Wayland display (desktop build; close with desktop-close!)")
+               (form (begin (import (techne desktop)) (define d (desktop-open)) (desktop-state d))))
               ((task "Find a hit's owning definition, then expand its handle") (form (tool-show (tool-search project "literal" #:prefix "crates/" #:enclosing #t))))
               ((task "Search with numbered source context") (form (tool-show (tool-search project "literal" #:prefix "lisp/" #:before 1 #:after 2))))
               ((task "Read numbered source and snapshot line count") (form (tool-show (tool-read project "FILE" #:from 20 #:lines 100))))

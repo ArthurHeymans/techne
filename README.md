@@ -45,6 +45,20 @@ With the default Emacs keys, type `C-c s p` to search the project. Type
 buffers. Save them explicitly. To inspect the command, type `C-h k C-c s p`.
 See the [manual](doc/manual.org) for evaluating Scheme in the running editor.
 
+## Try the private Wayland desktop
+
+In `nix develop .#window`:
+
+```sh
+cargo build -p techne-cli --features desktop
+target/debug/techne desktop --nested README.md -- foot
+```
+
+This opens a window on your existing desktop. The editor and Foot share
+one split tree. Click a pane or use `C-x o` to switch. The compositor can
+also run without a host window. See [desktop tools](doc/desktop.md) for
+Scheme examples, capture tests and current limits.
+
 ## Crates
 
 | crate | what |
@@ -55,6 +69,7 @@ See the [manual](doc/manual.org) for evaluating Scheme in the running editor.
 | `techne-syntax` | tree-sitter grammars and query helpers shared by the editor and source tools |
 | `techne-editor` | documents and views for Lisp, and the runtime frontends attach to; the commands and key profiles are in `lisp/editor` |
 | `techne-window` | `techne window`: the editor in a GPU window (winit, wgpu, glyphon) |
+| `techne-desktop` | Private headless and nested Wayland outputs (Smithay) |
 | `techne-term` | `techne term`: the editor in a terminal, in cells, with the kitty keyboard protocol where there is one |
 | `techne-lsp` | `techne lsp`: language server for other editors (Techne's own asks the running VM) |
 | `techne-process` | child processes with pipes or a pty |
