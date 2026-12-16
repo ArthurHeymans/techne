@@ -990,6 +990,7 @@ STATE is `chord` or `normal`; see the comment above for the order."
   (or (sget s 'transient-map)
       (append (let ((o (sget s 'overriding-map))) (if o (list o) '()))
               (let ((o (sget s 'overlay-map))) (if o (list (cons 'overlay o)) '()))
+              (let ((map (sget s 'desktop-map))) (if map (list (cons 'desktop map)) '()))
               (map (lambda (m) (cons (mode-name m) (if (eq? state 'normal) (mode-normal m) (mode-keys m))))
                    (buffer-modes (current-buffer s)))
               (let* ((p (sget s 'profile))

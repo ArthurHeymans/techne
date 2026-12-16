@@ -92,13 +92,19 @@ impl Scene {
         {
             let keyboard = self.seat.get_keyboard().unwrap();
             let mods = keyboard.modifier_state();
-            if (mods.ctrl || mods.alt)
-                && keyboard.with_xkb_state(self, |state| {
-                    let guard = state.xkb().lock().unwrap();
-                    // SAFETY: the keysym is copied while the keymap is locked.
-                    unsafe { guard.state() }.key_get_one_sym(key) == xkb::Keysym::x
-                })
-            {
+            let symbol = keyboard.with_xkb_state(self, |state| {
+                let guard = state.xkb().lock().unwrap();
+                // SAFETY: the keysym is copied while the keymap is locked.
+                unsafe { guard.state() }.key_get_one_sym(key)
+            });
+            // Shift is already reflected in the resolved symbol for M-&.
+            if matches!(
+                (mods.ctrl, mods.alt, mods.logo, symbol),
+                (true, _, _, xkb::Keysym::x)
+                    | (_, true, _, xkb::Keysym::x)
+                    | (false, true, false, xkb::Keysym::ampersand)
+                    | (false, false, true, xkb::Keysym::d)
+            ) {
                 self.focus(Some(base));
             }
         }

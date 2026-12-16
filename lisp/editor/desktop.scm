@@ -5,7 +5,51 @@
 (require "dispatch.scm")
 (require "keymaps.scm")
 (require "modes.scm")
-(provide editor-desktop! desktop-pane desktop-pane-label)
+(require "minibuffer.scm")
+(require "targets.scm")
+(require "buffers.scm")
+(require "remote.scm")
+(provide editor-desktop! editor-set-launcher! desktop-pane desktop-pane-label)
+
+(define %launch #f)
+(define (editor-set-launcher! send)
+  "Use SEND to hand an argument list and working directory to the desktop."
+  (set! %launch send))
+
+(define desktop-map (make-keymap))
+(define-key! desktop-map "s-d" 'launch-app)
+(define-key! desktop-map "M-&" 'desktop-shell-command)
+
+(define (require-launcher s)
+  (unless (and %launch (sget s 'desktop-epoch)) (error "No desktop attached to this session")))
+
+(define-action application (launch-application s app)
+  "Start the selected application on the private display."
+  (require-launcher s)
+  (%launch (dict-ref app 'argv) (dict-ref app 'directory)))
+
+(define-command (launch-app s n)
+  "Choose an installed application and start it on this desktop."
+  (require-launcher s)
+  (completing-read s "Launch app: "
+    (async-source
+     (lambda (_)
+       (let ((installed (eval 'installed-applications (environment '(techne applications)))))
+         (map (lambda (app) (candidate (dict-ref app 'name) #:annotation (dict-ref app 'id) #:target (target 'application app)))
+              (installed))))
+     #:once #t #:fresh-only #t)
+    #:history 'desktop-applications))
+
+(define-command (desktop-shell-command s n)
+  "Start a local shell command owned by this desktop, not by the editor.
+Use async-shell-command instead to collect output in an editor buffer."
+  (require-launcher s)
+  (let ((dir (default-directory s)))
+    (when (remote-path? dir) (error "Desktop commands need a local directory"))
+    (completing-read s "Desktop command: " '() #:require-match #f #:history 'shell-command
+      #:accept (lambda (s c)
+                 (require-launcher s)
+                 (%launch (list "sh" "-c" (candidate-text c)) dir)))))
 
 (define (guest s v)
   (find (lambda (entry) (= (view-id v) (view-id (cadr entry)))) (or (sget s 'guests) '())))
@@ -66,5 +110,8 @@ A missed update needs no replay."
               ((and (integer? focus) (assv focus (sget s 'guests)))
                => (lambda (entry)
                     (let ((index (guest-index s entry))) (when index (sset! s 'focus index)))))))
-      (sset! s 'desktop-epoch epoch))))
+      (sset! s 'desktop-map desktop-map)
+      (sset! s 'desktop-epoch epoch)
+      (let ((notice (dict-ref message "notice" #f)))
+        (when (string? notice) (message! s notice))))))
 

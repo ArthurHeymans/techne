@@ -4191,6 +4191,7 @@ dependencies = [
  "serde_json",
  "smithay",
  "techne-editor",
+ "techne-process",
  "tempfile",
 ]
 
