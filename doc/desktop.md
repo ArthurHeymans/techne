@@ -44,8 +44,9 @@ Click to focus. With the default keymap, `C-x o` selects the next pane.
 In addition to the launch keys, the nested backend reserves `C-x` and `M-x`
 for the editor. `C-x 2` splits below and `C-x 3` splits to the right.
 Both panes show the same live application. The largest pane determines
-its size. Other panes scale the image to fit, and clicks in them go to
-the corresponding point in the application. `C-x 1` keeps just the
+its size. Other panes scale the image uniformly to fill the pane from
+the top left. The right or bottom edge can be clipped. Clicks follow
+the same transform. `C-x 1` keeps just the
 selected pane. `C-x 0` removes a pane, not the application. Use `M-x
 desktop-show-windows` to bring hidden applications back. Close the host
 window to end the **whole** private display and disconnect its clients.
@@ -114,7 +115,7 @@ access. Use only trusted clients.
   lists toplevels in stacking order, each with a stable id, `app`, `rect`
   in output pixels, committed `buffer` size and visibility. For an application
   in editor panes, `views` lists `(view-id x y width height)` for each copy,
-  primary first. Coordinates exclude any padding around scaled copies. The
+  primary first. Each rectangle clips one copy. The
   `rect` and isolated capture refer to the primary view. `popups` lists
   this window's mapped menu and tooltip rectangles in the same coordinates.
   They belong to the window, not to additional panes. `focus` is a

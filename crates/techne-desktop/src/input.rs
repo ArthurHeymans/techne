@@ -153,15 +153,9 @@ impl Scene {
             at + (location - at).downscale(v.scale)
         };
         let hit = self.windows.iter().rev().filter(|w| w.visible()).find_map(|w| {
-            let view = w.views().find(|v| v.pane.to_f64().contains((location.x, location.y)))?;
-            // A pane owns its padding, but there is no client pixel to
-            // click there. Never fall through to the editor underneath it.
-            let target = if view.rect.to_f64().contains((location.x, location.y)) {
-                let point = local(view) - Point::<i32, Logical>::from(w.origin(view.rect)).to_f64();
-                w.tree.surface_under(point, WindowSurfaceType::ALL).map(|(surface, offset)| (surface, point - offset.to_f64()))
-            } else {
-                None
-            };
+            let view = w.views().find(|v| v.rect.to_f64().contains((location.x, location.y)))?;
+            let point = local(view) - Point::<i32, Logical>::from(w.origin(view.rect)).to_f64();
+            let target = w.tree.surface_under(point, WindowSurfaceType::ALL).map(|(surface, offset)| (surface, point - offset.to_f64()));
             (target.is_some() || view.id.is_some()).then_some((w.id, target, view))
         });
         let id = hit.as_ref().map(|v| v.0);
