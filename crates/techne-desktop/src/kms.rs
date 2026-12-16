@@ -21,12 +21,15 @@ use smithay::{
     reexports::{
         calloop::EventLoop,
         drm::control::{Device, Mode, ModeTypeFlags, connector, crtc},
-        input::Libinput,
+        input::{Libinput, LibinputInterface},
     },
     utils::{Logical, Point, Transform},
 };
 use std::{
+    cell::Cell,
+    os::fd::OwnedFd,
     path::Path,
+    rc::Rc,
     time::{Duration, Instant},
 };
 use techne_vm::{api::IntoValue, vm::Vm};
@@ -42,7 +45,25 @@ struct Scanout {
     refresh: i32,
     surface: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>,
     bounds: Bounds,
-    pending: bool,
+    flip: Flip,
+}
+
+// A successful modeset request is not a displayed frame. Only a flip
+// completion on this CRTC makes its contents visible after a VT switch.
+#[derive(Clone, Copy, PartialEq)]
+enum Flip {
+    Blank,
+    FirstPending,
+    Visible,
+    UpdatePending,
+}
+impl Flip {
+    fn pending(self) -> bool {
+        matches!(self, Self::FirstPending | Self::UpdatePending)
+    }
+    fn visible(self) -> bool {
+        matches!(self, Self::Visible | Self::UpdatePending)
+    }
 }
 
 // A seat grant doesn't guarantee that either device has resumed. In
@@ -71,15 +92,39 @@ impl Availability {
     }
 }
 
+// libinput's udev backend ignores an individual device open error and
+// reports success for the seat. Observe that failure at the seat boundary.
+struct SeatOpener {
+    seat: LibinputSessionInterface<LibSeatSession>,
+    missed: Rc<Cell<bool>>,
+}
+impl LibinputInterface for SeatOpener {
+    fn open_restricted(&mut self, path: &Path, flags: i32) -> Result<OwnedFd, i32> {
+        let result = self.seat.open_restricted(path, flags);
+        if result.is_err() {
+            self.missed.set(true);
+        }
+        result
+    }
+    fn close_restricted(&mut self, fd: OwnedFd) {
+        self.seat.close_restricted(fd);
+    }
+}
+
 pub struct Console {
     scanout: Availability,
     devices: Availability,
+    missed: Rc<Cell<bool>>,
+    rescan: Option<Instant>,
+    rescan_delay: Duration,
     heads: Vec<Scanout>,
     pub renderer: GlesRenderer,
     buttons: std::collections::HashSet<u32>,
     // Client delivery can be deferred while Scheme applies a selection.
     // VT switches must only consult keys physically held on the seat.
     keys: std::collections::HashSet<u32>,
+    // Do not forward the tail of a chord begun while the screens were blank.
+    blocked_chord: bool,
     device: DrmDevice,
     input: Libinput,
     session: LibSeatSession,
@@ -183,10 +228,11 @@ impl Console {
             let surface = GbmBufferedSurface::new(drm, allocator, &[Fourcc::Xrgb8888, Fourcc::Argb8888], formats.clone())?;
             let refresh = smithay::output::Mode::from(mode).refresh;
             eprintln!("techne: {connector} {w}x{h} @ {:.3} Hz, x={}", f64::from(refresh) / 1000., bounds.loc.x);
-            heads.push(Scanout { connector, refresh, surface, bounds, pending: false });
+            heads.push(Scanout { connector, refresh, surface, bounds, flip: Flip::Blank });
         }
         handle.insert_source(notifier, |event, _, wake| wake.native.push(Event::Drm(event))).map_err(|e| e.error)?;
-        let mut input = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
+        let missed = Rc::new(Cell::new(false));
+        let mut input = Libinput::new_with_udev(SeatOpener { seat: session.clone().into(), missed: missed.clone() });
         input.udev_assign_seat(&session.seat()).map_err(|()| anyhow::anyhow!("assign input seat"))?;
         handle
             .insert_source(LibinputInputBackend::new(input.clone()), |event, _, wake| wake.native.push(Event::Input(event)))
@@ -195,6 +241,10 @@ impl Console {
             Self {
                 scanout: Availability::Ready,
                 devices: Availability::Ready,
+                missed,
+                rescan: None,
+                rescan_delay: Duration::from_secs(1),
+                blocked_chord: false,
                 heads,
                 renderer,
                 keys: Default::default(),
@@ -213,7 +263,10 @@ impl Console {
         (head.connector.to_string(), (w as i32, h as i32), head.refresh)
     }
     pub fn ready(&self) -> bool {
-        self.scanout == Availability::Ready && self.session.is_active() && self.heads.iter().all(|head| !head.pending)
+        self.scanout == Availability::Ready && self.session.is_active() && self.heads.iter().all(|head| !head.flip.pending())
+    }
+    fn visible(&self) -> bool {
+        self.scanout == Availability::Ready && self.heads.iter().all(|head| head.flip.visible())
     }
     fn restore_scanout(&mut self) -> Result<()> {
         // activate(true) skips the reset when a previous reset failed and
@@ -221,10 +274,10 @@ impl Console {
         self.device.activate(false)?;
         self.device.reset_state()?;
         for head in &mut self.heads {
-            if head.pending {
+            if head.flip.pending() {
                 head.surface.frame_submitted()?;
-                head.pending = false;
             }
+            head.flip = Flip::Blank;
             head.surface.reset_buffers();
         }
         Ok(())
@@ -240,8 +293,29 @@ impl Console {
             self.scanout.attempt("DRM", result);
             scene.dirty = true;
         }
+        // udev_input_enable returns immediately for a live monitor. A
+        // suspend/resume pair is needed to enumerate skipped devices again.
+        // Leave working devices available until the seat is idle and back
+        // off if a permanently inaccessible device keeps failing.
+        if self.missed.take() && self.rescan.is_none() {
+            self.rescan = Some(Instant::now() + self.rescan_delay);
+            self.rescan_delay = (2 * self.rescan_delay).min(Duration::from_secs(30));
+        }
+        if self.devices == Availability::Ready
+            && self.rescan.is_some_and(|at| Instant::now() >= at)
+            && self.keys.is_empty()
+            && self.buttons.is_empty()
+            && !scene.scrolling.contains(&true)
+        {
+            self.input.suspend();
+            self.devices = Availability::Retry(Instant::now());
+        }
         if self.devices.due() {
+            self.rescan = None;
             let result = self.input.resume().map_err(|()| anyhow::anyhow!("failed to resume input seat"));
+            if result.is_ok() && !self.missed.get() {
+                self.rescan_delay = Duration::from_secs(1);
+            }
             self.devices.attempt("libinput", result);
         }
     }
@@ -252,7 +326,7 @@ impl Console {
             let sync = crate::render::compose(scene, &mut self.renderer, &mut target, Transform::Normal, head.bounds, None, true)?;
             drop(target);
             head.surface.queue_buffer(Some(sync), None, ())?;
-            head.pending = true;
+            head.flip = if head.flip.visible() { Flip::UpdatePending } else { Flip::FirstPending };
         }
         Ok(())
     }
@@ -270,6 +344,10 @@ impl Console {
                     s.button(button, ButtonState::Released);
                 }
                 self.keys.clear();
+                self.blocked_chord = false;
+                self.rescan = None;
+                self.rescan_delay = Duration::from_secs(1);
+                self.missed.set(false);
                 s.cancel_deferred_keys();
                 for key in s.seat.get_keyboard().unwrap().pressed_keys() {
                     s.key(key, KeyState::Released);
@@ -281,9 +359,13 @@ impl Console {
                 self.devices = Availability::Retry(Instant::now());
             }
             Event::Drm(DrmEvent::VBlank(crtc)) => {
-                if let Some(head) = self.heads.iter_mut().find(|h| h.surface.crtc() == crtc && h.pending) {
+                if let Some(head) = self.heads.iter_mut().find(|h| h.surface.crtc() == crtc && h.flip.pending()) {
                     head.surface.frame_submitted()?;
-                    head.pending = false;
+                    let first = head.flip == Flip::FirstPending;
+                    head.flip = Flip::Visible;
+                    if first && self.visible() {
+                        eprintln!("techne: first frame displayed on all outputs");
+                    }
                 }
             }
             Event::Drm(DrmEvent::Error(e)) => return Err(e.into()),
@@ -324,9 +406,14 @@ impl Console {
                         KeyState::Released if !self.keys.remove(&code.raw()) => return Ok(()),
                         KeyState::Released => {}
                     }
-                    s.host_key(code, state);
+                    if self.blocked_chord || !self.visible() {
+                        self.blocked_chord = !self.keys.is_empty();
+                    } else {
+                        s.host_key(code, state);
+                    }
                 }
             }
+            _ if !self.visible() => {}
             InputEvent::PointerMotion { event } => self.motion(s, s.pointer_location + event.delta())?,
             InputEvent::PointerMotionAbsolute { event } => self.motion(s, event.position_transformed((s.size.w, s.size.h).into()))?,
             InputEvent::PointerButton { event } => {
