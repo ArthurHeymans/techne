@@ -1,0 +1,111 @@
+;;; Private Wayland displays. The owner has the compositor's pipes. The
+;;; programs it launches get its Wayland socket, never the owner's pipes.
+(define-library (techne desktop)
+  (export desktop-open desktop-close! call-with-headless-desktop
+          desktop-launch! desktop-environment desktop-state desktop-wait
+          desktop-windows desktop-window window-id window-drawn? desktop-look)
+  (import (techne))
+  (begin
+    (define-record-type desktop
+      (make-desktop process environment clients)
+      desktop?
+      (process compositor)
+      (environment desktop-environment)
+      (clients clients set-clients!))
+
+    ;; Exactly one reply per request. A reply can span several pipe reads.
+    (define (receive-reply p)
+      (let loop ((parts '()))
+        (let ((text (process-read p 'stdout)))
+          (when (eof-object? text)
+            (error "Desktop closed" (process-read-all p 'stderr)))
+          (let ((all (cons text parts)))
+            (if (string-suffix? "\n" text)
+                (let* ((reply (string->json (apply string-append (reverse all))))
+                       (failure (dict-ref reply "error" #f)))
+                  (when failure (error failure))
+                  reply)
+                (loop all))))))
+
+    ;; Plain data crosses the tool session boundary; dicts there would print
+    ;; as opaque handles. Only protocol field names become symbols.
+    (define (data x)
+      (cond ((dict? x) (map (lambda (p) (list (string->symbol (car p)) (data (cdr p)))) (dict->alist x)))
+            ((vector? x) (map data (vector->list x)))
+            ((eq? x 'null) #f)
+            (else x)))
+    (define (field state key) (cadr (assq key state)))
+
+    (define (request d name . args)
+      (let ((message (cond ((null? args) name)
+                           ((null? (cdr args)) (dict name (car args)))
+                           (else (dict name (list->vector args))))))
+        (process-write (compositor d) (string-append (json->string message) "\n"))
+        (data (receive-reply (compositor d)))))
+
+    (define (software-env)
+      (define (setting name source)
+        (let ((value (get-environment-variable source)))
+          (if value (list (cons name value)) '())))
+      (append '(("LIBGL_ALWAYS_SOFTWARE" . "1"))
+              (setting "__EGL_VENDOR_LIBRARY_FILENAMES" "TECHNE_SOFTWARE_EGL_DRIVER")
+              (setting "VK_DRIVER_FILES" "TECHNE_SOFTWARE_VULKAN_DRIVER")
+              (setting "FONTCONFIG_FILE" "TECHNE_HEADLESS_FONTCONFIG")))
+
+    (define (desktop-open #:size [size '(1600 1000)])
+      "Open a private headless display of SIZE in pixels. Close with desktop-close!."
+      (let* ((env (append '(("DISPLAY" . #f) ("WAYLAND_DISPLAY" . #f)
+                            ("WAYLAND_SOCKET" . #f) ("SWAYSOCK" . #f)) (software-env)))
+             (p (process-spawn (file-truename "/proc/self/exe")
+                              (append '("desktop" "--headless") (map number->string size))
+                              #:environment env)))
+        (guard (e (#t (process-kill p) (raise e)))
+          (let ((dir (dict-ref (receive-reply p) "runtime")))
+            (make-desktop p (append env `(("XDG_RUNTIME_DIR" . ,dir) ("WAYLAND_DISPLAY" . "wayland-0"))) '())))))
+
+    (define (desktop-launch! d program args)
+      "Launch PROGRAM with ARGS on D, returning its process, not a window id."
+      (let ((p (process-spawn program args #:environment (desktop-environment d) #:stdin 'null)))
+        (set-clients! d (cons p (clients d)))
+        p))
+
+    (define (desktop-close! d)
+      "Stop D's clients, then close its control pipe and reap the compositor."
+      (for-each process-kill (clients d))
+      (for-each process-wait (clients d))
+      (set-clients! d '())
+      (process-close-input (compositor d))
+      (process-wait (compositor d)))
+
+    (define (call-with-headless-desktop f #:size [size '(1600 1000)])
+      "Call F with a private Wayland display of SIZE. Close it on return or error."
+      (let ((d (desktop-open #:size size)))
+        (dynamic-wind (lambda () #f) (lambda () (f d)) (lambda () (desktop-close! d)))))
+
+    (define (desktop-state d)
+      "Inspect D without requesting a frame."
+      (request d "state"))
+    (define (desktop-windows state)
+      "Return the toplevel windows in STATE, back to front."
+      (field state 'windows))
+    (define (window-id w)
+      "Return W's id, unique for the lifetime of its display."
+      (field w 'id))
+    (define (desktop-window state id)
+      "Look up ID in STATE; return #f if it is gone."
+      (find (lambda (w) (= id (window-id w))) (desktop-windows state)))
+    (define (window-drawn? w)
+      "Has the compositor drawn a buffer for W since it mapped?"
+      (positive? (field w 'drawn)))
+    (define (desktop-wait d predicate #:timeout [timeout 10])
+      "Test PREDICATE on snapshots of D until true. Return that value, or fail after TIMEOUT seconds."
+      (let ((end (+ (current-jiffy) (* timeout (jiffies-per-second)))))
+        (let loop ((state (desktop-state d)))
+          (or (predicate state)
+              (let ((left (- end (current-jiffy))))
+                (when (<= left 0) (error "Desktop wait timed out" state))
+                (loop (request d "next" (field state 'seq)
+                               (max 1 (quotient (* 1000 left) (jiffies-per-second))))))))))
+    (define (desktop-look d #:to path)
+      "Capture D to a new PNG at PATH. Return the scene used for that frame."
+      (request d "look" path))))

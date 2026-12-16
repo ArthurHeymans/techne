@@ -1,0 +1,83 @@
+//! One outstanding request. Slow readers and PNG encoding never block
+//! dispatch. No inherited diagnostic output on the protocol stream.
+use anyhow::Result;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use smithay::reexports::calloop::channel::Sender;
+use std::{
+    io::{self, BufRead, Read, Write},
+    path::Path,
+    sync::mpsc,
+};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Command {
+    State,
+    Next(u64, u64),
+    Look(String),
+    Stop,
+}
+
+pub struct Pixels {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+type Answer = (Result<Value>, Option<Pixels>);
+pub struct Request {
+    pub cmd: Command,
+    reply: mpsc::Sender<Answer>,
+}
+impl Request {
+    pub fn answer(&self, result: Result<Value>, pixels: Option<Pixels>) {
+        let _ = self.reply.send((result, pixels));
+    }
+}
+
+pub fn start(tx: Sender<Request>, dir: &Path) -> Result<()> {
+    let ready = json!({"runtime":dir});
+    std::thread::Builder::new().name("desktop-control".into()).spawn(move || {
+        if let Err(e) = serve(tx, ready) {
+            eprintln!("desktop control: {e:#}");
+        }
+    })?;
+    Ok(())
+}
+
+fn serve(tx: Sender<Request>, ready: Value) -> Result<()> {
+    let mut stdin = io::stdin().lock();
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "{ready}")?;
+    loop {
+        let mut line = String::new();
+        if stdin.by_ref().take(65536).read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        anyhow::ensure!(line.ends_with('\n'), "request too long");
+        let cmd: Command = serde_json::from_str(&line)?;
+        let path = if let Command::Look(ref path) = cmd { Some(path.clone()) } else { None };
+        let stop = matches!(cmd, Command::Stop);
+        let (reply, rx) = mpsc::channel();
+        if tx.send(Request { cmd, reply }).is_err() {
+            return Ok(());
+        }
+        let (result, pixels) = rx.recv()?;
+        let answer = result
+            .and_then(|mut data| {
+                if let (Some(pixels), Some(path)) = (pixels, path) {
+                    let png = techne_editor::images::encode_png(pixels.width, pixels.height, &pixels.rgba).map_err(anyhow::Error::msg)?;
+                    let mut file = tempfile::NamedTempFile::new_in(Path::new(&path).parent().unwrap_or(Path::new(".")))?;
+                    file.write_all(&png)?;
+                    file.persist_noclobber(&path)?;
+                    data["screenshot"] = json!(path);
+                }
+                Ok(data)
+            })
+            .unwrap_or_else(|e| json!({"error":e.to_string()}));
+        writeln!(stdout, "{answer}")?;
+        if stop {
+            return Ok(());
+        }
+    }
+}

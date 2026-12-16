@@ -80,6 +80,7 @@
           # The language, tools and tests.
           default = pkgs.mkShell {
             packages = rust ++ (with pkgs; [
+              libxkbcommon # the desktop crate's test binary links xkbcommon
               valgrind   # instruction counts for benchmarks (runtime/bench/icount.scm)
               python3    # generates the orgparse benchmark's input
               hyperfine  # wall-clock comparisons on a quiet machine
@@ -109,7 +110,8 @@
           # Everything above plus what running the editor window needs, and a
           # headless Wayland session to run it in (crates/techne-window/headless.scm).
           window = pkgs.mkShell {
-            packages = rust ++ (with pkgs; [ sway grim wtype ]);
+            packages = rust ++ (with pkgs; [ sway grim wtype libxkbcommon pkg-config ]);
+            TECHNE_SOFTWARE_EGL_DRIVER = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
             LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath windowLibs;
             # Opt in for CI or machines without a GPU; never override the
             # desktop's driver when running an ordinary editor window.

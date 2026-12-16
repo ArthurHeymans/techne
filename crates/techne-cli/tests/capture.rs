@@ -10,6 +10,27 @@ fn image(dir: &Path, name: &str) -> Image {
     decode(&path, &std::fs::read(&path).unwrap()).unwrap()
 }
 
+#[cfg(feature = "desktop")]
+#[test]
+fn private_wayland_display_matches_editor_pixels() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = std::env::var_os("TECHNE_CAPTURE_ARTIFACTS")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| temp.path().to_owned())
+        .join("desktop");
+    std::fs::create_dir_all(&dir).unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_techne"))
+        .arg("run")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../techne-desktop/capture.scm"))
+        .arg(&dir)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let native = image(&dir, "native.png");
+    assert_eq!(native.size(), (1600, 1000));
+    assert!(native.0.rgba == image(&dir, "desktop.png").0.rgba, "editor and private display disagree");
+}
+
 #[test]
 #[ignore = "needs headless sway, grim, wtype and window runtime libraries"]
 fn screenshots_and_bounded_recording_in_a_real_window() {

@@ -15,6 +15,7 @@ default = ["window", "term", "web"]
 # The editor's frontends. A server builds without them: the window pulls in
 # a GPU stack and windowing libraries.
 window = ["dep:techne-window", "dep:techne-editor"]
+desktop = ["window", "dep:techne-desktop"]
 term = ["dep:techne-term", "dep:techne-editor"]
 # The browser's gateway is Scheme (lisp/web); Rust attaches it to the editor.
 web = ["dep:techne-editor", "dep:serde_json", "tokio/sync"]
@@ -35,6 +36,7 @@ tokio = { workspace = true, features = ["rt", "time"] }
 # Stopping `techne daemon` on SIGTERM, SIGINT and SIGHUP.
 signal-hook = { workspace = true }
 techne-window = { path = "../techne-window", optional = true }
+techne-desktop = { path = "../techne-desktop", optional = true }
 techne-term = { path = "../techne-term", optional = true }
 # The editor's socket, for `techne eval`.
 techne-editor = { path = "../techne-editor", optional = true }
