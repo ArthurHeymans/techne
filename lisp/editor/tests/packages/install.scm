@@ -226,7 +226,59 @@
     (unload-package '(acme decl-pkg))
     (check "unloaded" #f (find-package '(acme decl-pkg)))
     (set-buffer-mode! (current-buffer (current-session)) 'decl-mode)
-    (check-true "package activated by set-buffer-mode!" (find-package '(acme decl-pkg)))))
+    (check-true "package activated by set-buffer-mode!" (find-package '(acme decl-pkg)))
+    ;; Cold visitor package: stays cold on mode-for-file, denied to agents, activates on file-visit!.
+    (let* ((vrepo (path-join tmp "visitor-repo"))
+           (vdir (path-join tmp "visitor-store"))
+           (vfile (path-join tmp "hello.VBIN")))
+      (call-with-port (open-binary-output-file vfile) (lambda (p) (write-bytevector #u8(0 255 42) p)))
+      (write-file! vrepo "techne-package.scm"
+        '(package (acme visitor-pkg)
+          (editor "entry.scm"
+            (modes (vbin-mode "Binary viewer." #:files (".vbin") #:visit #t)))))
+      (write-file! vrepo "entry.scm"
+        '(import (techne editor))
+        '(define (open-vbin abs reload-clean?)
+           (let ((b (make-buffer (make-presentation) (file-name abs) 'vbin-mode #:state abs)))
+             (remember-buffer! b)
+             b))
+        '(define-mode vbin-mode "Binary viewer." #:files '(".vbin") #:visit open-vbin))
+      (git vrepo "init" "--quiet")
+      (git vrepo "add" "techne-package.scm" "entry.scm")
+      (git vrepo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "vbin")
+      (check "install visitor package" '(acme visitor-pkg) (package-install! `(local ,vrepo) #:directory vdir))
+      (check "visitor mode resolves cold (case-folded)" 'vbin-mode (mode-for-file vfile))
+      (check "visitor package stays cold after mode-for-file" #f (find-package '(acme visitor-pkg)))
+      ;; Agent cannot cold-activate visitor package via file-visit!.
+      (let ((agent-scope (make-scope 'agent-visitor-check)))
+        (with-scope agent-scope
+          (define-command (agent-try-visit s)
+            "Try visiting a cold visitor file."
+            #:arguments '() #:expose '(agents)
+            (file-visit! s vfile)))
+        (check "agent file-visit! refused on cold visitor" #t
+               (bad? (lambda () (invoke (current-session) 'agent-try-visit (dict) #:principal "bot"))))
+        (check "visitor package stays cold after agent refusal" #f (find-package '(acme visitor-pkg)))
+        (scope-shutdown! agent-scope))
+      ;; User file-visit! activates package and runs visitor.
+      (let ((d (file-visit! (current-session) vfile)))
+        (check-true "visitor package activated by file-visit!" (find-package '(acme visitor-pkg)))
+        (check "visitor buffer has vbin-mode" 'vbin-mode (buffer-mode (document-buffer d))))
+      ;; Reload omitting #:visit is rejected as metadata mismatch.
+      (let ((gen1 (find-package '(acme visitor-pkg)))
+            (bad-entry (path-join tmp "bad-vbin-entry.scm")))
+        (call-with-output-file bad-entry
+          (lambda (p)
+            (display "(import (techne editor))
+(define-mode vbin-mode \"Binary viewer.\" #:files '(\".vbin\"))" p)))
+        (check "visitor metadata mismatch rejected on reload" #t (bad? (lambda () (load-package '(acme visitor-pkg) bad-entry))))
+        (check "failed visitor reload keeps previous generation" #t (eq? gen1 (find-package '(acme visitor-pkg)))))
+      ;; Unload and re-activate via file-visit!.
+      (unload-package '(acme visitor-pkg))
+      (check "visitor package unloaded" #f (find-package '(acme visitor-pkg)))
+      (let ((d (file-visit! (current-session) vfile)))
+        (check-true "visitor package re-activated by file-visit!" (find-package '(acme visitor-pkg)))
+        (check "re-activated visitor buffer has vbin-mode" 'vbin-mode (buffer-mode (document-buffer d)))))))
 
 ;; A repository of several packages, side by side: one is installed, by
 ;; name, with the packages beside it that it depends on, at the same commit.

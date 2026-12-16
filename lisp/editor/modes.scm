@@ -34,8 +34,8 @@
          buffer-state set-buffer-state! buffer-view set-buffer-view!
          buffer-list document-buffer remember-buffer! forget-buffer! current-buffer session-buffer
          define-mode register-mode! define-minor-mode register-minor-mode!
-         find-mode mode-names mode? mode-name mode-doc mode-parent mode-minor? mode-map mode-files mode-core?
-         mode-chain derived-mode? mode-for-file mode-on? toggle-mode! buffer-minor-modes
+         find-mode mode-names mode? mode-name mode-doc mode-parent mode-minor? mode-map mode-files mode-visit mode-core?
+         mode-chain derived-mode? mode-for-file text-mode-for-file mode-visit-handler mode-on? toggle-mode! buffer-minor-modes
          register-mode-line-segment! mode-line-segments
          define-option register-option! advertise-package! set-action-offer-registrar!
          package-emacs-map package-modal-map
@@ -76,8 +76,7 @@
 
 (define (make-buffer document name mode #:state [state #f])
   "Return a new buffer of DOCUMENT called NAME, in the major mode MODE.
-LENS is the lens whose document it is, if any; STATE is what its mode
-keeps in it."
+STATE is optional mode-private data kept on the buffer."
   (let* ((ok (guard (e (#t #f)) (ensure-mode-activated! mode)))
          (effective (if ok mode
                         (let ((m (find-mode mode)))
@@ -123,7 +122,7 @@ input."
 ;;; Modes
 
 (define-record-type mode
-  (%make-mode name doc parent minor keys normal layer target-at complete indent directory options files)
+  (%make-mode name doc parent minor keys normal layer target-at complete indent directory options files visit)
   mode?
   (name mode-name)
   (doc mode-doc)
@@ -149,7 +148,9 @@ input."
   ;; Option settings the mode makes: an alist of (name . value).
   (options mode-options)
   ;; File name suffixes a major mode is for.
-  (files mode-files))
+  (files mode-files)
+  ;; Non-inherited file opener: #f (text), #t (cold advertised), or procedure (path reload-clean?) -> buffer.
+  (visit mode-visit))
 
 ;; The minor modes' names, sorted, found again once modes change: the
 ;; modes on in a buffer are asked for on every key.
@@ -201,14 +202,17 @@ STATE is `chord` (the default) or `normal`."
     km))
 
 ;; The mode's procedures run in the scope defining it, as commands do.
-(define (add-mode! name doc parent minor keys normal layer target-at complete indent directory options files)
+(define (add-mode! name doc parent minor keys normal layer target-at complete indent directory options files visit)
   (let ((old (find-mode name)) (owned (lambda (p) (and p (scope-procedure p)))))
     (registry-add! %modes name
                    (%make-mode name doc parent minor
                                (mode-keymap (and old (mode-keys old)) keys)
                                (mode-keymap (and old (mode-normal old)) normal)
                                (owned layer) (owned target-at) (owned complete) (owned indent) (owned directory)
-                               options files))))
+                               options files
+                               (cond ((procedure? visit) (scope-procedure visit))
+                                     ((eq? visit #t) #t)
+                                     (else #f))))))
 
 (define %mode-inputs (make-registry 'mode-inputs))
 
@@ -229,7 +233,7 @@ STATE is `chord` (the default) or `normal`."
   (let ((p (and b (any (lambda (m) (registry-ref %mode-annotations (mode-name m))) (mode-chain (buffer-mode b))))))
     (and p (p b))))
 
-(define (register-mode! name doc #:parent [parent 'fundamental-mode] #:files [files '()]
+(define (register-mode! name doc #:parent [parent 'fundamental-mode] #:files [files '()] #:visit [visit #f]
                         #:keys [keys '()] #:normal [normal '()] #:layer [layer #f] #:target-at [target-at #f]
                         #:complete [complete #f] #:indent [indent #f] #:directory [directory #f] #:options [options '()]
                         #:projections [projections #f] #:folds [folds #f] #:input [input #f] #:text [text #f]
@@ -246,7 +250,9 @@ giving the edits (from to text) that indent the lines at STARTS,
 DIRECTORY a procedure (buffer) giving the directory the buffer is in,
 with its slash, for a buffer of no file (a directory's listing); OPTIONS
 an alist of (option . value) set in the mode, FILES the file name
-suffixes it is for, PROJECTIONS a procedure (document from to) giving
+suffixes it is for, VISIT a non-inherited procedure (path reload-clean?)
+returning a registered buffer for existing regular local files,
+PROJECTIONS a procedure (document from to) giving
 how the text is laid out (`buffer-projections'), FOLDS a procedure
 (view) returning hidden line ranges (from to) (`buffer-folds'). It
 defines the command NAME, which gives the focused buffer this mode.
@@ -255,15 +261,17 @@ before the profile; TEXT a procedure (session text) returning true if it
 took committed text (a paste or an input method's) instead of an edit at
 the selection. ANNOTATION is a procedure (buffer) giving what buffer
 lists show beside the buffer in place of its file."
+  (unless (or (not visit) (procedure? visit))
+    (error "mode #:visit must be a procedure or #f" name visit))
   (add-mode! name doc (and (not (eq? name 'fundamental-mode)) parent) #f keys normal layer target-at complete indent directory
-             options files)
+             options files visit)
   (projections! name projections)
   (folds! name folds)
   ;; INPUT gets (session key) and returns true if it consumed the key.
   (registry-add! %mode-inputs name (and input (scope-procedure input)))
   (registry-add! %mode-texts name (and text (scope-procedure text)))
   (registry-add! %mode-annotations name (and annotation (scope-procedure annotation)))
-  (note-offered! (cons 'mode name) (list (and (not (eq? name 'fundamental-mode)) parent) files))
+  (note-offered! (cons 'mode name) (list (and (not (eq? name 'fundamental-mode)) parent) files (and visit #t)))
   (register-command! name doc (lambda (s n)
                                 (set-buffer-mode! (or (current-buffer s) (error "No buffer")) name)
                                 (message! s (symbol->string name))))
@@ -287,7 +295,7 @@ PROJECTIONS one (document from to) giving how the text is laid out
 (`buffer-projections'), FOLDS one (view) returning hidden line ranges
 (from to) (`buffer-folds'). It defines the command NAME, which turns the
 mode on and off in the focused buffer."
-  (add-mode! name doc #f #t keys normal layer #f #f #f #f '() '())
+  (add-mode! name doc #f #t keys normal layer #f #f #f #f '() '() #f)
   (when inlays (registry-add! %inlays name (scope-procedure inlays)))
   (projections! name projections)
   (folds! name folds)
@@ -312,24 +320,65 @@ Modes no longer defined end the chain."
   "Return #t if the mode NAME is ANCESTOR or extends it."
   (and (memq ancestor (map mode-name (mode-chain name))) #t))
 
+(define (match-mode-for-file path case-fold-visitors?)
+  (let ((low (and case-fold-visitors? (string-downcase path))))
+    (fold (lambda (name best)
+            (let ((m (find-mode name))
+                  (pkg? (not (mode-core? name))))
+              (if (or (mode-minor? m)
+                      (and case-fold-visitors? (not (mode-visit m))))
+                  best
+                  (fold (lambda (suffix best)
+                          (let ((len (string-length suffix)))
+                            (if (and (if case-fold-visitors?
+                                         (and (string-prefix? "." suffix)
+                                              (string-suffix? (string-downcase suffix) low))
+                                         (string-suffix? suffix path))
+                                     (or (not best)
+                                         (> len (cadr best))
+                                         (and (= len (cadr best)) pkg? (not (cddr best)))))
+                                (cons name (cons len pkg?))
+                                best)))
+                        best (mode-files m)))))
+          #f (mode-names))))
+
 (define (mode-for-file path)
   "Return the major mode for a file at PATH.
 That is the one with the longest suffix of PATH, a package mode
-beating a core mode on the same suffix, else `fundamental-mode`."
-  (let ((best (fold (lambda (name best)
-                      (let ((m (find-mode name))
-                            (pkg? (not (mode-core? name))))
-                        (fold (lambda (suffix best)
-                                (let ((len (string-length suffix)))
-                                  (if (and (string-suffix? suffix path)
-                                           (or (not best)
-                                               (> len (cadr best))
-                                               (and (= len (cadr best)) pkg? (not (cddr best)))))
-                                      (cons name (cons len pkg?))
-                                      best)))
-                              best (if (mode-minor? m) '() (mode-files m)))))
-                    #f (mode-names))))
+beating a core mode on the same suffix, else `fundamental-mode`.
+If no exact suffix matches, dot-prefixed suffixes on visitor modes
+match case-insensitively."
+  (let ((best (or (match-mode-for-file path #f)
+                  (match-mode-for-file path #t))))
     (if best (car best) 'fundamental-mode)))
+
+(define (text-mode-for-file path)
+  "Return the text major mode for a file at PATH.
+If `mode-for-file` selects a visitor mode, fall back to its nearest
+non-visitor editable ancestor or `fundamental-mode`."
+  (let loop ((name (mode-for-file path)) (seen '()))
+    (let ((m (and name (not (memq name seen)) (find-mode name))))
+      (cond ((not m) 'fundamental-mode)
+            ((or (mode-visit m) (eq? name 'special-mode))
+             (loop (mode-parent m) (cons name seen)))
+            (else name)))))
+
+(define (mode-visit-handler name)
+  "Return the scoped file-visit procedure for mode NAME, or #f.
+For a cold package mode advertising #:visit #t, activate its package
+first; raise an error if activation is denied or fails to register a
+visitor procedure."
+  (let ((m (find-mode name)))
+    (cond ((or (not m) (not (mode-visit m))) #f)
+          ((procedure? (mode-visit m)) (mode-visit m))
+          (else
+           (unless (ensure-mode-activated! name)
+             (error "Mode package not activated by the user" name))
+           (let* ((loaded (find-mode name))
+                  (v (and loaded (mode-visit loaded))))
+             (unless (procedure? v)
+               (error "Mode advertised #:visit but did not register a visitor procedure" name))
+             v)))))
 
 ;;; Options
 
@@ -533,11 +582,12 @@ The other arguments are keywords, as `register-option!` takes them."
 
 (define (%parse-manifest-mode m)
   (let ((name (car m)) (doc (cadr m)))
-    (let loop ((rest (cddr m)) (parent 'fundamental-mode) (files '()))
+    (let loop ((rest (cddr m)) (parent 'fundamental-mode) (files '()) (visit? #f))
       (cond ((null? rest)
-             (list name doc (and (not (eq? name 'fundamental-mode)) parent) files))
-            ((eq? (car rest) #:parent) (loop (cddr rest) (cadr rest) files))
-            ((eq? (car rest) #:files) (loop (cddr rest) parent (cadr rest)))
+             (list name doc (and (not (eq? name 'fundamental-mode)) parent) files (and visit? #t)))
+            ((eq? (car rest) #:parent) (loop (cddr rest) (cadr rest) files visit?))
+            ((eq? (car rest) #:files) (loop (cddr rest) parent (cadr rest) visit?))
+            ((eq? (car rest) #:visit) (loop (cddr rest) parent files (cadr rest)))
             (else (error "Unknown mode keyword in manifest" (car rest)))))))
 
 (define (%parse-manifest-action kind a)
@@ -585,7 +635,7 @@ fails, none is left."
                                        (let ((kind (car grp)))
                                          (map (lambda (a) (%parse-manifest-action kind a)) (cdr grp))))
                                      actions))
-         (mode-specs (map (lambda (pm) (list (list-ref pm 0) (list-ref pm 2) (list-ref pm 3))) parsed-modes))
+         (mode-specs (map (lambda (pm) (list (list-ref pm 0) (list-ref pm 2) (list-ref pm 3) (list-ref pm 4))) parsed-modes))
          (action-specs (map (lambda (pa) (list (list-ref pa 0) (list-ref pa 1) (list-ref pa 3) (list-ref pa 4) (list-ref pa 5))) parsed-actions)))
     (guard (e (#t (scope-shutdown! scope) (raise e)))
       (with-scope scope
@@ -594,7 +644,7 @@ fails, none is left."
         (for-each (lambda (pm)
                     (registry-add! %mode-offers (list-ref pm 0) (cons name activate))
                     (add-mode! (list-ref pm 0) (list-ref pm 1) (list-ref pm 2) #f
-                               '() '() #f #f #f #f #f '() (list-ref pm 3)))
+                               '() '() #f #f #f #f #f '() (list-ref pm 3) (list-ref pm 4)))
                   parsed-modes)
         (for-each (lambda (pa)
                     (unless %action-offer-registrar (error "Action offer registrar not initialized"))
