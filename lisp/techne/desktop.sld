@@ -43,7 +43,15 @@
                            ((null? (cdr args)) (dict name (car args)))
                            (else (dict name (list->vector args))))))
         (process-write (compositor d) (string-append (json->string message) "\n"))
-        (data (receive-reply (compositor d)))))
+        (let* ((reply (data (receive-reply (compositor d))))
+               (identity (list 'desktop (cdr (assoc "XDG_RUNTIME_DIR" (desktop-environment d)))))
+               (windows (map (lambda (w) (cons identity w)) (field reply 'windows))))
+          (cons identity (cons (list 'windows windows) (filter (lambda (p) (not (eq? (car p) 'windows))) reply))))))
+
+    (define (target-id d w)
+      (unless (equal? (field w 'desktop) (cdr (assoc "XDG_RUNTIME_DIR" (desktop-environment d))))
+        (error "Window belongs to a different display"))
+      (window-id w))
 
     (define (software-env)
       (define (setting name source)
@@ -54,14 +62,16 @@
               (setting "VK_DRIVER_FILES" "TECHNE_SOFTWARE_VULKAN_DRIVER")
               (setting "FONTCONFIG_FILE" "TECHNE_HEADLESS_FONTCONFIG")))
 
-    (define (desktop-open #:size [size '(1600 1000)] #:nested? [nested? #f])
-      "Open a private display of SIZE in pixels, headless unless NESTED?. Close with desktop-close!."
+    (define (desktop-open #:size [size '(1600 1000)] #:nested? [nested? #f] #:parent [parent #f])
+      "Open a private display of SIZE in pixels.
+Use a host window if NESTED? is true, or nest inside PARENT if supplied.
+Close with desktop-close!."
       (let* ((env (append '(("DISPLAY" . #f) ("WAYLAND_DISPLAY" . #f)
                             ("WAYLAND_SOCKET" . #f) ("SWAYSOCK" . #f)) (software-env)))
              (p (process-spawn (file-truename "/proc/self/exe")
-                              (append (list "desktop" (if nested? "--nested-control" "--headless")) (map number->string size))
-                              #:environment (if nested? (quote ()) env))))
-        (guard (e (#t (process-kill p) (raise e)))
+                              (append (list "desktop" (if (or nested? parent) "--nested-control" "--headless")) (map number->string size))
+                              #:environment (cond (parent (desktop-environment parent)) (nested? '()) (else env)))))
+        (guard (e (#t (process-kill p) (process-wait p) (raise e)))
           (let ((dir (dict-ref (receive-reply p) "runtime")))
             (make-desktop p (append env `(("XDG_RUNTIME_DIR" . ,dir) ("WAYLAND_DISPLAY" . "wayland-0"))) '())))))
 
@@ -80,7 +90,8 @@
       (process-wait (compositor d)))
 
     (define (call-with-headless-desktop f #:size [size '(1600 1000)])
-      "Call F with a private Wayland display of SIZE. Close it on return or error."
+      "Call F with a private display of SIZE.
+Close it on return or error."
       (let ((d (desktop-open #:size size)))
         (dynamic-wind (lambda () #f) (lambda () (f d)) (lambda () (desktop-close! d)))))
 
@@ -97,11 +108,12 @@
       "Look up ID in STATE; return #f if it is gone."
       (find (lambda (w) (= id (window-id w))) (desktop-windows state)))
     (define (window-drawn? w)
-      "Has the compositor drawn a buffer for W since it mapped?"
+      "Return whether W has been drawn since it mapped."
       (positive? (field w 'drawn)))
     (define (desktop-wait d predicate #:timeout [timeout 10])
-      "Test PREDICATE on snapshots of D until true. Return that value, or fail after TIMEOUT seconds."
-      (let ((end (+ (current-jiffy) (* timeout (jiffies-per-second)))))
+      "Test PREDICATE on snapshots of D until true.
+Return that value, or fail after TIMEOUT seconds."
+      (let ((end (+ (current-jiffy) (exact (ceiling (* timeout (jiffies-per-second)))))))
         (let loop ((state (desktop-state d)))
           (or (predicate state)
               (let ((left (- end (current-jiffy))))
@@ -112,23 +124,26 @@
       "Start a supervised editor on FILE as D's window manager."
       (request d "editor" file))
     (define (desktop-restart-editor! d)
-      "Kill D's supervised editor. The compositor starts another without losing guest windows."
+      "Kill D's supervised editor.
+The compositor starts another without losing guest windows."
       (request d "restart"))
     (define (desktop-resize! d width height)
-      "Request a WIDTH by HEIGHT output on D. Client redraws follow asynchronously."
+      "Request a WIDTH by HEIGHT output on D.
+Client redraws follow asynchronously."
       (request d "resize" width height))
     (define (desktop-layout! d state rectangles)
-      "Place D's windows in STATE order at RECTANGLES, each (x y width height). Reject stale layouts."
+      "Place D's windows in STATE order at RECTANGLES.
+Each is (x y width height). Reject stale layouts."
       (let ((windows (desktop-windows state)))
         (unless (= (length windows) (length rectangles)) (error "One rectangle per window required"))
         (request d "layout" (field state 'layout)
-                 (list->vector (map (lambda (w r) (list->vector (cons (window-id w) r))) windows rectangles)))))
+                 (list->vector (map (lambda (w r) (list->vector (cons (target-id d w) r))) windows rectangles)))))
     (define (desktop-focus! d w)
       "Give D's keyboard focus to the mapped window W."
-      (request d "focus" (window-id w)))
+      (request d "focus" (target-id d w)))
     (define (desktop-click! d w x y)
       "Click at output coordinates X Y on D if the hit is still W."
-      (request d "click" (window-id w) (field w 'layout) x y))
+      (request d "click" (target-id d w) (field w 'layout) x y))
     (define (chord key)
       (let loop ((s key) (mods '()))
         (let ((prefix (and (> (string-length s) 2)
@@ -140,8 +155,10 @@
                                      ("<up>" "Up") ("<down>" "Down")))))
                 (list->vector (reverse (cons (if name (cadr name) s) mods))))))))
     (define (desktop-send-keys! d w keys)
-      "Deliver KEYS such as C-x 2 to W on D. Require current focus and layout. Delivery is not a redraw."
-      (request d "keys" (window-id w) (field w 'layout) (list->vector (map chord (string-split keys " ")))))
-    (define (desktop-look d #:to path)
-      "Capture D to a new PNG at PATH. Return the scene used for that frame."
-      (request d "look" path))))
+      "Deliver KEYS to W on D.
+Require current focus and layout. Delivery is not a redraw."
+      (request d "keys" (target-id d w) (field w 'layout) (list->vector (map chord (string-split keys " ")))))
+    (define (desktop-look d #:to path #:window [window #f])
+      "Capture D to a new PNG at PATH. Return the scene used for that frame.
+With WINDOW, render only its own surface tree, not the whole display."
+      (request d "look" path (if window (target-id d window) 0)))))

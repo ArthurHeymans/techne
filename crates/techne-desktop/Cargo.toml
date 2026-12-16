@@ -10,6 +10,7 @@ description = "Techne's private Wayland display"
 anyhow = "1"
 smithay = { version = "0.7", default-features = false, features = ["wayland_frontend", "desktop", "backend_winit"] }
 serde_json.workspace = true
+rustix.workspace = true
 tempfile.workspace = true
 techne-editor = { path = "../techne-editor" }
 serde = { workspace = true, features = ["derive"] }

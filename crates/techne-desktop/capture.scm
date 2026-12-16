@@ -7,7 +7,13 @@
   (lambda (p) (display ";; A real Wayland client\n(define (greet name) (string-append \"Hello \" name))\n" p)))
 (call-with-headless-desktop
   (lambda (d)
-    (define editor (desktop-launch! d binary (list "window" (at "example.scm"))))
+    ;; An idle display produces no frames. Its wait must time out anyway.
+    (define editor
+      (begin
+        (unless (guard (e ((and (error-object? e) (equal? (error-object-message e) "Desktop wait timed out")) #t))
+                  (desktop-wait d (lambda (_) #f) #:timeout 1))
+          (error "Idle display did not time out"))
+        (desktop-launch! d binary (list "window" (at "example.scm")))))
     (define w (desktop-wait d (lambda (state)
                                 (when (process-exited? editor) (error "editor exited" (process-read-all editor 'stderr)))
                                 (find window-drawn? (desktop-windows state)))))

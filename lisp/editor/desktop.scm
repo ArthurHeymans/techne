@@ -11,9 +11,13 @@
   (find (lambda (entry) (= (view-id v) (view-id (cadr entry)))) (or (sget s 'guests) '())))
 
 (define (desktop-pane s v)
-  "Return the desktop epoch and guest id of V in S, or no fields outside desktop sessions."
+  "Return the desktop epoch and guest id of V in S.
+Outside desktop sessions, return no fields."
   (let ((epoch (sget s 'desktop-epoch)))
-    (if epoch (list epoch (cond ((guest s v) => car) (else 0))) '())))
+    (if epoch
+        (list epoch (cond ((guest s v) => car) (else 0))
+              (or (pair? (sget s 'pending)) (pair? (sget s 'prefix-keys))))
+        '())))
 
 (define (desktop-pane-label s v)
   "Return the mode line for a guest view V of S, or #f for a native view."
@@ -31,7 +35,8 @@
   (for-each (lambda (entry) (show-guest! s entry)) (or (sget s 'guests) '())))
 
 (define (editor-desktop! s state)
-  "Reconcile S with a complete compositor STATE. A missed update needs no replay."
+  "Reconcile S with a complete compositor STATE.
+A missed update needs no replay."
   (let* ((message (string->json state))
          (epoch (dict-ref message "epoch"))
          (apps (map vector->list (vector->list (dict-ref message "apps"))))
@@ -44,13 +49,12 @@
                           (set-session-panes! s (list (make-view (make-document "") "user")) 0))))) old)
       (sset! s 'guests
              (map (lambda (app)
-                    (or (assv (car app) old)
-                        (let ((entry (list (car app) (make-view (make-document "") "user") (cadr app))))
-                          (show-guest! s entry) entry))) apps))
+                    (let ((was (assv (car app) old)))
+                      (if was (list (car app) (cadr was) (cadr app))
+                          (let ((entry (list (car app) (make-view (make-document "") "user") (cadr app))))
+                            (show-guest! s entry) entry)))) apps))
       (let ((focus (dict-ref message "select")))
-        (cond ((equal? focus "next")
-               (sset! s 'focus (modulo (+ (session-focus s) 1) (length (session-panes s)))))
-              ((and (integer? focus) (assv focus (sget s 'guests)))
+        (cond ((and (integer? focus) (assv focus (sget s 'guests)))
                => (lambda (entry)
                     (let ((index (guest-index s entry))) (when index (sset! s 'focus index)))))))
       (sset! s 'desktop-epoch epoch))))

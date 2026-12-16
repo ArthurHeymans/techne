@@ -243,7 +243,7 @@ what the mode line segments say of the buffer."
 (define (pane-display s view)
   "Return what is drawn beside VIEW's text in session S, and its syntax.
 That is (line-numbers eob-marker language word-wrap truncate-lines
-report-pointer), plus the desktop epoch and window id in a desktop session.
+report-pointer), plus the epoch, window id and pending prefix flag on a desktop.
 LANGUAGE the syntax language to colour it by, or #f for none (never
 without `syntax-highlight' or past `syntax-max-size'; the mode's
 `syntax-language' first, then the file's name)."

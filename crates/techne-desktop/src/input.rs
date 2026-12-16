@@ -79,7 +79,7 @@ impl Scene {
     /// never follows this path: it must not be redirected to another client.
     pub fn host_key(&mut self, key: Keycode, state: KeyState) {
         if state == KeyState::Pressed
-            && let Some(base) = self.windows.iter().find(|w| w.base && w.mapped).map(|w| w.id)
+            && let Some(base) = self.windows.iter().find(|w| w.base() && w.mapped).map(|w| w.id)
             && self.focus != Some(base)
         {
             let keyboard = self.seat.get_keyboard().unwrap();
@@ -104,14 +104,10 @@ impl Scene {
             .input::<(), _>(self, key, state, SERIAL_COUNTER.next_serial(), time, |_, _, _| FilterResult::Forward);
     }
     pub fn motion(&mut self, location: Point<f64, Logical>, expected: Option<u64>) -> Result<Option<u64>> {
-        let hit =
-            self.windows.iter().rev().filter(|w| w.mapped && w.visible && w.rect.to_f64().contains((location.x, location.y))).find_map(
-                |w| {
-                    let origin = (w.rect.loc.x, w.rect.loc.y);
-                    under_from_surface_tree(w.surface(), location, origin, WindowSurfaceType::ALL)
-                        .map(|(surface, offset)| (w.id, (surface, offset.to_f64())))
-                },
-            );
+        let hit = self.windows.iter().rev().filter(|w| w.visible() && w.rect.to_f64().contains((location.x, location.y))).find_map(|w| {
+            under_from_surface_tree(w.surface(), location, w.origin(w.rect), WindowSurfaceType::ALL)
+                .map(|(surface, offset)| (w.id, (surface, offset.to_f64())))
+        });
         let id = hit.as_ref().map(|v| v.0);
         ensure!(expected.is_none() || expected == id, "pointer target changed");
         let event = MotionEvent { location, serial: SERIAL_COUNTER.next_serial(), time: self.start.elapsed().as_millis() as u32 };

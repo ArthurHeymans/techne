@@ -2126,7 +2126,7 @@ fn face_table(v: Val<'_>) -> Result<Vec<(String, Style)>, Error> {
 fn display(v: Val<'_>) -> Result<(Display, Option<String>), Error> {
     let fields = list(v)?;
     let (numbers, marker, language, options) = match fields.as_slice() {
-        [numbers, marker, language, options @ ..] if options.len() <= 3 || options.len() == 5 => (*numbers, *marker, *language, options),
+        [numbers, marker, language, options @ ..] if options.len() <= 3 || options.len() == 6 => (*numbers, *marker, *language, options),
         _ => return Err(Error::new("expected (line-numbers eob-marker language [word-wrap [truncate-lines [report-pointer]]])")),
     };
     let line_numbers = match name(numbers).as_deref() {
@@ -2143,7 +2143,11 @@ fn display(v: Val<'_>) -> Result<(Display, Option<String>), Error> {
             truncate_lines: flag(1),
             report_pointer: flag(2),
             desktop: match options {
-                [_, _, _, epoch, id] => Some((usize::from_arg(*epoch)?, usize::from_arg(*id)?)),
+                [_, _, _, epoch, id, pending] => Some(crate::present::DesktopPane {
+                    epoch: usize::from_arg(*epoch)?,
+                    window: usize::from_arg(*id)?,
+                    prefix: !pending.is_false(),
+                }),
                 _ => None,
             },
         },

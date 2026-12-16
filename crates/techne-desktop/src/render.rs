@@ -39,6 +39,20 @@ impl Backend {
         };
         Ok(Self::Headless { renderer: Box::new(renderer), texture: None })
     }
+    /// A window observation never copies a rectangle from the output. Draw
+    /// just the target surface tree, including its own subsurfaces.
+    pub fn isolate(&mut self, s: &Scene, id: u64) -> Result<Pixels> {
+        let w = s.windows.iter().find(|w| w.id == id && w.visible()).context("window not visible")?;
+        let size = w.rect.size;
+        let renderer = match self {
+            Self::Headless { renderer, .. } => renderer.as_mut(),
+            Self::Nested(backend) => backend.renderer(),
+        };
+        let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())?;
+        let mut target = renderer.bind(&mut texture)?;
+        let mapping = paint(s, renderer, &mut target, Transform::Normal, true, Some(id))?.context("no readback")?;
+        readback(renderer, mapping, size, false)
+    }
     pub fn draw(&mut self, s: &mut Scene, read: bool) -> Result<Option<Pixels>> {
         let size = s.size;
         let (renderer, mapping, flip) = match self {
@@ -47,12 +61,12 @@ impl Backend {
                     *texture = Some((size, renderer.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())?));
                 }
                 let mut target = renderer.bind(&mut texture.as_mut().unwrap().1)?;
-                let mapping = paint(s, renderer, &mut target, Transform::Normal, read)?;
+                let mapping = paint(s, renderer, &mut target, Transform::Normal, read, None)?;
                 (renderer.as_mut(), mapping, false)
             }
             Self::Nested(backend) => {
                 let (renderer, mut target) = backend.bind().context("bind host output")?;
-                let pixels = paint(s, renderer, &mut target, Transform::Flipped180, read)?;
+                let pixels = paint(s, renderer, &mut target, Transform::Flipped180, read, None)?;
                 drop(target);
                 backend.submit(None).context("submit host frame")?;
                 (backend.renderer(), pixels, true)
@@ -62,7 +76,7 @@ impl Backend {
         s.frame += 1;
         s.note("frame", s.frame);
         for window in &mut s.windows {
-            if window.mapped && window.visible {
+            if window.visible() {
                 window.drawn = window.commit;
                 send_frames_surface_tree(window.surface(), &s.output, s.start.elapsed(), None, |_, _| Some(s.output.clone()));
             }
@@ -77,22 +91,30 @@ fn paint(
     target: &mut GlesTarget<'_>,
     transform: Transform,
     read: bool,
+    only: Option<u64>,
 ) -> Result<Option<<GlesRenderer as ExportMem>::TextureMapping>> {
     let mut elements = Vec::new();
-    for w in s.windows.iter().rev().filter(|w| w.mapped && w.visible) {
+    let mut size = s.size;
+    for w in s.windows.iter().rev().filter(|w| w.visible() && only.is_none_or(|id| id == w.id)) {
+        let rect = if only.is_some() {
+            size = w.rect.size;
+            Bounds::from_size(size)
+        } else {
+            w.rect
+        };
         let tree: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-            render_elements_from_surface_tree(r, w.surface(), w.rect.loc, 1., 1., Kind::Unspecified);
-        elements.extend(tree.into_iter().filter_map(|e| CropRenderElement::from_element(e, 1., w.rect)));
+            render_elements_from_surface_tree(r, w.surface(), w.origin(rect), 1., 1., Kind::Unspecified);
+        elements.extend(tree.into_iter().filter_map(|e| CropRenderElement::from_element(e, 1., rect)));
     }
-    let damage = [Bounds::from_size(s.size)];
-    let mut frame = r.render(target, s.size, transform)?;
+    let damage = [Bounds::from_size(size)];
+    let mut frame = r.render(target, size, transform)?;
     frame.clear(Color32F::new(0.06, 0.07, 0.09, 1.), &damage)?;
     draw_render_elements(&mut frame, 1., &elements, &damage)?;
     let _ = frame.finish()?;
     if !read {
         return Ok(None);
     }
-    let (w, h) = (s.size.w, s.size.h);
+    let (w, h) = (size.w, size.h);
     let mapping = r.copy_framebuffer(target, Rectangle::from_size((w, h).into()), Fourcc::Abgr8888)?;
     Ok(Some(mapping))
 }

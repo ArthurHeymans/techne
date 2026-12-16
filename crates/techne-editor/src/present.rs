@@ -265,7 +265,14 @@ pub struct Display {
     /// A desktop policy epoch and the window occupying the text area,
     /// or zero for a native pane. Absent outside desktop sessions.
     #[serde(default)]
-    pub desktop: Option<(usize, usize)>,
+    pub desktop: Option<DesktopPane>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DesktopPane {
+    pub epoch: usize,
+    pub window: usize,
+    pub prefix: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]

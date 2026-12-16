@@ -17,7 +17,7 @@ pub enum Command {
     Editor(String),
     Restart,
     Next(u64, u64),
-    Look(String),
+    Look(String, u64),
     Resize(i32, i32),
     Focus(u64),
     Keys(u64, u64, Vec<Vec<String>>),
@@ -56,16 +56,20 @@ fn serve(tx: Sender<Request>, ready: Value) -> Result<()> {
     let mut stdout = io::stdout().lock();
     writeln!(stdout, "{ready}")?;
     loop {
-        let mut line = String::new();
-        if stdin.by_ref().take(65536).read_line(&mut line)? == 0 {
+        let mut line = Vec::new();
+        if stdin.by_ref().take(65536).read_until(b'\n', &mut line)? == 0 {
             return Ok(());
         }
-        anyhow::ensure!(line.ends_with('\n'), "request too long");
-        let Ok(cmd) = serde_json::from_str::<Command>(&line) else {
+        if !line.ends_with(b"\n") {
+            stdin.skip_until(b'\n')?;
+            writeln!(stdout, "{}", json!({"error":"request too long"}))?;
+            continue;
+        }
+        let Ok(cmd) = serde_json::from_slice::<Command>(&line) else {
             writeln!(stdout, "{}", json!({"error":"invalid desktop request"}))?;
             continue;
         };
-        let path = if let Command::Look(ref path) = cmd { Some(path.clone()) } else { None };
+        let path = if let Command::Look(ref path, _) = cmd { Some(path.clone()) } else { None };
         let (reply, rx) = mpsc::channel();
         if tx.send(Request { cmd, reply }).is_err() {
             return Ok(());
@@ -79,6 +83,7 @@ fn serve(tx: Sender<Request>, ready: Value) -> Result<()> {
                     file.write_all(&png)?;
                     file.persist_noclobber(&path)?;
                     data["screenshot"] = json!(path);
+                    data["pixels"] = json!([pixels.width, pixels.height]);
                 }
                 Ok(data)
             })

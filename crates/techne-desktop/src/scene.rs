@@ -44,22 +44,54 @@ pub fn size(w: i32, h: i32) -> Result<Extent> {
 }
 
 #[derive(Default)]
-pub struct ClientState(CompositorClientState);
+pub struct ClientState {
+    compositor: CompositorClientState,
+    canvas: std::sync::atomic::AtomicBool,
+}
+impl ClientState {
+    pub fn editor() -> Self {
+        Self { canvas: true.into(), ..Self::default() }
+    }
+}
 impl ClientData for ClientState {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placement {
+    Canvas,
+    Fullscreen,
+    Tile,
+    Hidden,
+}
 
 pub struct Window {
     pub top: ToplevelSurface,
     pub rect: Bounds,
     pub id: u64,
     pub mapped: bool,
-    pub visible: bool,
-    pub base: bool,
+    pub placement: Placement,
     pub commit: u64,
     pub drawn: u64,
 }
 impl Window {
+    pub fn base(&self) -> bool {
+        self.placement == Placement::Canvas
+    }
+    pub fn visible(&self) -> bool {
+        self.mapped && self.placement != Placement::Hidden
+    }
     pub fn surface(&self) -> &WlSurface {
         self.top.wl_surface()
+    }
+    /// A tile places the window geometry, not the top left of an optional
+    /// drop shadow. Convert that location to the surface tree's origin for
+    /// both rendering and hit testing. This output is at unit scale.
+    pub fn origin(&self, rect: Bounds) -> (i32, i32) {
+        use smithay::{desktop::utils::bbox_from_surface_tree, wayland::shell::xdg::SurfaceCachedState};
+        let bbox = bbox_from_surface_tree(self.surface(), (0, 0));
+        let geometry = with_states(self.surface(), |states| states.cached_state.get::<SurfaceCachedState>().current().geometry)
+            .and_then(|geo| geo.intersection(bbox))
+            .unwrap_or(bbox);
+        (rect.loc.x.saturating_sub(geometry.loc.x), rect.loc.y.saturating_sub(geometry.loc.y))
     }
     pub fn label(&self) -> String {
         with_states(self.surface(), |s| {
@@ -67,14 +99,14 @@ impl Window {
                 .get::<XdgToplevelSurfaceData>()
                 .and_then(|a| a.lock().ok()?.app_id.as_ref().map(|s| s.chars().filter(|c| !c.is_control()).take(128).collect::<String>()))
         })
-        .unwrap_or_else(|| if self.base { "techne" } else { "Application" }.into())
+        .unwrap_or_else(|| if self.base() { "techne" } else { "Application" }.into())
     }
     fn info(&self, layout: u64) -> Value {
         let r = self.rect;
         let app = self.label();
         let buffer = with_renderer_surface_state(self.surface(), |st| st.surface_size().map(|size| [size.w, size.h])).flatten();
         json!({"id":self.id, "app":app, "rect":[r.loc.x,r.loc.y,r.size.w,r.size.h], "buffer":buffer,
-               "base":self.base, "visible":self.visible && self.mapped,
+               "base":self.base(), "visible":self.visible(),
                "mapped":self.mapped, "commit":self.commit, "drawn":self.drawn, "layout":layout})
     }
     pub fn configure(&self, active: bool) {
@@ -84,6 +116,12 @@ impl Window {
                 s.states.set(State::Activated);
             } else {
                 s.states.unset(State::Activated);
+            }
+            if self.placement == Placement::Tile {
+                s.states.unset(State::Maximized);
+                for edge in [State::TiledTop, State::TiledRight, State::TiledBottom, State::TiledLeft] {
+                    s.states.set(edge);
+                }
             }
             s.size = Some((size.w, size.h).into());
         });
@@ -110,7 +148,7 @@ pub struct Scene {
     pub frame: u64,
     history: VecDeque<Value>,
     pub focus: Option<u64>,
-    pub editor_pid: Option<u32>,
+    pub managed: bool,
     pub applied_epoch: Option<u64>,
     pub select: Option<u64>,
     layout: u64,
@@ -147,11 +185,15 @@ impl Scene {
             frame: 0,
             history: VecDeque::new(),
             focus: None,
-            editor_pid: None,
+            managed: false,
             applied_epoch: None,
             select: None,
             layout: 0,
         })
+    }
+    pub fn connect_editor(&mut self, stream: std::os::unix::net::UnixStream) -> Result<()> {
+        self.dh.insert_client(stream, std::sync::Arc::new(ClientState::editor()))?;
+        Ok(())
     }
     pub fn note(&mut self, kind: &str, id: u64) {
         self.seq += 1;
@@ -177,7 +219,7 @@ impl Scene {
         self.output.change_current_state(Some(mode), None, None, None);
         self.output.set_preferred(mode);
         for w in &mut self.windows {
-            if w.rect == Bounds::from_size(self.size) {
+            if matches!(w.placement, Placement::Canvas | Placement::Fullscreen) {
                 w.rect = Bounds::from_size(new);
                 w.configure(Some(w.id) == self.focus);
             }
@@ -191,7 +233,7 @@ impl Scene {
         match *cmd {
             Command::Resize(w, h) => self.resize(size(w, h)?),
             Command::Focus(id) => {
-                ensure!(self.windows.iter().any(|w| w.id == id && w.mapped && w.visible), "window is not visible");
+                ensure!(self.windows.iter().any(|w| w.id == id && w.visible()), "window is not visible");
                 self.select_window(id);
             }
             Command::Keys(id, generation, ref keys) => {
@@ -212,6 +254,7 @@ impl Scene {
                     );
                 }
                 for (&(_, x, y, w, h), win) in tiles.iter().zip(&mut self.windows) {
+                    win.placement = Placement::Tile;
                     win.rect = Bounds::new((x, y).into(), (w, h).into());
                     win.configure(Some(win.id) == self.focus);
                 }
@@ -229,8 +272,8 @@ impl Scene {
             self.layout += 1;
             self.note("destroy", 0);
         }
-        if !self.windows.iter().any(|w| Some(w.id) == self.focus && w.mapped && w.visible) {
-            let target = self.windows.iter().rev().find(|w| w.mapped && w.visible).map(|w| w.id);
+        if !self.windows.iter().any(|w| Some(w.id) == self.focus && w.visible()) {
+            let target = self.windows.iter().rev().find(|w| w.visible()).map(|w| w.id);
             self.focus(target);
         }
     }
@@ -259,7 +302,7 @@ impl CompositorHandler for Scene {
         &mut self.compositor
     }
     fn client_compositor_state<'a>(&self, c: &'a Client) -> &'a CompositorClientState {
-        &c.get_data::<ClientState>().unwrap().0
+        &c.get_data::<ClientState>().unwrap().compositor
     }
     fn commit(&mut self, s: &WlSurface) {
         on_commit_buffer_handler::<Self>(s);
@@ -302,9 +345,16 @@ impl XdgShellHandler for Scene {
         });
         self.layout += 1;
         self.note("create", self.seq + 1);
-        let base = self.editor_pid.is_some_and(|pid| {
-            top.wl_surface().client().and_then(|c| c.get_credentials(&self.dh).ok()).is_some_and(|cred| cred.pid as u32 == pid)
+        // Only the first toplevel on the inherited connection is a canvas.
+        let base = top.wl_surface().client().is_some_and(|client| {
+            client.get_data::<ClientState>().is_some_and(|state| state.canvas.swap(false, std::sync::atomic::Ordering::Relaxed))
         });
+        // Bound both the inventory datagram and the work of placing it.
+        // Leave a slot for a replacement editor even at the guest limit.
+        if !base && self.windows.iter().filter(|w| !w.base()).count() >= 64 {
+            top.send_close();
+            return;
+        }
         let w = Window {
             top,
             rect: Bounds::from_size(self.size),
@@ -312,8 +362,13 @@ impl XdgShellHandler for Scene {
             mapped: false,
             commit: 0,
             drawn: 0,
-            base,
-            visible: base || self.editor_pid.is_none(),
+            placement: if base {
+                Placement::Canvas
+            } else if self.managed {
+                Placement::Hidden
+            } else {
+                Placement::Fullscreen
+            },
         };
         if base {
             self.windows.insert(0, w);

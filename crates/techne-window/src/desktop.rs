@@ -45,14 +45,17 @@ impl Link {
         }
     }
     pub fn place(&mut self, snap: &Snapshot, shown: &[Shown], pad: f32) {
-        let Some((epoch, mut focus)) = snap.panes.get(snap.focus).and_then(|p| p.display.desktop) else { return };
-        if snap.minibuffer.is_some() || !snap.key_hints.is_empty() {
+        let Some(active) = snap.panes.get(snap.focus).and_then(|p| p.display.desktop) else { return };
+        let epoch = active.epoch;
+        let mut focus = active.window;
+        if active.prefix || snap.minibuffer.is_some() || !snap.key_hints.is_empty() {
             focus = 0;
         }
         let mut tiles = Vec::new();
         for (pane, shown) in snap.panes.iter().zip(shown) {
-            let Some((e, id)) = pane.display.desktop else { return };
-            if e != epoch {
+            let Some(place) = pane.display.desktop else { return };
+            let id = place.window;
+            if place.epoch != epoch {
                 return;
             }
             if id == 0 {
@@ -63,8 +66,13 @@ impl Link {
                 tiles.push((id, (a.left + pad).round() as i32, a.top.round() as i32, a.width.floor() as i32, a.text.floor() as i32));
             }
         }
+        if !tiles.iter().any(|tile| tile.0 == focus) {
+            focus = 0;
+        }
         let bytes = serde_json::to_vec(&(epoch, focus, tiles)).unwrap();
-        if bytes != self.last && self.socket.send(&bytes).is_ok() {
+        // A prefix may have entered and left command mode between two
+        // draws. Reassert focus on an input answer even for unchanged tiles.
+        if (bytes != self.last || !snap.answers.is_empty()) && self.socket.send(&bytes).is_ok() {
             self.last = bytes;
         }
     }

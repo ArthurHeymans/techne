@@ -29,7 +29,11 @@ pub fn handle(s: &mut Scene, event: WinitEvent) -> Result<bool> {
     match event {
         WinitEvent::CloseRequested => return Ok(false),
         WinitEvent::Redraw => s.dirty = true,
-        WinitEvent::Resized { size, .. } if !size.is_empty() => s.resize(scene::size(size.w, size.h)?),
+        WinitEvent::Resized { size, .. } => {
+            if let Ok(valid) = scene::size(size.w, size.h) {
+                s.resize(valid);
+            }
+        }
         WinitEvent::Focus(false) => {
             for k in s.seat.get_keyboard().unwrap().pressed_keys() {
                 s.key(k, KeyState::Released);
@@ -63,6 +67,9 @@ pub fn handle(s: &mut Scene, event: WinitEvent) -> Result<bool> {
                     }
                 }
                 let pointer = s.seat.get_pointer().unwrap();
+                if !pointer.is_grabbed() {
+                    s.motion(pointer.current_location(), None)?;
+                }
                 pointer.axis(s, frame);
                 pointer.frame(s);
             }

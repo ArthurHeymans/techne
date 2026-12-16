@@ -39,6 +39,16 @@ struct Wake {
     input: Vec<smithay::backend::winit::WinitEvent>,
 }
 
+/// The application passed after `--` belongs to the whole nested session,
+/// not to an incarnation of the editor. Reap even non-Wayland commands.
+struct Guest(std::process::Child);
+impl Drop for Guest {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 fn run(args: &[String]) -> Result<()> {
     const USAGE: &str = "usage: techne desktop --nested [FILE] [-- PROGRAM ARG...]\n       techne desktop --headless WIDTH HEIGHT (controlled by (techne desktop))";
     let (mode, size, start) = match args {
@@ -74,7 +84,7 @@ fn run(args: &[String]) -> Result<()> {
     if let Some((file, program)) = start {
         supervisor = Some(Supervisor::spawn(dir.path(), file.map(Into::into), &handle, &mut scene)?);
         if let Some([name, args @ ..]) = program {
-            guest = Some(supervisor::client(dir.path(), name).args(args).spawn()?);
+            guest = Some(Guest(supervisor::client(dir.path(), name).args(args).spawn()?));
         }
     } else {
         let (tx, rx) = channel::channel();
@@ -107,7 +117,7 @@ fn run(args: &[String]) -> Result<()> {
             }
         }
         if let Some(process) = &mut guest
-            && process.try_wait()?.is_some()
+            && process.0.try_wait()?.is_some()
         {
             guest = None;
         }
@@ -121,7 +131,11 @@ fn run(args: &[String]) -> Result<()> {
             next_frame = Instant::now() + Duration::from_millis(16);
         }
         if waiting.as_ref().is_some_and(|(seq, deadline, _)| scene.seq != *seq || Instant::now() >= *deadline) {
-            wake.control = waiting.take().map(|w| w.2);
+            // A deadline is a reply too. Re-dispatching Next here would arm
+            // the same wait forever on an idle display.
+            if let Some((_, _, req)) = waiting.take() {
+                req.answer(Ok(scene.state()), None);
+            }
         }
         if let Some(req) = wake.control.take() {
             match req.cmd {
@@ -136,15 +150,24 @@ fn run(args: &[String]) -> Result<()> {
                     });
                     req.answer(result, None);
                 }
-                Command::Restart if supervisor.is_some() => {
-                    let result = supervisor.as_mut().unwrap().restart().map(|()| scene.state());
+                Command::Restart => {
+                    let result = supervisor
+                        .as_mut()
+                        .ok_or_else(|| anyhow::anyhow!("no supervised editor"))
+                        .and_then(Supervisor::restart)
+                        .map(|()| scene.state());
                     req.answer(result, None);
                 }
-                Command::Editor(_) | Command::Restart => req.answer(Err(anyhow::anyhow!("no such editor transition")), None),
+                Command::Editor(_) => req.answer(Err(anyhow::anyhow!("editor already running")), None),
                 Command::Layout(..) if supervisor.is_some() => req.answer(Err(anyhow::anyhow!("editor owns layout")), None),
-                Command::Look(_) => {
-                    let pixels = renderer.draw(&mut scene, true)?;
-                    req.answer(Ok(scene.state()), pixels);
+                Command::Look(_, id) => {
+                    let capture = renderer
+                        .draw(&mut scene, id == 0)
+                        .and_then(|pixels| if id == 0 { Ok(pixels) } else { renderer.isolate(&scene, id).map(Some) });
+                    match capture {
+                        Ok(image) => req.answer(Ok(scene.state()), image),
+                        Err(e) => req.answer(Err(e), None),
+                    }
                 }
 
                 Command::Resize(..) if matches!(renderer, render::Backend::Nested(_)) => {
