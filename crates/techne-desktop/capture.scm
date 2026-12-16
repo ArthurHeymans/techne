@@ -13,6 +13,18 @@
         (unless (guard (e ((and (error-object? e) (equal? (error-object-message e) "Desktop wait timed out")) #t))
                   (desktop-wait d (lambda (_) #f) #:timeout 1))
           (error "Idle display did not time out"))
+        ;; Cancel a task while it waits on the idle display. Its Next reply
+        ;; must not be mistaken for the parent's subsequent capture.
+        (let* ((checked (make-channel 1))
+               (waiter (spawn (lambda () (desktop-wait d (lambda (_) (channel-send checked #t) #f))))))
+          (channel-recv checked)
+          (yield)
+          (task-cancel waiter)
+          (guard (e ((equal? (error-object-message e) "task cancelled") #t)) (task-join waiter))
+          (channel-close checked)
+          (let ((look (desktop-look d #:to (at "after-cancel.png"))))
+            (unless (and (assq 'pixels look) (file-exists? (at "after-cancel.png")))
+              (error "Missing capture after cancellation" look))))
         (desktop-launch! d binary (list "window" (at "example.scm")))))
     (define w (desktop-wait d (lambda (state)
                                 (when (process-exited? editor) (error "editor exited" (process-read-all editor 'stderr)))
