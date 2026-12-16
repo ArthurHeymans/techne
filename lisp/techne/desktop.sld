@@ -106,14 +106,18 @@
               (setting "VK_DRIVER_FILES" "TECHNE_SOFTWARE_VULKAN_DRIVER")
               (setting "FONTCONFIG_FILE" "TECHNE_HEADLESS_FONTCONFIG")))
 
-    (define (desktop-open #:size [size '(1600 1000)] #:nested? [nested? #f] #:parent [parent #f])
+    (define (desktop-open #:outputs [outputs #f] #:size [size '(1600 1000)] #:nested? [nested? #f] #:parent [parent #f])
       "Open a private display of SIZE in pixels.
+OUTPUTS, if given, lists (width height) pairs left to right instead of SIZE.
 Use a host window if NESTED? is true, or nest inside PARENT if supplied.
 Close with desktop-close!."
       (let* ((env (append '(("DISPLAY" . #f) ("WAYLAND_DISPLAY" . #f)
                             ("WAYLAND_SOCKET" . #f) ("SWAYSOCK" . #f)) (software-env)))
              (p (process-spawn (file-truename "/proc/self/exe")
-                              (append (list "desktop" (if (or nested? parent) "--nested-control" "--headless")) (map number->string size))
+                              (append (if outputs
+                                          (list "desktop" "--outputs" (string-join (map (lambda (r) (string-join (map number->string r) "x")) outputs) ","))
+                                          (list "desktop"))
+                                      (list (if (or nested? parent) "--nested-control" "--headless")) (map number->string size))
                               ;; Only a nested backend needs the host runtime directory.
                               ;; With a stale one, older wl_keyboard clients never get
                               ;; their temporary keymap file. Let Smithay use TMPDIR.

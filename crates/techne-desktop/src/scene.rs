@@ -58,18 +58,18 @@ pub fn size(w: i32, h: i32) -> Result<Extent> {
 #[derive(Default)]
 pub struct ClientState {
     compositor: CompositorClientState,
-    canvas: std::sync::atomic::AtomicBool,
+    canvases: std::sync::atomic::AtomicUsize,
 }
 impl ClientState {
-    pub fn editor() -> Self {
-        Self { canvas: true.into(), ..Self::default() }
+    pub fn editor(count: usize) -> Self {
+        Self { canvases: count.into(), ..Self::default() }
     }
 }
 impl ClientData for ClientState {}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Placement {
-    Canvas,
+    Canvas(usize),
     Fullscreen,
     Tile,
     Views { primary: u64, copies: Vec<(u64, Bounds)> },
@@ -114,7 +114,7 @@ pub struct Window {
 }
 impl Window {
     pub fn base(&self) -> bool {
-        self.placement == Placement::Canvas
+        matches!(self.placement, Placement::Canvas(_))
     }
     pub fn visible(&self) -> bool {
         self.mapped && self.placement != Placement::Hidden
@@ -200,7 +200,8 @@ pub struct Scene {
     data: DataDeviceState,
     primary: PrimarySelectionState,
     dh: DisplayHandle,
-    pub output: Output,
+    pub outputs: Vec<(Output, Bounds)>,
+    pub active: usize,
     pub size: Extent,
     pub windows: Vec<Window>,
     pub start: Instant,
@@ -209,6 +210,7 @@ pub struct Scene {
     pub frame: u64,
     history: VecDeque<Value>,
     pub focus: Option<u64>,
+    pub focused_view: Option<u64>,
     pub managed: bool,
     pub applied_epoch: Option<u64>,
     pub select: Option<(u64, Option<u64>)>,
@@ -218,16 +220,23 @@ pub struct Scene {
     layout: u64,
 }
 impl Scene {
-    pub fn new(dh: &DisplayHandle, size: Extent) -> Result<Self> {
-        let output = Output::new(
-            "techne-1".into(),
-            PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "Techne".into(), model: "Virtual".into() },
-        );
-        let mode = Mode { size, refresh: 60_000 };
-        output.change_current_state(Some(mode), None, None, Some((0, 0).into()));
-        output.set_preferred(mode);
+    pub fn new(dh: &DisplayHandle, size: Extent, screens: &[Bounds]) -> Result<Self> {
         OutputManagerState::new_with_xdg_output::<Self>(dh);
-        output.create_global::<Self>(dh);
+        let outputs = screens
+            .iter()
+            .enumerate()
+            .map(|(i, &rect)| {
+                let output = Output::new(
+                    format!("techne-{}", i + 1),
+                    PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "Techne".into(), model: "Virtual".into() },
+                );
+                let mode = Mode { size: rect.size, refresh: 60_000 };
+                output.change_current_state(Some(mode), None, None, Some((rect.loc.x, rect.loc.y).into()));
+                output.set_preferred(mode);
+                output.create_global::<Self>(dh);
+                (output, rect)
+            })
+            .collect();
         ViewporterState::new::<Self>(dh);
         FractionalScaleManagerState::new::<Self>(dh);
         SinglePixelBufferState::new::<Self>(dh);
@@ -248,7 +257,8 @@ impl Scene {
             data: DataDeviceState::new::<Self>(dh),
             primary: PrimarySelectionState::new::<Self>(dh),
             dh: dh.clone(),
-            output,
+            outputs,
+            active: 0,
             size,
             windows: vec![],
             start: Instant::now(),
@@ -257,6 +267,7 @@ impl Scene {
             frame: 0,
             history: VecDeque::new(),
             focus: None,
+            focused_view: None,
             managed: false,
             applied_epoch: None,
             select: None,
@@ -267,7 +278,7 @@ impl Scene {
         })
     }
     pub fn connect_editor(&mut self, stream: std::os::unix::net::UnixStream) -> Result<()> {
-        self.dh.insert_client(stream, std::sync::Arc::new(ClientState::editor()))?;
+        self.dh.insert_client(stream, std::sync::Arc::new(ClientState::editor(self.outputs.len())))?;
         Ok(())
     }
     pub fn note(&mut self, kind: &str, id: u64) {
@@ -279,6 +290,7 @@ impl Scene {
     }
     pub fn state(&self) -> Value {
         json!({"seq":self.seq, "frame":self.frame, "layout":self.layout, "size":[self.size.w,self.size.h], "policy":self.applied_epoch,
+               "outputs":self.outputs.iter().map(|(_, r)| [r.loc.x, r.loc.y, r.size.w, r.size.h]).collect::<Vec<_>>(), "active":self.active,
                "focus":self.focus, "events":self.history, "windows":self.windows.iter().map(|w|w.info(self.layout)).collect::<Vec<_>>()})
     }
     pub fn relayout(&mut self) {
@@ -286,15 +298,19 @@ impl Scene {
         self.note("layout", self.layout);
         self.dirty = true;
     }
+    pub fn preview(&self, actual: Extent) -> View {
+        View::fit(0, Bounds::from_size(actual), self.size)
+    }
     pub fn resize(&mut self, new: Extent) {
-        if self.size == new {
+        if self.size == new || self.outputs.len() > 1 {
             return;
         }
         let mode = Mode { size: new, refresh: 60_000 };
-        self.output.set_preferred(mode);
-        self.output.change_current_state(Some(mode), None, None, None);
+        self.outputs[0].0.set_preferred(mode);
+        self.outputs[0].0.change_current_state(Some(mode), None, None, None);
+        self.outputs[0].1 = Bounds::from_size(new);
         for w in &mut self.windows {
-            if matches!(w.placement, Placement::Canvas | Placement::Fullscreen) {
+            if matches!(w.placement, Placement::Canvas(_) | Placement::Fullscreen) {
                 w.rect = Bounds::from_size(new);
                 w.configure(Some(w.id) == self.focus);
             }
@@ -306,7 +322,10 @@ impl Scene {
     }
     pub fn execute(&mut self, cmd: &Command) -> Result<Value> {
         match *cmd {
-            Command::Resize(w, h) => self.resize(size(w, h)?),
+            Command::Resize(w, h) => {
+                ensure!(self.outputs.len() == 1, "cannot resize a fixed output layout");
+                self.resize(size(w, h)?);
+            }
             Command::Focus(id) => {
                 ensure!(self.windows.iter().any(|w| w.id == id && w.visible()), "window is not visible");
                 self.select_window(id, None);
@@ -361,13 +380,21 @@ impl Scene {
             self.note("destroy", 0);
         }
         if !self.windows.iter().any(|w| Some(w.id) == self.focus && w.visible()) {
-            let target = self.windows.iter().rev().find(|w| w.visible()).map(|w| w.id);
+            let target = self.canvas(self.active).or_else(|| self.windows.iter().rev().find(|w| w.visible()).map(|w| w.id));
             self.focus(target);
         }
     }
+    pub fn canvas(&self, index: usize) -> Option<u64> {
+        self.windows.iter().find(|w| w.placement == Placement::Canvas(index) && w.mapped).map(|w| w.id)
+    }
     pub fn select_window(&mut self, id: u64, view: Option<u64>) {
-        self.cancel_deferred_keys();
-        if self.focus != Some(id) || view.is_some() {
+        let rect = self.windows.iter().find(|w| w.id == id).map(|w| w.views().find(|v| v.id == view).map_or(w.rect, |v| v.rect));
+        let output = rect.and_then(|r| self.outputs.iter().position(|(_, screen)| screen.contains(r.loc))).unwrap_or(self.active);
+        if self.focus != Some(id) || (view.is_some() && view != self.focused_view) || self.active != output {
+            self.cancel_deferred_keys();
+            self.focused_view = view;
+            self.active = output;
+            self.applied_epoch = None;
             self.select = Some((id, view));
         }
         self.focus(Some(id));
@@ -434,26 +461,40 @@ impl Scene {
     pub fn update_surfaces(&self) {
         use smithay::desktop::utils::output_update;
         for w in &self.windows {
-            let clip = w.rect.intersection(Bounds::from_size(self.size)).filter(|_| w.visible());
-            let overlap = |origin: (i32, i32)| {
-                clip.map(|rect| {
-                    Rectangle::new(
-                        (rect.loc.x.saturating_sub(origin.0), rect.loc.y.saturating_sub(origin.1)).into(),
-                        (rect.size.w, rect.size.h).into(),
-                    )
-                })
-            };
-            output_update(&self.output, overlap(w.origin(w.rect)), w.surface());
             let popups: Vec<_> = PopupManager::popups_for_surface(w.surface()).collect();
+            for (output, bounds) in &self.outputs {
+                // wl_surface.enter/leave refer to client coordinates, even
+                // when only a smaller copy appears on this output.
+                let clip = w
+                    .visible()
+                    .then(|| {
+                        w.views().find_map(|v| {
+                            let part = v.rect.intersection(*bounds)?;
+                            Some(if v.id.is_some() { w.rect } else { part })
+                        })
+                    })
+                    .flatten();
+                let overlap = |origin: (i32, i32)| {
+                    clip.map(|rect| {
+                        Rectangle::new(
+                            (rect.loc.x.saturating_sub(origin.0), rect.loc.y.saturating_sub(origin.1)).into(),
+                            (rect.size.w, rect.size.h).into(),
+                        )
+                    })
+                };
+                output_update(output, overlap(w.origin(w.rect)), w.surface());
+                for (popup, at) in &popups {
+                    let offset = *at - popup.geometry().loc;
+                    output_update(
+                        output,
+                        overlap((w.rect.loc.x.saturating_add(offset.x), w.rect.loc.y.saturating_add(offset.y))),
+                        popup.wl_surface(),
+                    );
+                }
+            }
             // Smithay returns children first. Parent commits trigger another
             // pass, so a submenu follows its parent's acknowledged position.
-            for (popup, at) in popups.into_iter().rev() {
-                let offset = at - popup.geometry().loc;
-                output_update(
-                    &self.output,
-                    overlap((w.rect.loc.x.saturating_add(offset.x), w.rect.loc.y.saturating_add(offset.y))),
-                    popup.wl_surface(),
-                );
+            for (popup, _) in popups.into_iter().rev() {
                 if let PopupKind::Xdg(p) = popup
                     && p.is_initial_configure_sent()
                 {
@@ -526,19 +567,24 @@ impl XdgShellHandler for Scene {
         &mut self.shell
     }
     fn new_toplevel(&mut self, top: ToplevelSurface) {
+        // Only the inherited connection may create an editor canvas.
+        // Winit creates these in output order on one event loop.
+        let canvas = top.wl_surface().client().and_then(|client| {
+            let state = client.get_data::<ClientState>()?;
+            use std::sync::atomic::Ordering::Relaxed;
+            state.canvases.try_update(Relaxed, Relaxed, |n| n.checked_sub(1)).ok().map(|n| self.outputs.len() - n)
+        });
+        let rect = if let Some(i) = canvas { self.outputs[i].1 } else { self.outputs[self.active].1 };
         top.with_pending_state(|s| {
             if self.focus.is_none() {
                 s.states.set(State::Activated);
             }
             s.states.set(State::Maximized);
-            s.size = Some((self.size.w, self.size.h).into());
+            s.size = Some((rect.size.w, rect.size.h).into());
         });
         self.layout += 1;
         self.note("create", self.seq + 1);
-        // Only the first toplevel on the inherited connection is a canvas.
-        let base = top.wl_surface().client().is_some_and(|client| {
-            client.get_data::<ClientState>().is_some_and(|state| state.canvas.swap(false, std::sync::atomic::Ordering::Relaxed))
-        });
+        let base = canvas.is_some();
         // Bound both the inventory datagram and the work of placing it.
         // Leave a slot for a replacement editor even at the guest limit.
         if !base && self.windows.iter().filter(|w| !w.base()).count() >= 64 {
@@ -547,13 +593,13 @@ impl XdgShellHandler for Scene {
         }
         let w = Window {
             tree: smithay::desktop::Window::new_wayland_window(top),
-            rect: Bounds::from_size(self.size),
+            rect,
             id: self.seq,
             mapped: false,
             commit: 0,
             drawn: 0,
-            placement: if base {
-                Placement::Canvas
+            placement: if let Some(index) = canvas {
+                Placement::Canvas(index)
             } else if self.managed {
                 Placement::Hidden
             } else {
@@ -626,7 +672,7 @@ impl OutputHandler for Scene {}
 impl FractionalScaleHandler for Scene {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
         // The nested window's host scale is not the scale of its clients.
-        let preferred = self.output.current_scale().fractional_scale();
+        let preferred = self.outputs[self.active].0.current_scale().fractional_scale();
         with_states(&surface, |state| with_fractional_scale(state, |scale| scale.set_preferred_scale(preferred)));
     }
 }

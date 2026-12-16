@@ -23,7 +23,7 @@ pub fn open(handle: &LoopHandle<'_, Wake>, size: Extent) -> Result<(Backend, Ext
     handle.insert_source(events, |ev, _, wake| wake.input.push(ev)).map_err(|e| e.error)?;
     let actual = backend.window_size();
     let initial = accepted_size(backend.window(), actual, size);
-    Ok((Backend::Nested(Box::new(backend)), initial))
+    Ok((Backend::Nested { host: Box::new(backend), preview: None }, initial))
 }
 
 // A window manager can ignore a resize request or apply it asynchronously.
@@ -45,7 +45,7 @@ fn accepted_size(window: &Window, actual: Extent, previous: Extent) -> Extent {
 }
 
 pub fn handle(s: &mut Scene, backend: &Backend, event: WinitEvent) -> Result<bool> {
-    let Backend::Nested(host) = backend else { unreachable!("only a nested output has host events") };
+    let Backend::Nested { host, .. } = backend else { unreachable!("only a nested output has host events") };
     match event {
         WinitEvent::CloseRequested => return Ok(false),
         WinitEvent::Redraw => s.dirty = true,
@@ -62,10 +62,12 @@ pub fn handle(s: &mut Scene, backend: &Backend, event: WinitEvent) -> Result<boo
         WinitEvent::Input(event) => match event {
             InputEvent::Keyboard { event } => s.host_key(event.key_code(), event.state()),
             InputEvent::PointerButton { event } if event.state() == ButtonState::Released => s.button(event.button_code(), event.state()),
-            _ if !backend.ready(s.size) => {}
+            _ if !backend.ready(s) => {}
             InputEvent::PointerMotionAbsolute { event } => {
-                let xy = event.position_transformed((s.size.w, s.size.h).into());
-                s.motion(xy, None)?;
+                let actual = host.window_size();
+                let view = s.preview(actual);
+                let xy = event.position_transformed((actual.w, actual.h).into());
+                s.motion((xy - smithay::utils::Point::from((view.rect.loc.x as f64, view.rect.loc.y as f64))).downscale(view.scale), None)?;
             }
             InputEvent::PointerButton { event } => {
                 if event.state() == ButtonState::Pressed {

@@ -27,7 +27,7 @@ type Tiles = Vec<(u64, u64, i32, i32, i32, i32)>;
 #[derive(serde::Deserialize)]
 #[serde(untagged)]
 enum Request {
-    Place(u64, u64, Tiles),
+    Place(u64, usize, Option<u64>, Tiles),
     Launch(Launch),
 }
 
@@ -52,6 +52,7 @@ pub struct Supervisor {
     selection: Option<(u64, Option<u64>)>,
     sent: Option<Inventory>,
     pending: Option<Pending>,
+    frames: Vec<Option<Tiles>>,
     life: Life,
     notices: std::collections::VecDeque<String>,
 }
@@ -73,7 +74,7 @@ impl Supervisor {
         for name in place.removed {
             cmd.env_remove(name);
         }
-        cmd.args(["window", "--desktop-client"]).stdin(Stdio::from(OwnedFd::from(peer)));
+        cmd.args(["window", "--desktop-client"]).arg(s.outputs.len().to_string()).stdin(Stdio::from(OwnedFd::from(peer)));
         if let Some(path) = &file {
             cmd.arg(std::path::absolute(path)?);
         }
@@ -100,6 +101,7 @@ impl Supervisor {
             selection: None,
             sent: None,
             pending: None,
+            frames: vec![None; s.outputs.len()],
             life: Life::Running { started: Instant::now(), failures: 0 },
             notices: Default::default(),
         })
@@ -150,7 +152,10 @@ impl Supervisor {
             s.note("editor-backoff", self.child.id().into());
             return Ok(true);
         }
-        let Some(base) = s.windows.iter().find(|w| w.base() && w.mapped).map(|w| w.id) else { return Ok(true) };
+        let Some(base) = s.canvas(s.active) else { return Ok(true) };
+        if (0..s.outputs.len()).any(|i| s.canvas(i).is_none()) {
+            return Ok(true);
+        }
         let apps = s.windows.iter().filter(|w| !w.base() && w.mapped).map(|w| (w.id, w.label())).collect();
         let current = Inventory { base, apps, size: s.size };
         for result in guests.results.try_iter() {
@@ -190,7 +195,9 @@ impl Supervisor {
             // Carry failures through superseding layouts until the editor
             // acknowledges the snapshot that contains them.
             let notice = self.pending.take().and_then(|p| p.notice).or_else(|| self.notices.pop_front());
-            let msg = json!({"epoch":self.epoch,"base":base,"apps":current.apps,"select":select,"view":view,"notice":notice});
+            self.frames.fill(None);
+            let msg = json!({"epoch":self.epoch,"base":base,"apps":current.apps,"active":s.active,
+                             "select":select,"view":view,"notice":notice});
             self.sent = Some(current);
             self.pending = Some(Pending { retry: Instant::now(), bytes: serde_json::to_vec(&msg)?, notice });
         }
@@ -209,8 +216,8 @@ impl Supervisor {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) => return Err(e.into()),
             };
-            let (epoch, focus, tiles) = match serde_json::from_slice(&buf[..n]) {
-                Ok(Request::Place(epoch, focus, tiles)) => (epoch, focus, tiles),
+            let (epoch, index, focus, mut tiles) = match serde_json::from_slice(&buf[..n]) {
+                Ok(Request::Place(epoch, index, focus, tiles)) => (epoch, index, focus, tiles),
                 Ok(Request::Launch(launch)) => {
                     if let Err(e) = guests.launch(launch)
                         && self.notices.len() < 64
@@ -224,6 +231,7 @@ impl Supervisor {
             if epoch != self.epoch || tiles.len() > 512 {
                 continue;
             }
+            let Some((_, screen)) = s.outputs.get(index) else { continue };
             let mut placed = std::collections::HashSet::new();
             if !tiles.iter().all(|&(id, view, x, y, w, h)| {
                 placed.insert(view)
@@ -231,19 +239,32 @@ impl Supervisor {
                     && y >= 0
                     && w > 0
                     && h > 0
-                    && x <= s.size.w - w
-                    && y <= s.size.h - h
+                    && x <= screen.size.w - w
+                    && y <= screen.size.h - h
                     && s.windows.iter().any(|win| win.id == id && !win.base() && win.mapped)
             }) {
                 continue;
             }
-            let target = if focus == 0 {
-                base
-            } else if tiles.iter().any(|t| t.0 == focus) {
-                focus
-            } else {
+            let selected = focus.and_then(|view| tiles.iter().find(|t| t.1 == view).map(|t| (t.0, view)));
+            if focus.is_some() && selected.is_none() {
                 continue;
-            };
+            }
+            for (_, _, x, y, _, _) in &mut tiles {
+                *x += screen.loc.x;
+                *y += screen.loc.y;
+            }
+            // Never replay cached keyboard focus: an inactive frame can
+            // redraw while a prefix borrows the active frame's keyboard.
+            if index == s.active {
+                s.focused_view = selected.map(|(_, view)| view);
+                s.focus(Some(selected.map_or(base, |(id, _)| id)));
+            }
+            // Only combine geometry from frames that drew this inventory.
+            self.frames[index] = Some(tiles);
+            if self.frames.iter().any(Option::is_none) {
+                continue;
+            }
+            let tiles = self.frames.iter().flatten().flatten().copied().collect::<Vec<_>>();
             if self.pending.take().is_some() {
                 self.selection = None;
                 s.applied_epoch = Some(epoch);
@@ -269,14 +290,13 @@ impl Supervisor {
                     w.placement = placement;
                     w.rect = rect;
                     if w.visible() {
-                        w.configure(w.id == target);
+                        w.configure(Some(w.id) == s.focus);
                     }
                 }
             }
             if changed {
                 s.relayout();
             }
-            s.focus(Some(target));
         }
         Ok(true)
     }

@@ -14,12 +14,13 @@ use techne_editor::{
 use winit::event_loop::EventLoopProxy;
 
 pub(super) struct Link {
+    index: usize,
     socket: std::sync::Arc<UnixDatagram>,
     state: Option<String>,
     last: Vec<u8>,
 }
 impl Link {
-    pub fn open(proxy: EventLoopProxy<Wake>) -> io::Result<Self> {
+    pub fn open(proxy: EventLoopProxy<Wake>, count: usize) -> io::Result<Self> {
         let socket = UnixDatagram::from(io::stdin().as_fd().try_clone_to_owned()?);
         socket.peer_addr()?;
         socket.set_write_timeout(Some(Duration::from_millis(1)))?;
@@ -27,13 +28,19 @@ impl Link {
         std::thread::Builder::new().name("desktop-events".into()).spawn(move || {
             let mut buf = vec![0; 65536];
             while let Ok(n) = reader.recv(&mut buf) {
-                let Ok(text) = std::str::from_utf8(&buf[..n]) else { break };
-                if proxy.send_event(Wake::Desktop(text.to_owned())).is_err() {
-                    break;
+                let Ok(mut state) = serde_json::from_slice::<serde_json::Value>(&buf[..n]) else { break };
+                for index in 0..count {
+                    state["frame"] = index.into();
+                    if proxy.send_event(Wake::Desktop(index, state.to_string())).is_err() {
+                        return;
+                    }
                 }
             }
         })?;
-        Ok(Self { socket: socket.into(), state: None, last: Vec::new() })
+        Ok(Self { index: 0, socket: socket.into(), state: None, last: Vec::new() })
+    }
+    pub fn frame(&self, index: usize) -> Self {
+        Self { index, socket: self.socket.clone(), state: None, last: Vec::new() }
     }
     pub fn launcher(&self) -> impl Fn(Vec<String>, Option<String>) -> Result<(), String> + Send + Sync + Clone + 'static {
         let socket = self.socket.clone();
@@ -61,10 +68,7 @@ impl Link {
         let output = Rect { x: 0., y: 0., w, h };
         let Some(active) = snap.panes.get(snap.focus).and_then(|p| p.display.desktop) else { return };
         let epoch = active.epoch;
-        let mut focus = active.window;
-        if active.prefix || snap.minibuffer.is_some() || !snap.key_hints.is_empty() {
-            focus = 0;
-        }
+        let editing = active.prefix || snap.minibuffer.is_some() || !snap.key_hints.is_empty();
         let mut tiles = Vec::new();
         for (pane, shown) in snap.panes.iter().zip(shown) {
             let Some(place) = pane.display.desktop else { return };
@@ -81,10 +85,9 @@ impl Link {
                 tiles.push((id, pane.view, r.x as i32, r.y as i32, r.w as i32, r.h as i32));
             }
         }
-        if !tiles.iter().any(|tile| tile.0 == focus) {
-            focus = 0;
-        }
-        let bytes = serde_json::to_vec(&(epoch, focus, tiles)).unwrap();
+        let selected = snap.panes[snap.focus].view;
+        let focus = (!editing && tiles.iter().any(|tile| tile.1 == selected)).then_some(selected);
+        let bytes = serde_json::to_vec(&(epoch, self.index, focus, tiles)).unwrap();
         // A prefix can borrow keyboard focus and return it between draws.
         // Count answers from the entire frame: the final snapshot alone can
         // be an unrelated focus notification with no answers of its own.
