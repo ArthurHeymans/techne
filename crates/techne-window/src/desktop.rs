@@ -1,6 +1,6 @@
 //! The supervised window inherits a private datagram socket as stdin.
 //! Send only the geometry used to draw, never text or editor input.
-use crate::{Wake, screen::Shown};
+use crate::{Wake, layout::Rect, screen::Shown};
 use std::{
     io,
     os::{fd::AsFd, unix::net::UnixDatagram},
@@ -44,7 +44,8 @@ impl Link {
             host.send(Input::Desktop { state: state.clone() });
         }
     }
-    pub fn place(&mut self, snap: &Snapshot, shown: &[Shown], pad: f32) {
+    pub fn place(&mut self, snap: &Snapshot, shown: &[Shown], pad: f32, (w, h): (f32, f32)) {
+        let output = Rect { x: 0., y: 0., w, h };
         let Some(active) = snap.panes.get(snap.focus).and_then(|p| p.display.desktop) else { return };
         let epoch = active.epoch;
         let mut focus = active.window;
@@ -62,8 +63,9 @@ impl Link {
                 continue;
             }
             let a = shown.area;
-            if a.width >= 1. && a.text >= 1. {
-                tiles.push((id, (a.left + pad).round() as i32, a.top.round() as i32, a.width.floor() as i32, a.text.floor() as i32));
+            let tile = Rect { x: (a.left + pad).round(), y: a.top.round(), w: a.width.floor(), h: a.text.floor() };
+            if let Some(r) = tile.intersect(output) {
+                tiles.push((id, r.x as i32, r.y as i32, r.w as i32, r.h as i32));
             }
         }
         if !tiles.iter().any(|tile| tile.0 == focus) {

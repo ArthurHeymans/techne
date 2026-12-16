@@ -40,5 +40,17 @@
                                         (any (lambda (e) (and (> (car e) before) (equal? (cadr e) "focus")
                                                               (not (= id (caddr e))))) (field s 'events))))))
       (host-keys "C-x o")
-      (desktop-wait d (lambda (s) (not (in-guest? s))))))
+      (desktop-wait d (lambda (s) (not (in-guest? s))))
+      ;; Make Foot the sole pane. A host narrower than the editor padding
+      ;; leaves it no drawable pixels. The placement must still be accepted.
+      (host-keys "C-x o")
+      (desktop-wait d in-guest?)
+      (host-keys "C-x 1")
+      (desktop-wait d (lambda (s) (and (in-guest? s) (< (car (field (desktop-window s id) 'rect)) 20))))
+      (desktop-resize! outer 4 400)
+      (desktop-wait d (lambda (s) (and (equal? (field s 'size) '(4 400)) (field s 'policy)
+                                      (not (field (desktop-window s id) 'visible)))))
+      (desktop-resize! outer 900 600)
+      (desktop-wait d (lambda (s) (and (equal? (field s 'size) '(900 600)) (field s 'policy)
+                                      (field (desktop-window s id) 'visible))))))
     (lambda () (desktop-close! d)))))
