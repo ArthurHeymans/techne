@@ -33,10 +33,13 @@
               (not (regexp-search '(: "/nvidia" eos) driver))))
           nodes)))
 
-;; On NixOS with NVIDIA's EGL installed next to Mesa's, sway must use
-;; Mesa's for the render node.
-(define mesa-egl "/run/opengl-driver/share/glvnd/egl_vendor.d/50_mesa.json")
-(define egl (if (file-exists? mesa-egl) `(("__EGL_VENDOR_LIBRARY_FILENAMES" . ,mesa-egl)) '()))
+;; Prefer the render node's Mesa on NixOS. On CI there is no system
+;; vendor directory. Even with Sway on pixman, a nested compositor needs
+;; the window shell's Mesa EGL vendor to create its host surface.
+(define system-egl "/run/opengl-driver/share/glvnd/egl_vendor.d/50_mesa.json")
+(define mesa-egl
+  (if (file-exists? system-egl) system-egl (get-environment-variable "TECHNE_SOFTWARE_EGL_DRIVER")))
+(define egl (if mesa-egl `(("__EGL_VENDOR_LIBRARY_FILENAMES" . ,mesa-egl)) '()))
 
 ;; Nothing from the desktop's session.
 (define desktop '(("WAYLAND_DISPLAY" . #f) ("DISPLAY" . #f) ("SWAYSOCK" . #f)))
