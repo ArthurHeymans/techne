@@ -5,8 +5,8 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use smithay::{
     backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
-    delegate_compositor, delegate_data_device, delegate_fractional_scale, delegate_output, delegate_seat, delegate_shm,
-    delegate_single_pixel_buffer, delegate_viewporter, delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_compositor, delegate_data_device, delegate_fractional_scale, delegate_output, delegate_primary_selection, delegate_seat,
+    delegate_shm, delegate_single_pixel_buffer, delegate_viewporter, delegate_xdg_decoration, delegate_xdg_shell,
     input::{Seat, SeatHandler, SeatState, pointer::CursorImageStatus},
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
@@ -26,8 +26,9 @@ use smithay::{
         fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState, with_fractional_scale},
         output::{OutputHandler, OutputManagerState},
         selection::{
-            SelectionHandler,
+            SelectionHandler, SelectionSource, SelectionTarget,
             data_device::{ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler, set_data_device_focus},
+            primary_selection::{PrimarySelectionHandler, PrimarySelectionState, set_primary_focus},
         },
         shell::xdg::{
             PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData,
@@ -142,6 +143,7 @@ pub struct Scene {
     seats: SeatState<Self>,
     pub seat: Seat<Self>,
     data: DataDeviceState,
+    primary: PrimarySelectionState,
     dh: DisplayHandle,
     pub output: Output,
     pub size: Extent,
@@ -183,6 +185,7 @@ impl Scene {
             seats,
             seat,
             data: DataDeviceState::new::<Self>(dh),
+            primary: PrimarySelectionState::new::<Self>(dh),
             dh: dh.clone(),
             output,
             size,
@@ -433,12 +436,29 @@ impl SeatHandler for Scene {
         &mut self.seats
     }
     fn focus_changed(&mut self, seat: &Seat<Self>, target: Option<&WlSurface>) {
-        set_data_device_focus(&self.dh, seat, target.and_then(Resource::client));
+        let client = target.and_then(Resource::client);
+        set_data_device_focus(&self.dh, seat, client.clone());
+        set_primary_focus(&self.dh, seat, client);
     }
     fn cursor_image(&mut self, _: &Seat<Self>, _: CursorImageStatus) {}
 }
 impl SelectionHandler for Scene {
     type SelectionUserData = ();
+    fn new_selection(&mut self, target: SelectionTarget, _: Option<SelectionSource>, _: Seat<Self>) {
+        // Observe the offer change, never the clipboard contents.
+        self.note(
+            match target {
+                SelectionTarget::Primary => "primary",
+                SelectionTarget::Clipboard => "clipboard",
+            },
+            self.focus.unwrap_or_default(),
+        );
+    }
+}
+impl PrimarySelectionHandler for Scene {
+    fn primary_selection_state(&self) -> &PrimarySelectionState {
+        &self.primary
+    }
 }
 impl DataDeviceHandler for Scene {
     fn data_device_state(&self) -> &DataDeviceState {
@@ -459,3 +479,4 @@ delegate_single_pixel_buffer!(Scene);
 delegate_seat!(Scene);
 delegate_shm!(Scene);
 delegate_data_device!(Scene);
+delegate_primary_selection!(Scene);

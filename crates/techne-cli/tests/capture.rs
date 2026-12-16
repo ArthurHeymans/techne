@@ -41,6 +41,12 @@ fn output_protocols_follow_a_resize() {
 
 #[cfg(feature = "desktop")]
 #[test]
+fn primary_selection_reaches_a_second_client() {
+    desktop_scenario("selection");
+}
+
+#[cfg(feature = "desktop")]
+#[test]
 #[ignore = "needs headless sway and grim"]
 fn nested_readback_agrees_with_host() {
     let (_temp, dir) = desktop_scenario("nested");

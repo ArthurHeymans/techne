@@ -114,7 +114,11 @@ Close with desktop-close!."
                             ("WAYLAND_SOCKET" . #f) ("SWAYSOCK" . #f)) (software-env)))
              (p (process-spawn (file-truename "/proc/self/exe")
                               (append (list "desktop" (if (or nested? parent) "--nested-control" "--headless")) (map number->string size))
-                              #:environment (cond (parent (desktop-environment parent)) (nested? '()) (else env)))))
+                              ;; Only a nested backend needs the host runtime directory.
+                              ;; With a stale one, older wl_keyboard clients never get
+                              ;; their temporary keymap file. Let Smithay use TMPDIR.
+                              #:environment (cond (parent (desktop-environment parent)) (nested? '())
+                                                  (else (cons '("XDG_RUNTIME_DIR" . #f) env))))))
         (guard (e (#t (process-kill p) (process-wait p) (raise e)))
           (let ((dir (dict-ref (receive-reply p) "runtime")) (inbox (make-channel)))
             (make-desktop p (append env `(("XDG_RUNTIME_DIR" . ,dir) ("WAYLAND_DISPLAY" . "wayland-0")))
