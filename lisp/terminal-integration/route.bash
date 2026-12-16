@@ -23,10 +23,13 @@ esac
 declare -A mounted=()
 dirs=()
 cleanup() {
-    local dir
+    local dir failure
     for dir in "${dirs[@]}"; do
-        if mountpoint -q -- "$dir"; then
-            fusermount3 -uz -- "$dir" || continue
+        # On Ctrl-C, SSHFS can unmount between the probe and fusermount3.
+        # Only skip removal if the mount is still there.
+        if mountpoint -q -- "$dir" && ! failure=$(fusermount3 -uz -- "$dir" 2>&1) && mountpoint -q -- "$dir"; then
+            printf '%s\n' "$failure" >&2
+            continue
         fi
         rmdir -- "$dir" || :
     done
