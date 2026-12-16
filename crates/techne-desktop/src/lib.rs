@@ -2,6 +2,7 @@
 //! stdin/stdout. Clients get only the Wayland socket, not a control socket.
 mod control;
 mod input;
+mod nested;
 mod render;
 mod scene;
 
@@ -33,21 +34,22 @@ pub fn main(args: Vec<String>) -> ExitCode {
 struct Wake {
     control: Option<Request>,
     closed: bool,
+    input: Vec<smithay::backend::winit::WinitEvent>,
 }
 
 fn run(args: &[String]) -> Result<()> {
     let [mode, width, height] = args else { bail!("usage: techne desktop --headless WIDTH HEIGHT (controlled by (techne desktop))") };
-    if mode != "--headless" {
-        bail!("expected --headless")
+    if mode != "--headless" && mode != "--nested-control" {
+        bail!("expected --headless or --nested-control")
     }
     let size = scene::size(width.parse()?, height.parse()?)?;
     let dir = tempfile::Builder::new().prefix("techne-desktop-").tempdir()?;
     let socket = ListeningSocket::bind_absolute(dir.path().join("wayland-0"))?;
     let mut display = Display::<Scene>::new()?;
-    let mut scene = Scene::new(&display.handle(), size)?;
-    let mut renderer = render::Backend::headless()?;
     let mut events = EventLoop::<Wake>::try_new()?;
     let handle = events.handle();
+    let (mut renderer, size) = if mode == "--headless" { (render::Backend::headless()?, size) } else { nested::open(&handle, size)? };
+    let mut scene = Scene::new(&display.handle(), size)?;
     // Keep ownership of the display in this loop. No mutable aliases to
     // Wayland state, even in event callbacks.
     for fd in [socket.as_fd(), display.as_fd()] {
@@ -75,6 +77,11 @@ fn run(args: &[String]) -> Result<()> {
         }
         display.dispatch_clients(&mut scene)?;
         scene.refresh();
+        for event in wake.input.drain(..) {
+            if !nested::handle(&mut scene, event)? {
+                return Ok(());
+            }
+        }
         if scene.dirty && Instant::now() >= next_frame {
             renderer.draw(&mut scene, false)?;
             next_frame = Instant::now() + Duration::from_millis(16);
@@ -92,6 +99,9 @@ fn run(args: &[String]) -> Result<()> {
                     req.answer(Ok(scene.state()), pixels);
                 }
 
+                Command::Resize(..) if matches!(renderer, render::Backend::Nested(_)) => {
+                    req.answer(Err(anyhow::anyhow!("resize the host window")), None)
+                }
                 _ => req.answer(scene.execute(&req.cmd), None),
             }
         }

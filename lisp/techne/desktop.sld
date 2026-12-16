@@ -53,13 +53,13 @@
               (setting "VK_DRIVER_FILES" "TECHNE_SOFTWARE_VULKAN_DRIVER")
               (setting "FONTCONFIG_FILE" "TECHNE_HEADLESS_FONTCONFIG")))
 
-    (define (desktop-open #:size [size '(1600 1000)])
-      "Open a private headless display of SIZE in pixels. Close with desktop-close!."
+    (define (desktop-open #:size [size '(1600 1000)] #:nested? [nested? #f])
+      "Open a private display of SIZE in pixels, headless unless NESTED?. Close with desktop-close!."
       (let* ((env (append '(("DISPLAY" . #f) ("WAYLAND_DISPLAY" . #f)
                             ("WAYLAND_SOCKET" . #f) ("SWAYSOCK" . #f)) (software-env)))
              (p (process-spawn (file-truename "/proc/self/exe")
-                              (append '("desktop" "--headless") (map number->string size))
-                              #:environment env)))
+                              (append (list "desktop" (if nested? "--nested-control" "--headless")) (map number->string size))
+                              #:environment (if nested? (quote ()) env))))
         (guard (e (#t (process-kill p) (raise e)))
           (let ((dir (dict-ref (receive-reply p) "runtime")))
             (make-desktop p (append env `(("XDG_RUNTIME_DIR" . ,dir) ("WAYLAND_DISPLAY" . "wayland-0"))) '())))))
