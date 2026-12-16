@@ -30,6 +30,12 @@ pub enum Backend {
     Nested(Box<WinitGraphicsBackend<GlesRenderer>>),
 }
 impl Backend {
+    pub fn ready(&self, size: Extent) -> bool {
+        match self {
+            Self::Headless { .. } => true,
+            Self::Nested(host) => host.window_size() == size,
+        }
+    }
     pub fn headless() -> Result<Self> {
         // SAFETY: no native display pointers. The context is new, owned only
         // by this renderer and used exclusively on the dispatch thread.

@@ -101,7 +101,8 @@ fn run(args: &[String]) -> Result<()> {
     let mut waiting: Option<(u64, Instant, Request)> = None;
     loop {
         let reap = supervisor.as_ref().map(|_| Instant::now() + Duration::from_millis(200));
-        let deadline = scene.dirty.then_some(next_frame).into_iter().chain(waiting.as_ref().map(|w| w.1)).chain(reap).min();
+        let redraw = (scene.dirty && renderer.ready(scene.size)).then_some(next_frame);
+        let deadline = redraw.into_iter().chain(waiting.as_ref().map(|w| w.1)).chain(reap).min();
         events.dispatch(deadline.map(|d| d.saturating_duration_since(Instant::now())), &mut wake)?;
         if wake.closed {
             return Ok(());
@@ -112,7 +113,7 @@ fn run(args: &[String]) -> Result<()> {
         display.dispatch_clients(&mut scene)?;
         scene.refresh();
         for event in wake.input.drain(..) {
-            if !nested::handle(&mut scene, event)? {
+            if !nested::handle(&mut scene, &renderer, event)? {
                 return Ok(());
             }
         }
@@ -126,7 +127,7 @@ fn run(args: &[String]) -> Result<()> {
         {
             return Ok(());
         }
-        if scene.dirty && Instant::now() >= next_frame {
+        if scene.dirty && renderer.ready(scene.size) && Instant::now() >= next_frame {
             renderer.draw(&mut scene, false)?;
             next_frame = Instant::now() + Duration::from_millis(16);
         }
@@ -160,6 +161,9 @@ fn run(args: &[String]) -> Result<()> {
                 }
                 Command::Editor(_) => req.answer(Err(anyhow::anyhow!("editor already running")), None),
                 Command::Layout(..) if supervisor.is_some() => req.answer(Err(anyhow::anyhow!("editor owns layout")), None),
+                Command::Look(..) | Command::Click(..) if !renderer.ready(scene.size) => {
+                    req.answer(Err(anyhow::anyhow!("host resize pending")), None);
+                }
                 Command::Look(_, id) => {
                     let capture = renderer
                         .draw(&mut scene, id == 0)

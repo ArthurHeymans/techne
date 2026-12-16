@@ -21,18 +21,37 @@ pub fn open(handle: &LoopHandle<'_, Wake>, size: Extent) -> Result<(Backend, Ext
     let attrs = Window::default_attributes().with_title("Techne desktop").with_inner_size(PhysicalSize::new(size.w as u32, size.h as u32));
     let (backend, events) = winit::init_from_attributes(attrs).map_err(|e| anyhow::anyhow!("{e}"))?;
     handle.insert_source(events, |ev, _, wake| wake.input.push(ev)).map_err(|e| e.error)?;
-    let size = backend.window_size();
-    Ok((Backend::Nested(Box::new(backend)), scene::size(size.w, size.h)?))
+    let actual = backend.window_size();
+    let initial = accepted_size(backend.window(), actual, size);
+    Ok((Backend::Nested(Box::new(backend)), initial))
 }
 
-pub fn handle(s: &mut Scene, event: WinitEvent) -> Result<bool> {
+// A window manager can ignore a resize request or apply it asynchronously.
+// Keep the last accepted scene and suspend binding and pointer transforms
+// until the actual EGL window and scene have the same size again.
+fn accepted_size(window: &Window, actual: Extent, previous: Extent) -> Extent {
+    if let Ok(valid) = scene::size(actual.w, actual.h) {
+        return valid;
+    }
+    if !actual.is_empty() {
+        let requested = PhysicalSize::new(previous.w as u32, previous.h as u32);
+        if let Some(new) = window.request_inner_size(requested)
+            && let Ok(valid) = scene::size(new.width as i32, new.height as i32)
+        {
+            return valid;
+        }
+    }
+    previous
+}
+
+pub fn handle(s: &mut Scene, backend: &Backend, event: WinitEvent) -> Result<bool> {
+    let Backend::Nested(host) = backend else { unreachable!("only a nested output has host events") };
     match event {
         WinitEvent::CloseRequested => return Ok(false),
         WinitEvent::Redraw => s.dirty = true,
         WinitEvent::Resized { size, .. } => {
-            if let Ok(valid) = scene::size(size.w, size.h) {
-                s.resize(valid);
-            }
+            s.resize(accepted_size(host.window(), size, s.size));
+            s.dirty = true;
         }
         WinitEvent::Focus(false) => {
             for k in s.seat.get_keyboard().unwrap().pressed_keys() {
@@ -41,6 +60,8 @@ pub fn handle(s: &mut Scene, event: WinitEvent) -> Result<bool> {
         }
         WinitEvent::Input(event) => match event {
             InputEvent::Keyboard { event } => s.host_key(event.key_code(), event.state()),
+            InputEvent::PointerButton { event } if event.state() == ButtonState::Released => s.button(event.button_code(), event.state()),
+            _ if !backend.ready(s.size) => {}
             InputEvent::PointerMotionAbsolute { event } => {
                 let xy = event.position_transformed((s.size.w, s.size.h).into());
                 s.motion(xy, None)?;
