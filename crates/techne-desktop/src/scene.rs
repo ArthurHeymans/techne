@@ -59,14 +59,30 @@ impl Window {
     pub fn surface(&self) -> &WlSurface {
         self.top.wl_surface()
     }
-    fn info(&self) -> Value {
+    fn info(&self, layout: u64) -> Value {
         let r = self.rect;
         let app = with_states(self.surface(), |s| {
             s.data_map
                 .get::<XdgToplevelSurfaceData>()
                 .and_then(|a| a.lock().ok()?.app_id.as_ref().map(|s| s.chars().take(128).collect::<String>()))
         });
-        json!({"id":self.id,"app":app,"rect":[r.loc.x,r.loc.y,r.size.w,r.size.h],"mapped":self.mapped,"commit":self.commit,"drawn":self.drawn})
+        let buffer = with_renderer_surface_state(self.surface(), |st| st.surface_size().map(|size| [size.w, size.h])).flatten();
+        json!({"id":self.id, "app":app, "rect":[r.loc.x,r.loc.y,r.size.w,r.size.h], "buffer":buffer,
+               "mapped":self.mapped, "commit":self.commit, "drawn":self.drawn, "layout":layout})
+    }
+    fn configure(&self, active: bool) {
+        let size = self.rect.size;
+        self.top.with_pending_state(|s| {
+            if active {
+                s.states.set(State::Activated);
+            } else {
+                s.states.unset(State::Activated);
+            }
+            s.size = Some((size.w, size.h).into());
+        });
+        if self.top.is_initial_configure_sent() {
+            self.top.send_pending_configure();
+        }
     }
 }
 
@@ -75,7 +91,7 @@ pub struct Scene {
     shell: XdgShellState,
     shm: ShmState,
     seats: SeatState<Self>,
-    seat: Seat<Self>,
+    pub seat: Seat<Self>,
     data: DataDeviceState,
     dh: DisplayHandle,
     pub output: Output,
@@ -86,7 +102,8 @@ pub struct Scene {
     pub seq: u64,
     pub frame: u64,
     history: VecDeque<Value>,
-    focus: Option<u64>,
+    pub focus: Option<u64>,
+    layout: u64,
 }
 impl Scene {
     pub fn new(dh: &DisplayHandle, size: Extent) -> Result<Self> {
@@ -120,6 +137,7 @@ impl Scene {
             frame: 0,
             history: VecDeque::new(),
             focus: None,
+            layout: 0,
         })
     }
     pub fn note(&mut self, kind: &str, id: u64) {
@@ -130,9 +148,61 @@ impl Scene {
         self.history.push_back(json!([self.seq, kind, id]));
     }
     pub fn state(&self) -> Value {
-        json!({"seq":self.seq,"frame":self.frame,"size":[self.size.w,self.size.h],"focus":self.focus,"events":self.history,"windows":self.windows.iter().map(Window::info).collect::<Vec<_>>()})
+        json!({"seq":self.seq, "frame":self.frame, "layout":self.layout, "size":[self.size.w,self.size.h],
+               "focus":self.focus, "events":self.history, "windows":self.windows.iter().map(|w|w.info(self.layout)).collect::<Vec<_>>()})
     }
-    pub fn execute(&mut self, _: &Command) -> Result<Value> {
+    pub fn resize(&mut self, new: Extent) {
+        if self.size == new {
+            return;
+        }
+        let mode = Mode { size: new, refresh: 60_000 };
+        self.output.change_current_state(Some(mode), None, None, None);
+        self.output.set_preferred(mode);
+        for w in &mut self.windows {
+            if w.rect == Bounds::from_size(self.size) {
+                w.rect = Bounds::from_size(new);
+                w.configure(Some(w.id) == self.focus);
+            }
+        }
+        self.size = new;
+        self.layout += 1;
+        self.note("resize", self.layout);
+        self.dirty = true;
+    }
+    pub fn execute(&mut self, cmd: &Command) -> Result<Value> {
+        match *cmd {
+            Command::Resize(w, h) => self.resize(size(w, h)?),
+            Command::Focus(id) => {
+                ensure!(self.windows.iter().any(|w| w.id == id && w.mapped), "window is not mapped");
+                self.focus(Some(id));
+            }
+            Command::Keys(id, generation, ref keys) => {
+                ensure!(generation == self.layout, "stale layout");
+                self.keys(id, keys)?;
+            }
+            Command::Click(id, generation, x, y) => {
+                ensure!(generation == self.layout, "stale layout");
+                self.click(id, x, y)?;
+            }
+            Command::Layout(generation, ref tiles) => {
+                // Validate the entire proposal before sending a single configure.
+                ensure!(generation == self.layout && tiles.len() == self.windows.len(), "stale layout");
+                for (&(id, x, y, w, h), win) in tiles.iter().zip(&self.windows) {
+                    ensure!(
+                        id == win.id && x >= 0 && y >= 0 && w > 0 && h > 0 && x <= self.size.w - w && y <= self.size.h - h,
+                        "invalid tile"
+                    );
+                }
+                for (&(_, x, y, w, h), win) in tiles.iter().zip(&mut self.windows) {
+                    win.rect = Bounds::new((x, y).into(), (w, h).into());
+                    win.configure(Some(win.id) == self.focus);
+                }
+                self.layout += 1;
+                self.note("layout", self.layout);
+                self.dirty = true;
+            }
+            _ => {}
+        }
         Ok(self.state())
     }
     pub fn refresh(&mut self) {
@@ -140,6 +210,7 @@ impl Scene {
         self.windows.retain(|w| w.surface().is_alive() && w.top.alive());
         if before != self.windows.len() {
             self.dirty = true;
+            self.layout += 1;
             self.note("destroy", 0);
         }
         if !self.windows.iter().any(|w| Some(w.id) == self.focus && w.mapped) {
@@ -147,11 +218,14 @@ impl Scene {
             self.focus(target);
         }
     }
-    fn focus(&mut self, id: Option<u64>) {
+    pub fn focus(&mut self, id: Option<u64>) {
         if self.focus == id {
             return;
         }
         self.focus = id;
+        for w in &self.windows {
+            w.configure(Some(w.id) == id);
+        }
         let surface = self.windows.iter().find(|w| Some(w.id) == id).map(|w| w.surface().clone());
         self.seat.get_keyboard().unwrap().set_focus(self, surface, SERIAL_COUNTER.next_serial());
         self.note("focus", id.unwrap_or_default());
@@ -198,16 +272,20 @@ impl XdgShellHandler for Scene {
     }
     fn new_toplevel(&mut self, top: ToplevelSurface) {
         top.with_pending_state(|s| {
-            s.states.set(State::Activated);
+            if self.focus.is_none() {
+                s.states.set(State::Activated);
+            }
             s.states.set(State::Maximized);
             s.size = Some((self.size.w, self.size.h).into());
         });
+        self.layout += 1;
         self.note("create", self.seq + 1);
         self.windows.push(Window { top, rect: Bounds::from_size(self.size), id: self.seq, mapped: false, commit: 0, drawn: 0 });
     }
     fn toplevel_destroyed(&mut self, top: ToplevelSurface) {
         if let Some(index) = self.windows.iter().position(|w| w.top == top) {
             let w = self.windows.remove(index);
+            self.layout += 1;
             self.note("destroy", w.id);
             self.dirty = true;
         }

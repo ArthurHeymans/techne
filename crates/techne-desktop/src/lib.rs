@@ -1,6 +1,7 @@
 //! Techne's private Wayland display. The owner has the other ends of
 //! stdin/stdout. Clients get only the Wayland socket, not a control socket.
 mod control;
+mod input;
 mod render;
 mod scene;
 
@@ -90,10 +91,7 @@ fn run(args: &[String]) -> Result<()> {
                     let pixels = renderer.draw(&mut scene, true)?;
                     req.answer(Ok(scene.state()), pixels);
                 }
-                Command::Stop => {
-                    req.answer(Ok(scene.state()), None);
-                    return Ok(());
-                }
+
                 _ => req.answer(scene.execute(&req.cmd), None),
             }
         }

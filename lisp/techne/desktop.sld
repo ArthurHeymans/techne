@@ -3,7 +3,8 @@
 (define-library (techne desktop)
   (export desktop-open desktop-close! call-with-headless-desktop
           desktop-launch! desktop-environment desktop-state desktop-wait
-          desktop-windows desktop-window window-id window-drawn? desktop-look)
+          desktop-windows desktop-window window-id window-drawn? desktop-look
+          desktop-resize! desktop-layout! desktop-focus! desktop-send-keys! desktop-click!)
   (import (techne))
   (begin
     (define-record-type desktop
@@ -106,6 +107,34 @@
                 (when (<= left 0) (error "Desktop wait timed out" state))
                 (loop (request d "next" (field state 'seq)
                                (max 1 (quotient (* 1000 left) (jiffies-per-second))))))))))
+    (define (desktop-resize! d width height)
+      "Request a WIDTH by HEIGHT output on D. Client redraws follow asynchronously."
+      (request d "resize" width height))
+    (define (desktop-layout! d state rectangles)
+      "Place D's windows in STATE order at RECTANGLES, each (x y width height). Reject stale layouts."
+      (let ((windows (desktop-windows state)))
+        (unless (= (length windows) (length rectangles)) (error "One rectangle per window required"))
+        (request d "layout" (field state 'layout)
+                 (list->vector (map (lambda (w r) (list->vector (cons (window-id w) r))) windows rectangles)))))
+    (define (desktop-focus! d w)
+      "Give D's keyboard focus to the mapped window W."
+      (request d "focus" (window-id w)))
+    (define (desktop-click! d w x y)
+      "Click at output coordinates X Y on D if the hit is still W."
+      (request d "click" (window-id w) (field w 'layout) x y))
+    (define (chord key)
+      (let loop ((s key) (mods '()))
+        (let ((prefix (and (> (string-length s) 2)
+                           (assoc (substring s 0 2) '(("C-" "Control_L") ("M-" "Alt_L")
+                                                      ("S-" "Shift_L") ("s-" "Super_L"))))))
+          (if prefix (loop (substring s 2) (cons (cadr prefix) mods))
+              (let ((name (assoc s '(("SPC" "space") ("RET" "Return") ("TAB" "Tab") ("DEL" "BackSpace")
+                                     ("ESC" "Escape") ("<left>" "Left") ("<right>" "Right")
+                                     ("<up>" "Up") ("<down>" "Down")))))
+                (list->vector (reverse (cons (if name (cadr name) s) mods))))))))
+    (define (desktop-send-keys! d w keys)
+      "Deliver KEYS such as C-x 2 to W on D. Require current focus and layout. Delivery is not a redraw."
+      (request d "keys" (window-id w) (field w 'layout) (list->vector (map chord (string-split keys " ")))))
     (define (desktop-look d #:to path)
       "Capture D to a new PNG at PATH. Return the scene used for that frame."
       (request d "look" path))))

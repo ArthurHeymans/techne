@@ -1,0 +1,114 @@
+//! Validate the intended recipient and the entire sequence before pressing
+//! anything. Dispatch a chord and its releases without yielding to clients.
+use crate::scene::Scene;
+use anyhow::{Result, bail, ensure};
+use smithay::{
+    backend::input::{ButtonState, KeyState},
+    desktop::{WindowSurfaceType, utils::under_from_surface_tree},
+    input::{
+        keyboard::{FilterResult, Keycode, xkb},
+        pointer::{ButtonEvent, MotionEvent},
+    },
+    utils::{Logical, Point, SERIAL_COUNTER},
+};
+
+fn resolve(map: &xkb::Keymap, name: &str) -> Result<(Keycode, bool)> {
+    ensure!(!name.contains('\0') && !name.is_empty(), "invalid key");
+    let symbol = if name.chars().count() == 1 {
+        xkb::utf32_to_keysym(name.chars().next().unwrap() as u32)
+    } else {
+        xkb::keysym_from_name(name, xkb::KEYSYM_NO_FLAGS)
+    };
+    ensure!(symbol.raw() != 0, "unknown key {name}");
+    for level in 0..=1 {
+        for code in map.min_keycode().raw()..=map.max_keycode().raw() {
+            let code = Keycode::new(code);
+            if map.key_get_syms_by_level(code, 0, level) == [symbol] {
+                return Ok((code, level == 1));
+            }
+        }
+    }
+    bail!("key {name} not on this keyboard")
+}
+
+impl Scene {
+    pub fn keys(&mut self, id: u64, keys: &[Vec<String>]) -> Result<()> {
+        let keyboard = self.seat.get_keyboard().unwrap();
+        ensure!(
+            self.focus == Some(id)
+                && self.windows.iter().any(|w| w.id == id && w.mapped && Some(w.surface()) == keyboard.current_focus().as_ref()),
+            "target not focused"
+        );
+        ensure!(keyboard.pressed_keys().is_empty() && !keyboard.is_grabbed(), "keyboard busy");
+        ensure!(!keys.is_empty() && keys.len() <= 256, "expected 1 to 256 chords");
+        let chords = keyboard.with_xkb_state(self, |state| -> Result<Vec<Vec<Keycode>>> {
+            let guard = state.xkb().lock().unwrap();
+            // SAFETY: only numeric keycodes escape this locked XKB context.
+            let map = unsafe { guard.keymap() };
+            keys.iter()
+                .map(|chord| {
+                    ensure!(!chord.is_empty() && chord.len() <= 5, "invalid chord");
+                    let mut codes = vec![];
+                    for name in chord {
+                        let (key, shift) = resolve(map, name)?;
+                        if shift {
+                            let (modifier, _) = resolve(map, "Shift_L")?;
+                            if !codes.contains(&modifier) {
+                                codes.push(modifier);
+                            }
+                        }
+                        ensure!(!codes.contains(&key), "duplicate key in chord");
+                        codes.push(key);
+                    }
+                    Ok(codes)
+                })
+                .collect()
+        })?;
+        for chord in chords {
+            for k in &chord {
+                self.key(*k, KeyState::Pressed);
+            }
+            for k in chord.into_iter().rev() {
+                self.key(k, KeyState::Released);
+            }
+        }
+        self.note("keys", id);
+        Ok(())
+    }
+    pub fn key(&mut self, key: Keycode, state: KeyState) {
+        let time = self.start.elapsed().as_millis() as u32;
+        self.seat
+            .get_keyboard()
+            .unwrap()
+            .input::<(), _>(self, key, state, SERIAL_COUNTER.next_serial(), time, |_, _, _| FilterResult::Forward);
+    }
+    pub fn motion(&mut self, location: Point<f64, Logical>, expected: Option<u64>) -> Result<Option<u64>> {
+        let hit = self.windows.iter().rev().filter(|w| w.mapped && w.rect.to_f64().contains((location.x, location.y))).find_map(|w| {
+            let origin = (w.rect.loc.x, w.rect.loc.y);
+            under_from_surface_tree(w.surface(), location, origin, WindowSurfaceType::ALL)
+                .map(|(surface, offset)| (w.id, (surface, offset.to_f64())))
+        });
+        let id = hit.as_ref().map(|v| v.0);
+        ensure!(expected.is_none() || expected == id, "pointer target changed");
+        let event = MotionEvent { location, serial: SERIAL_COUNTER.next_serial(), time: self.start.elapsed().as_millis() as u32 };
+        let pointer = self.seat.get_pointer().unwrap();
+        pointer.motion(self, hit.map(|v| v.1), &event);
+        pointer.frame(self);
+        Ok(id)
+    }
+    pub fn button(&mut self, button: u32, state: ButtonState) {
+        let pointer = self.seat.get_pointer().unwrap();
+        let event = ButtonEvent { button, state, serial: SERIAL_COUNTER.next_serial(), time: self.start.elapsed().as_millis() as u32 };
+        pointer.button(self, &event);
+        pointer.frame(self);
+    }
+    pub fn click(&mut self, id: u64, x: i32, y: i32) -> Result<()> {
+        ensure!(!self.seat.get_pointer().unwrap().is_grabbed(), "pointer busy");
+        self.motion((f64::from(x), f64::from(y)).into(), Some(id))?;
+        self.focus(Some(id));
+        self.button(0x110, ButtonState::Pressed);
+        self.button(0x110, ButtonState::Released);
+        self.note("click", id);
+        Ok(())
+    }
+}

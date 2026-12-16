@@ -29,6 +29,11 @@ fn private_wayland_display_matches_editor_pixels() {
     let native = image(&dir, "native.png");
     assert_eq!(native.size(), (1600, 1000));
     assert!(native.0.rgba == image(&dir, "desktop.png").0.rgba, "editor and private display disagree");
+    assert!(native.0.rgba != image(&dir, "split.png").0.rgba);
+    assert_eq!(image(&dir, "resized.png").size(), (1003, 701));
+    let popup = image(&dir, "popup.png");
+    assert!(popup.0.rgba != image(&dir, "resized.png").0.rgba);
+    assert!(popup.0.rgba == image(&dir, "popup-native.png").0.rgba);
 }
 
 #[test]

@@ -16,7 +16,11 @@ pub enum Command {
     State,
     Next(u64, u64),
     Look(String),
-    Stop,
+    Resize(i32, i32),
+    Focus(u64),
+    Keys(u64, u64, Vec<Vec<String>>),
+    Click(u64, u64, i32, i32),
+    Layout(u64, Vec<(u64, i32, i32, i32, i32)>),
 }
 
 pub struct Pixels {
@@ -55,9 +59,11 @@ fn serve(tx: Sender<Request>, ready: Value) -> Result<()> {
             return Ok(());
         }
         anyhow::ensure!(line.ends_with('\n'), "request too long");
-        let cmd: Command = serde_json::from_str(&line)?;
+        let Ok(cmd) = serde_json::from_str::<Command>(&line) else {
+            writeln!(stdout, "{}", json!({"error":"invalid desktop request"}))?;
+            continue;
+        };
         let path = if let Command::Look(ref path) = cmd { Some(path.clone()) } else { None };
-        let stop = matches!(cmd, Command::Stop);
         let (reply, rx) = mpsc::channel();
         if tx.send(Request { cmd, reply }).is_err() {
             return Ok(());
@@ -76,8 +82,5 @@ fn serve(tx: Sender<Request>, ready: Value) -> Result<()> {
             })
             .unwrap_or_else(|e| json!({"error":e.to_string()}));
         writeln!(stdout, "{answer}")?;
-        if stop {
-            return Ok(());
-        }
     }
 }
