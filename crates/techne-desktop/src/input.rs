@@ -4,7 +4,7 @@ use crate::scene::Scene;
 use anyhow::{Result, bail, ensure};
 use smithay::{
     backend::input::{ButtonState, KeyState},
-    desktop::{WindowSurfaceType, utils::under_from_surface_tree},
+    desktop::WindowSurfaceType,
     input::{
         keyboard::{FilterResult, Keycode, xkb},
         pointer::{ButtonEvent, MotionEvent},
@@ -34,12 +34,20 @@ fn resolve(map: &xkb::Keymap, name: &str) -> Result<(Keycode, bool)> {
 impl Scene {
     pub fn keys(&mut self, id: u64, keys: &[Vec<String>]) -> Result<()> {
         let keyboard = self.seat.get_keyboard().unwrap();
+        let popup = self.popup_grab.as_ref().and_then(|g| g.current_grab());
         ensure!(
             self.focus == Some(id)
-                && self.windows.iter().any(|w| w.id == id && w.mapped && Some(w.surface()) == keyboard.current_focus().as_ref()),
+                && self
+                    .windows
+                    .iter()
+                    .any(|w| w.id == id && w.visible() && Some(popup.as_ref().unwrap_or(w.surface())) == keyboard.current_focus().as_ref()),
             "target not focused"
         );
-        ensure!(keyboard.pressed_keys().is_empty() && !keyboard.is_grabbed(), "keyboard busy");
+        ensure!(
+            keyboard.pressed_keys().is_empty()
+                && (!keyboard.is_grabbed() || self.popup_grab.as_ref().is_some_and(|g| keyboard.has_grab(g.serial()))),
+            "keyboard busy"
+        );
         ensure!(!keys.is_empty() && keys.len() <= 256, "expected 1 to 256 chords");
         let chords = keyboard.with_xkb_state(self, |state| -> Result<Vec<Vec<Keycode>>> {
             let guard = state.xkb().lock().unwrap();
@@ -98,15 +106,17 @@ impl Scene {
     }
     pub fn key(&mut self, key: Keycode, state: KeyState) {
         let time = self.start.elapsed().as_millis() as u32;
-        self.seat
-            .get_keyboard()
-            .unwrap()
-            .input::<(), _>(self, key, state, SERIAL_COUNTER.next_serial(), time, |_, _, _| FilterResult::Forward);
+        let serial = SERIAL_COUNTER.next_serial();
+        let keyboard = self.seat.get_keyboard().unwrap();
+        keyboard.input::<(), _>(self, key, state, serial, time, |_, _, _| FilterResult::Forward);
+        self.record_input(serial, keyboard.current_focus());
     }
     pub fn motion(&mut self, location: Point<f64, Logical>, expected: Option<u64>) -> Result<Option<u64>> {
         let hit = self.windows.iter().rev().filter(|w| w.visible() && w.rect.to_f64().contains((location.x, location.y))).find_map(|w| {
-            under_from_surface_tree(w.surface(), location, w.origin(w.rect), WindowSurfaceType::ALL)
-                .map(|(surface, offset)| (w.id, (surface, offset.to_f64())))
+            let origin = Point::<i32, Logical>::from(w.origin(w.rect)).to_f64();
+            w.tree
+                .surface_under(location - origin, WindowSurfaceType::ALL)
+                .map(|(surface, offset)| (w.id, (surface, origin + offset.to_f64())))
         });
         let id = hit.as_ref().map(|v| v.0);
         ensure!(expected.is_none() || expected == id, "pointer target changed");
@@ -119,11 +129,17 @@ impl Scene {
     pub fn button(&mut self, button: u32, state: ButtonState) {
         let pointer = self.seat.get_pointer().unwrap();
         let event = ButtonEvent { button, state, serial: SERIAL_COUNTER.next_serial(), time: self.start.elapsed().as_millis() as u32 };
+        let recipient = pointer.current_focus();
         pointer.button(self, &event);
+        self.record_input(event.serial, recipient);
         pointer.frame(self);
     }
     pub fn click(&mut self, id: u64, x: i32, y: i32) -> Result<()> {
-        ensure!(!self.seat.get_pointer().unwrap().is_grabbed(), "pointer busy");
+        let pointer = self.seat.get_pointer().unwrap();
+        ensure!(
+            !pointer.is_grabbed() || (self.focus == Some(id) && self.popup_grab.as_ref().is_some_and(|g| pointer.has_grab(g.serial()))),
+            "pointer busy"
+        );
         self.motion((f64::from(x), f64::from(y)).into(), Some(id))?;
         self.select_window(id);
         self.button(0x110, ButtonState::Pressed);

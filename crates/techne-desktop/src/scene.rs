@@ -7,7 +7,14 @@ use smithay::{
     backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
     delegate_compositor, delegate_data_device, delegate_fractional_scale, delegate_output, delegate_primary_selection, delegate_seat,
     delegate_shm, delegate_single_pixel_buffer, delegate_viewporter, delegate_xdg_decoration, delegate_xdg_shell,
-    input::{Seat, SeatHandler, SeatState, pointer::CursorImageStatus},
+    desktop::{
+        PopupGrab, PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, PopupUngrabStrategy, find_popup_root_surface,
+        get_popup_toplevel_coords,
+    },
+    input::{
+        Seat, SeatHandler, SeatState,
+        pointer::{CursorImageStatus, Focus},
+    },
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
         wayland_protocols::xdg::{
@@ -22,7 +29,7 @@ use smithay::{
     utils::{Physical, Rectangle, SERIAL_COUNTER, Serial, Size},
     wayland::{
         buffer::BufferHandler,
-        compositor::{CompositorClientState, CompositorHandler, CompositorState, with_states},
+        compositor::{CompositorClientState, CompositorHandler, CompositorState, get_parent, with_states},
         fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState, with_fractional_scale},
         output::{OutputHandler, OutputManagerState},
         selection::{
@@ -69,7 +76,7 @@ pub enum Placement {
 }
 
 pub struct Window {
-    pub top: ToplevelSurface,
+    pub tree: smithay::desktop::Window,
     pub rect: Bounds,
     pub id: u64,
     pub mapped: bool,
@@ -84,18 +91,17 @@ impl Window {
     pub fn visible(&self) -> bool {
         self.mapped && self.placement != Placement::Hidden
     }
+    fn top(&self) -> &ToplevelSurface {
+        self.tree.toplevel().expect("only Wayland windows")
+    }
     pub fn surface(&self) -> &WlSurface {
-        self.top.wl_surface()
+        self.top().wl_surface()
     }
     /// A tile places the window geometry, not the top left of an optional
     /// drop shadow. Convert that location to the surface tree's origin for
     /// both rendering and hit testing. This output is at unit scale.
     pub fn origin(&self, rect: Bounds) -> (i32, i32) {
-        use smithay::{desktop::utils::bbox_from_surface_tree, wayland::shell::xdg::SurfaceCachedState};
-        let bbox = bbox_from_surface_tree(self.surface(), (0, 0));
-        let geometry = with_states(self.surface(), |states| states.cached_state.get::<SurfaceCachedState>().current().geometry)
-            .and_then(|geo| geo.intersection(bbox))
-            .unwrap_or(bbox);
+        let geometry = self.tree.geometry();
         (rect.loc.x.saturating_sub(geometry.loc.x), rect.loc.y.saturating_sub(geometry.loc.y))
     }
     pub fn label(&self) -> String {
@@ -110,13 +116,21 @@ impl Window {
         let r = self.rect;
         let app = self.label();
         let buffer = with_renderer_surface_state(self.surface(), |st| st.surface_size().map(|size| [size.w, size.h])).flatten();
-        json!({"id":self.id, "app":app, "rect":[r.loc.x,r.loc.y,r.size.w,r.size.h], "buffer":buffer,
+        let popups = PopupManager::popups_for_surface(self.surface())
+            .filter_map(|(popup, at)| {
+                let size = with_renderer_surface_state(popup.wl_surface(), |st| st.surface_size()).flatten()?;
+                let geom = popup.geometry();
+                let (width, height) = if geom.size.is_empty() { (size.w, size.h) } else { (geom.size.w, geom.size.h) };
+                Some([r.loc.x.saturating_add(at.x), r.loc.y.saturating_add(at.y), width, height])
+            })
+            .collect::<Vec<_>>();
+        json!({"id":self.id, "app":app, "rect":[r.loc.x,r.loc.y,r.size.w,r.size.h], "buffer":buffer,"popups":popups,
                "base":self.base(), "visible":self.visible(),
                "mapped":self.mapped, "commit":self.commit, "drawn":self.drawn, "layout":layout})
     }
     pub fn configure(&self, active: bool) {
         let size = self.rect.size;
-        self.top.with_pending_state(|s| {
+        self.top().with_pending_state(|s| {
             if active {
                 s.states.set(State::Activated);
             } else {
@@ -130,8 +144,8 @@ impl Window {
             }
             s.size = Some((size.w, size.h).into());
         });
-        if self.top.is_initial_configure_sent() {
-            self.top.send_pending_configure();
+        if self.top().is_initial_configure_sent() {
+            self.top().send_pending_configure();
         }
     }
 }
@@ -139,6 +153,11 @@ impl Window {
 pub struct Scene {
     compositor: CompositorState,
     shell: XdgShellState,
+    popups: PopupManager,
+    pub popup_grab: Option<PopupGrab<Self>>,
+    // GTK may request a grab on release, after later events in the same
+    // dispatch batch. These serials belong only to the current focus.
+    delivered: VecDeque<Serial>,
     shm: ShmState,
     seats: SeatState<Self>,
     pub seat: Seat<Self>,
@@ -181,6 +200,9 @@ impl Scene {
         Ok(Self {
             compositor: CompositorState::new::<Self>(dh),
             shell: XdgShellState::new::<Self>(dh),
+            popups: PopupManager::default(),
+            popup_grab: None,
+            delivered: VecDeque::new(),
             shm: ShmState::new::<Self>(dh, vec![]),
             seats,
             seat,
@@ -227,8 +249,8 @@ impl Scene {
             return;
         }
         let mode = Mode { size: new, refresh: 60_000 };
-        self.output.change_current_state(Some(mode), None, None, None);
         self.output.set_preferred(mode);
+        self.output.change_current_state(Some(mode), None, None, None);
         for w in &mut self.windows {
             if matches!(w.placement, Placement::Canvas | Placement::Fullscreen) {
                 w.rect = Bounds::from_size(new);
@@ -277,7 +299,20 @@ impl Scene {
     }
     pub fn refresh(&mut self) {
         let before = self.windows.len();
-        self.windows.retain(|w| w.surface().is_alive() && w.top.alive());
+        self.windows.retain(|w| w.surface().is_alive() && w.top().alive());
+        self.popups.cleanup();
+        if let Some(grab) = &self.popup_grab {
+            // A disappearing submenu can reveal another grabbed popup, not
+            // just the toplevel. Restore focus before validating input.
+            let target = grab.current_grab().filter(Resource::is_alive);
+            if grab.has_ended() {
+                self.end_popup_grab();
+            }
+            let keyboard = self.seat.get_keyboard().unwrap();
+            if keyboard.current_focus() != target {
+                keyboard.set_focus(self, target, SERIAL_COUNTER.next_serial());
+            }
+        }
         if before != self.windows.len() {
             self.dirty = true;
             self.layout += 1;
@@ -298,6 +333,8 @@ impl Scene {
         if self.focus == id {
             return;
         }
+        self.end_popup_grab();
+        self.delivered.clear();
         self.focus = id;
         for w in &self.windows {
             w.configure(Some(w.id) == id);
@@ -305,6 +342,84 @@ impl Scene {
         let surface = self.windows.iter().find(|w| Some(w.id) == id).map(|w| w.surface().clone());
         self.seat.get_keyboard().unwrap().set_focus(self, surface, SERIAL_COUNTER.next_serial());
         self.note("focus", id.unwrap_or_default());
+    }
+    pub fn record_input(&mut self, serial: Serial, recipient: Option<WlSurface>) {
+        let Some(mut surface) = recipient else { return };
+        while let Some(parent) = get_parent(&surface) {
+            surface = parent;
+        }
+        if let Some(popup) = self.popups.find_popup(&surface) {
+            let Ok(root) = find_popup_root_surface(&popup) else { return };
+            surface = root;
+        }
+        if self.windows.iter().any(|w| Some(w.id) == self.focus && w.surface() == &surface) {
+            if self.delivered.len() == 32 {
+                self.delivered.pop_front();
+            }
+            self.delivered.push_back(serial);
+        }
+    }
+    fn end_popup_grab(&mut self) {
+        let Some(mut grab) = self.popup_grab.take() else { return };
+        if !grab.has_ended() {
+            grab.ungrab(PopupUngrabStrategy::All);
+        }
+        let keyboard = self.seat.get_keyboard().unwrap();
+        let pointer = self.seat.get_pointer().unwrap();
+        if keyboard.has_grab(grab.serial()) {
+            keyboard.unset_grab(self);
+        }
+        if pointer.has_grab(grab.serial()) {
+            pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), self.start.elapsed().as_millis() as u32);
+        }
+    }
+    fn position_popup(&self, p: &PopupSurface, pos: PositionerState) -> bool {
+        let kind = PopupKind::Xdg(p.clone());
+        let Ok(root) = find_popup_root_surface(&kind) else { return false };
+        let Some(w) = self.windows.iter().find(|w| w.surface() == &root) else { return false };
+        // The positioner speaks parent geometry coordinates, including when
+        // that parent is itself a popup. Keep every level inside the tile.
+        let parent = get_popup_toplevel_coords(&kind);
+        let target = Rectangle::new((parent.x.saturating_neg(), parent.y.saturating_neg()).into(), (w.rect.size.w, w.rect.size.h).into());
+        p.with_pending_state(|state| {
+            state.geometry = pos.get_unconstrained_geometry(target);
+            state.positioner = pos;
+        });
+        true
+    }
+    pub fn update_surfaces(&self) {
+        use smithay::desktop::utils::output_update;
+        for w in &self.windows {
+            let clip = w.rect.intersection(Bounds::from_size(self.size)).filter(|_| w.visible());
+            let overlap = |origin: (i32, i32)| {
+                clip.map(|rect| {
+                    Rectangle::new(
+                        (rect.loc.x.saturating_sub(origin.0), rect.loc.y.saturating_sub(origin.1)).into(),
+                        (rect.size.w, rect.size.h).into(),
+                    )
+                })
+            };
+            output_update(&self.output, overlap(w.origin(w.rect)), w.surface());
+            let popups: Vec<_> = PopupManager::popups_for_surface(w.surface()).collect();
+            // Smithay returns children first. Parent commits trigger another
+            // pass, so a submenu follows its parent's acknowledged position.
+            for (popup, at) in popups.into_iter().rev() {
+                let offset = at - popup.geometry().loc;
+                output_update(
+                    &self.output,
+                    overlap((w.rect.loc.x.saturating_add(offset.x), w.rect.loc.y.saturating_add(offset.y))),
+                    popup.wl_surface(),
+                );
+                if let PopupKind::Xdg(p) = popup
+                    && p.is_initial_configure_sent()
+                {
+                    let pos = p.with_pending_state(|state| state.positioner);
+                    if pos.reactive && self.position_popup(&p, pos) {
+                        let _ = p.send_pending_configure();
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -318,18 +433,38 @@ impl CompositorHandler for Scene {
     fn commit(&mut self, s: &WlSurface) {
         on_commit_buffer_handler::<Self>(s);
         self.dirty = true;
-        if let Some(w) = self.windows.iter_mut().find(|w| w.surface() == s) {
-            if !w.top.is_initial_configure_sent() {
-                w.top.send_configure();
+        self.popups.commit(s);
+        let mut root = s.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        if let Some(popup) = self.popups.find_popup(&root) {
+            if let PopupKind::Xdg(p) = &popup
+                && !p.is_initial_configure_sent()
+                && p.send_configure().is_err()
+            {
+                return;
+            }
+            if let Ok(top) = find_popup_root_surface(&popup)
+                && let Some(w) = self.windows.iter_mut().find(|w| w.surface() == &top)
+            {
+                self.seq += 1;
+                w.commit = self.seq;
+            }
+            return;
+        }
+        if let Some(w) = self.windows.iter_mut().find(|w| w.surface() == &root) {
+            w.tree.on_commit();
+            if root != *s {
+                return;
+            }
+            if !w.top().is_initial_configure_sent() {
+                w.top().send_configure();
             }
             let mapped = with_renderer_surface_state(s, |st| st.buffer().is_some()).unwrap_or_default();
             let kind = match (w.mapped, mapped) {
-                (false, true) => {
-                    self.output.enter(s);
-                    "map"
-                }
+                (false, true) => "map",
                 (true, false) => {
-                    self.output.leave(s);
                     w.drawn = 0;
                     "unmap"
                 }
@@ -367,7 +502,7 @@ impl XdgShellHandler for Scene {
             return;
         }
         let w = Window {
-            top,
+            tree: smithay::desktop::Window::new_wayland_window(top),
             rect: Bounds::from_size(self.size),
             id: self.seq,
             mapped: false,
@@ -388,18 +523,49 @@ impl XdgShellHandler for Scene {
         }
     }
     fn toplevel_destroyed(&mut self, top: ToplevelSurface) {
-        if let Some(index) = self.windows.iter().position(|w| w.top == top) {
+        if let Some(index) = self.windows.iter().position(|w| w.top() == &top) {
             let w = self.windows.remove(index);
             self.layout += 1;
             self.note("destroy", w.id);
             self.dirty = true;
         }
     }
-    fn new_popup(&mut self, p: PopupSurface, _: PositionerState) {
-        p.send_popup_done();
+    fn new_popup(&mut self, p: PopupSurface, pos: PositionerState) {
+        if !self.position_popup(&p, pos) || self.popups.track_popup(p.clone().into()).is_err() {
+            p.send_popup_done();
+        }
     }
-    fn grab(&mut self, _: PopupSurface, _: WlSeat, _: Serial) {}
-    fn reposition_request(&mut self, _: PopupSurface, _: PositionerState, _: u32) {}
+    fn popup_destroyed(&mut self, _: PopupSurface) {
+        self.dirty = true;
+    }
+    fn grab(&mut self, p: PopupSurface, seat: WlSeat, serial: Serial) {
+        let kind = PopupKind::Xdg(p.clone());
+        let Ok(root) = find_popup_root_surface(&kind) else {
+            p.send_popup_done();
+            return;
+        };
+        let keyboard = self.seat.get_keyboard().unwrap();
+        let pointer = self.seat.get_pointer().unwrap();
+        if Seat::from_resource(&seat).as_ref() != Some(&self.seat)
+            || !self.windows.iter().any(|w| w.surface() == &root && w.visible() && Some(w.id) == self.focus)
+            || !(self.delivered.contains(&serial) || self.popup_grab.as_ref().is_some_and(|g| g.serial() == serial))
+            || (pointer.is_grabbed() && !pointer.has_grab(serial) && self.popup_grab.is_none())
+        {
+            let _ = PopupManager::dismiss_popup(&root, &kind);
+            return;
+        }
+        if let Ok(grab) = self.popups.grab_popup(root, kind, &self.seat, serial) {
+            keyboard.set_focus(self, grab.current_grab(), serial);
+            keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+            pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+            self.popup_grab = Some(grab);
+        }
+    }
+    fn reposition_request(&mut self, p: PopupSurface, pos: PositionerState, token: u32) {
+        if self.position_popup(&p, pos) {
+            p.send_repositioned(token);
+        }
+    }
 }
 impl XdgDecorationHandler for Scene {
     fn new_decoration(&mut self, top: ToplevelSurface) {

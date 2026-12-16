@@ -10,16 +10,11 @@ use smithay::{
         egl::{EGLContext, EGLDisplay, native::EGLSurfacelessDisplay},
         renderer::{
             Bind, Color32F, ExportMem, Frame, Offscreen, Renderer,
-            element::{
-                Kind,
-                surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
-                utils::CropRenderElement,
-            },
+            element::{AsRenderElements, surface::WaylandSurfaceRenderElement, utils::CropRenderElement},
             gles::{GlesRenderer, GlesTarget, GlesTexture},
             utils::draw_render_elements,
         },
     },
-    desktop::utils::send_frames_surface_tree,
     utils::{Rectangle, Transform},
 };
 
@@ -60,6 +55,7 @@ impl Backend {
         readback(renderer, mapping, size, false)
     }
     pub fn draw(&mut self, s: &mut Scene, read: bool) -> Result<Option<Pixels>> {
+        s.update_surfaces();
         let size = s.size;
         let (renderer, mapping, flip) = match self {
             Self::Headless { renderer, texture } => {
@@ -84,7 +80,7 @@ impl Backend {
         for window in &mut s.windows {
             if window.visible() {
                 window.drawn = window.commit;
-                send_frames_surface_tree(window.surface(), &s.output, s.start.elapsed(), None, |_, _| Some(s.output.clone()));
+                window.tree.send_frame(&s.output, s.start.elapsed(), None, |_, _| Some(s.output.clone()));
             }
         }
         mapping.map(|mapping| readback(renderer, mapping, size, flip)).transpose()
@@ -108,8 +104,7 @@ fn paint(
         } else {
             w.rect
         };
-        let tree: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-            render_elements_from_surface_tree(r, w.surface(), w.origin(rect), 1., 1., Kind::Unspecified);
+        let tree: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = w.tree.render_elements(r, w.origin(rect).into(), 1.0.into(), 1.0);
         elements.extend(tree.into_iter().filter_map(|e| CropRenderElement::from_element(e, 1., rect)));
     }
     let damage = [Bounds::from_size(size)];
