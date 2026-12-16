@@ -69,10 +69,12 @@
         (desktop-click! d w (- (cadr copy) 10) (+ (caddr copy) 10))
         (desktop-wait d (lambda (s) (and (field s 'policy) (in-guest? s))))
         (unless (equal? (field w 'views) (field (views 3) 'views)) (error "Padding click changed layout"))
-        (desktop-click! d w (+ (cadr copy) 10) (+ (caddr copy) 10))
-        (desktop-wait d (lambda (s) (and (field s 'policy) (in-guest? s))))
-        (host-keys "C-x 1")
-        (unless (= (car copy) (caar (field (views 1) 'views))) (error "Wrong copy survived")))
+        ;; Click a different copy and send the command through the same
+        ;; host seat without waiting for a round trip through the editor.
+        (let ((other (find (lambda (v) (< (caddr v) 20)) (cdr (field w 'views)))))
+          (desktop-click! outer (car (desktop-windows (desktop-state outer))) (+ (cadr other) 10) (+ (caddr other) 10))
+          (host-keys "C-x 1")
+          (unless (= (car other) (caar (field (views 1) 'views))) (error "Wrong copy survived"))))
       (desktop-resize! outer 4 400)
       (desktop-wait d (lambda (s) (and (equal? (field s 'size) '(4 400)) (field s 'policy)
                                       (not (field (desktop-window s id) 'visible)))))

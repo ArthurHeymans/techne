@@ -683,3 +683,17 @@ delegate_seat!(Scene);
 delegate_shm!(Scene);
 delegate_data_device!(Scene);
 delegate_primary_selection!(Scene);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thin_copies_keep_a_pixel_in_each_dimension() {
+        for (size, pane, expected) in [((1200, 24), (16, 300), (16, 1)), ((24, 1200), (300, 16), (1, 16))] {
+            let view = View::fit(1, Bounds::from_size(pane.into()), size.into());
+            assert_eq!(view.rect.size, expected.into());
+            assert_eq!(view.rect.size, Extent::from(size).to_f64().upscale(view.scale).to_i32_round());
+        }
+    }
+}
