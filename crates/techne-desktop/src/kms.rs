@@ -45,7 +45,35 @@ struct Scanout {
     pending: bool,
 }
 
+// A seat grant doesn't guarantee that either device has resumed. In
+// particular, Smithay marks DRM active *before* resetting its state.
+#[derive(Clone, Copy, PartialEq)]
+enum Availability {
+    Paused,
+    Retry(Instant),
+    Ready,
+}
+impl Availability {
+    fn due(self) -> bool {
+        matches!(self, Self::Retry(at) if Instant::now() >= at)
+    }
+    fn attempt(&mut self, name: &str, result: Result<()>) {
+        *self = match result {
+            Ok(()) => {
+                eprintln!("techne: {name} resumed");
+                Self::Ready
+            }
+            Err(e) => {
+                eprintln!("techne: retrying {name} resume: {e:#}");
+                Self::Retry(Instant::now() + Duration::from_millis(500))
+            }
+        };
+    }
+}
+
 pub struct Console {
+    scanout: Availability,
+    devices: Availability,
     heads: Vec<Scanout>,
     pub renderer: GlesRenderer,
     buttons: std::collections::HashSet<u32>,
@@ -153,8 +181,9 @@ impl Console {
             let drm = device.create_surface(crtc, mode, &[connector.handle()])?;
             let allocator = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
             let surface = GbmBufferedSurface::new(drm, allocator, &[Fourcc::Xrgb8888, Fourcc::Argb8888], formats.clone())?;
-            eprintln!("techne: {connector} {w}x{h} @ {} Hz, x={}", mode.vrefresh(), bounds.loc.x);
-            heads.push(Scanout { connector, refresh: mode.vrefresh() as i32 * 1000, surface, bounds, pending: false });
+            let refresh = smithay::output::Mode::from(mode).refresh;
+            eprintln!("techne: {connector} {w}x{h} @ {:.3} Hz, x={}", f64::from(refresh) / 1000., bounds.loc.x);
+            heads.push(Scanout { connector, refresh, surface, bounds, pending: false });
         }
         handle.insert_source(notifier, |event, _, wake| wake.native.push(Event::Drm(event))).map_err(|e| e.error)?;
         let mut input = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
@@ -162,7 +191,20 @@ impl Console {
         handle
             .insert_source(LibinputInputBackend::new(input.clone()), |event, _, wake| wake.native.push(Event::Input(event)))
             .map_err(|e| e.error)?;
-        Ok((Self { heads, renderer, keys: Default::default(), buttons: Default::default(), device, input, session }, size))
+        Ok((
+            Self {
+                scanout: Availability::Ready,
+                devices: Availability::Ready,
+                heads,
+                renderer,
+                keys: Default::default(),
+                buttons: Default::default(),
+                device,
+                input,
+                session,
+            },
+            size,
+        ))
     }
 
     pub fn monitor(&self, index: usize) -> (String, (i32, i32), i32) {
@@ -171,7 +213,37 @@ impl Console {
         (head.connector.to_string(), (w as i32, h as i32), head.refresh)
     }
     pub fn ready(&self) -> bool {
-        self.device.is_active() && self.session.is_active() && self.heads.iter().all(|head| !head.pending)
+        self.scanout == Availability::Ready && self.session.is_active() && self.heads.iter().all(|head| !head.pending)
+    }
+    fn restore_scanout(&mut self) -> Result<()> {
+        // activate(true) skips the reset when a previous reset failed and
+        // left the active bit set. Always retry the actual reset.
+        self.device.activate(false)?;
+        self.device.reset_state()?;
+        for head in &mut self.heads {
+            if head.pending {
+                head.surface.frame_submitted()?;
+                head.pending = false;
+            }
+            head.surface.reset_buffers();
+        }
+        Ok(())
+    }
+    // The supervisor wakes this loop at least every 200 ms even when
+    // neither the paused input devices nor the display produces events.
+    pub fn recover(&mut self, scene: &mut Scene) {
+        if !self.session.is_active() {
+            return;
+        }
+        if self.scanout.due() {
+            let result = self.restore_scanout();
+            self.scanout.attempt("DRM", result);
+            scene.dirty = true;
+        }
+        if self.devices.due() {
+            let result = self.input.resume().map_err(|()| anyhow::anyhow!("failed to resume input seat"));
+            self.devices.attempt("libinput", result);
+        }
     }
     pub fn draw(&mut self, scene: &Scene) -> Result<()> {
         for head in &mut self.heads {
@@ -187,8 +259,13 @@ impl Console {
     pub fn dispatch(&mut self, s: &mut Scene, event: Event) -> Result<()> {
         match event {
             Event::Seat(SessionEvent::PauseSession) => {
-                self.input.suspend();
+                s.end_scroll();
+                if self.devices == Availability::Ready {
+                    self.input.suspend();
+                }
                 self.device.pause();
+                self.scanout = Availability::Paused;
+                self.devices = Availability::Paused;
                 for button in self.buttons.drain() {
                     s.button(button, ButtonState::Released);
                 }
@@ -200,17 +277,8 @@ impl Console {
                 eprintln!("techne: seat paused");
             }
             Event::Seat(SessionEvent::ActivateSession) => {
-                self.device.activate(true)?;
-                self.input.resume().map_err(|()| anyhow::anyhow!("resume input seat"))?;
-                for head in &mut self.heads {
-                    if head.pending {
-                        head.surface.frame_submitted()?;
-                        head.pending = false;
-                    }
-                    head.surface.reset_buffers();
-                }
-                s.dirty = true;
-                eprintln!("techne: seat active");
+                self.scanout = Availability::Retry(Instant::now());
+                self.devices = Availability::Retry(Instant::now());
             }
             Event::Drm(DrmEvent::VBlank(crtc)) => {
                 if let Some(head) = self.heads.iter_mut().find(|h| h.surface.crtc() == crtc && h.pending) {
@@ -219,7 +287,7 @@ impl Console {
                 }
             }
             Event::Drm(DrmEvent::Error(e)) => return Err(e.into()),
-            Event::Input(input) if self.device.is_active() && self.session.is_active() => self.input(s, input)?,
+            Event::Input(input) if self.devices == Availability::Ready && self.session.is_active() => self.input(s, input)?,
             _ => {}
         }
         Ok(())

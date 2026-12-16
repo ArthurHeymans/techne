@@ -165,6 +165,7 @@ fn run(args: &[String]) -> Result<()> {
                     scene.dirty = true;
                 }
             }
+            console.recover(&mut scene);
         }
         for event in wake.input.drain(..) {
             if !nested::handle(&mut scene, &renderer, event)? {

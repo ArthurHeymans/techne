@@ -80,7 +80,6 @@ pub enum Placement {
 #[derive(Clone, Copy)]
 pub struct View {
     pub id: Option<u64>,
-
     pub rect: Bounds,
     pub scale: smithay::utils::Scale<f64>,
 }
@@ -227,7 +226,8 @@ pub struct Scene {
     pub applied_epoch: Option<u64>,
     pub select: Option<(u64, Option<u64>)>,
     pub pointer_location: smithay::utils::Point<f64, smithay::utils::Logical>,
-    pub pointer_view: Option<View>,
+    pub pointer_view: Option<crate::input::PointerView>,
+    pub scrolling: [bool; 2],
     pub deferred_keys: Vec<(smithay::input::keyboard::Keycode, smithay::backend::input::KeyState)>,
     layout: u64,
 }
@@ -290,6 +290,7 @@ impl Scene {
             select: None,
             pointer_location: (0., 0.).into(),
             pointer_view: None,
+            scrolling: [false; 2],
             deferred_keys: Vec::new(),
             layout: 0,
         })
@@ -757,6 +758,16 @@ delegate_primary_selection!(Scene);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drag_follows_a_resized_copy_without_moving_the_grab_origin() {
+        // The pane moved 100 pixels right and now shows a 200x200 client
+        // at half size. Its center must still address client pixel 100.
+        let copy = View::copy(1, Bounds::new((120, 10).into(), (100, 100).into()), (200, 200).into());
+        let start = (20., 10.).into();
+        let event = copy.grab_location((170., 60.).into(), (120., 10.).into(), start);
+        assert_eq!(event - start, (100., 100.).into());
+    }
 
     #[test]
     fn thin_copies_fill_the_pane_but_previews_show_the_whole_display() {

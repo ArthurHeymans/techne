@@ -37,7 +37,8 @@ result/bin/run-techne-kms-vm
 The VM uses two virtio scanouts and a local QEMU monitor. Connect with
 `socat - UNIX-CONNECT:"$TECHNE_MONITOR"` from another terminal. Use
 `sendkey ctrl-alt-f2`, then `sendkey ctrl-alt-f1`. Check the serial log
-for `seat paused` followed by `seat active`. Enter `quit` to end the VM.
+for `seat paused`, then `DRM resumed` and `libinput resumed`. Enter `quit`
+to end the VM.
 
 ## Nested session
 
