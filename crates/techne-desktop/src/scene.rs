@@ -80,21 +80,23 @@ pub enum Placement {
 #[derive(Clone, Copy)]
 pub struct View {
     pub id: Option<u64>,
+    pub pane: Bounds,
     pub rect: Bounds,
     pub scale: f64,
 }
 impl View {
     pub fn single(rect: Bounds) -> Self {
-        Self { id: None, rect, scale: 1. }
+        Self { id: None, pane: rect, rect, scale: 1. }
     }
-    fn fit(id: u64, mut rect: Bounds, size: Extent) -> Self {
+    fn fit(id: u64, pane: Bounds, size: Extent) -> Self {
+        let mut rect = pane;
         let scale = (rect.size.w as f64 / size.w as f64).min(rect.size.h as f64 / size.h as f64);
         let width = (size.w as f64 * scale).round() as i32;
         let height = (size.h as f64 * scale).round() as i32;
         rect.loc.x += (rect.size.w - width) / 2;
         rect.loc.y += (rect.size.h - height) / 2;
         rect.size = (width, height).into();
-        Self { id: Some(id), rect, scale }
+        Self { id: Some(id), pane, rect, scale }
     }
 }
 

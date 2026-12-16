@@ -65,6 +65,10 @@
       (host-keys "C-x 2")
       (let* ((w (views 3)) (copy (find (lambda (v) (> (caddr v) 400)) (field w 'views))))
         (desktop-look d #:to (at "views.png"))
+        ;; Clicking the padding must not insert a native pane behind it.
+        (desktop-click! d w (- (cadr copy) 10) (+ (caddr copy) 10))
+        (desktop-wait d (lambda (s) (and (field s 'policy) (in-guest? s))))
+        (unless (equal? (field w 'views) (field (views 3) 'views)) (error "Padding click changed layout"))
         (desktop-click! d w (+ (cadr copy) 10) (+ (caddr copy) 10))
         (desktop-wait d (lambda (s) (and (field s 'policy) (in-guest? s))))
         (host-keys "C-x 1")

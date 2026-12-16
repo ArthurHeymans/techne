@@ -123,12 +123,16 @@ impl Scene {
             at + (location - at).downscale(v.scale)
         };
         let hit = self.windows.iter().rev().filter(|w| w.visible()).find_map(|w| {
-            w.views().filter(|v| v.rect.to_f64().contains((location.x, location.y))).find_map(|v| {
-                let origin = Point::<i32, Logical>::from(w.origin(v.rect)).to_f64();
-                w.tree
-                    .surface_under(local(v) - origin, WindowSurfaceType::ALL)
-                    .map(|(surface, offset)| (w.id, (surface, origin + offset.to_f64()), v))
-            })
+            let view = w.views().find(|v| v.pane.to_f64().contains((location.x, location.y)))?;
+            // A pane owns its padding, but there is no client pixel to
+            // click there. Never fall through to the editor underneath it.
+            let target = if view.rect.to_f64().contains((location.x, location.y)) {
+                let point = local(view) - Point::<i32, Logical>::from(w.origin(view.rect)).to_f64();
+                w.tree.surface_under(point, WindowSurfaceType::ALL).map(|(surface, offset)| (surface, point - offset.to_f64()))
+            } else {
+                None
+            };
+            (target.is_some() || view.id.is_some()).then_some((w.id, target, view))
         });
         let id = hit.as_ref().map(|v| v.0);
         ensure!(expected.is_none() || expected == id, "pointer target changed");
@@ -141,7 +145,11 @@ impl Scene {
         }
         let location = self.pointer_view.map_or(location, local);
         let event = MotionEvent { location, serial: SERIAL_COUNTER.next_serial(), time: self.start.elapsed().as_millis() as u32 };
-        pointer.motion(self, hit.map(|v| v.1), &event);
+        // Smithay keeps this destination for DnD and for focus restoration
+        // after a drag. Express its origin in the event's coordinate space,
+        // even if the drag started in a differently scaled view.
+        let focus = hit.and_then(|v| v.1).map(|(surface, point)| (surface, location - point));
+        pointer.motion(self, focus, &event);
         pointer.frame(self);
         Ok(id)
     }

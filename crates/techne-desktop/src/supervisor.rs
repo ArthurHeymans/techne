@@ -49,6 +49,7 @@ pub struct Supervisor {
     socket: UnixDatagram,
     registration: RegistrationToken,
     epoch: u64,
+    selection: Option<(u64, Option<u64>)>,
     sent: Option<Inventory>,
     pending: Option<Pending>,
     life: Life,
@@ -96,6 +97,7 @@ impl Supervisor {
             socket,
             registration,
             epoch: 0,
+            selection: None,
             sent: None,
             pending: None,
             life: Life::Running { started: Instant::now(), failures: 0 },
@@ -177,7 +179,10 @@ impl Supervisor {
         if self.sent.as_ref() != Some(&current) || s.select.is_some() || (self.pending.is_none() && !self.notices.is_empty()) {
             self.epoch += 1;
             s.applied_epoch = None;
-            let (select, view) = match s.select.take() {
+            // A resize or a newly mapped application can supersede an
+            // unacknowledged click. Keep the specific view until delivery.
+            self.selection = s.select.take().or(self.selection);
+            let (select, view) = match self.selection {
                 Some((id, view)) => (Some(id), view),
                 None => (s.focus.filter(|id| *id != base), None),
             };
@@ -239,6 +244,7 @@ impl Supervisor {
                 continue;
             };
             if self.pending.take().is_some() {
+                self.selection = None;
                 s.applied_epoch = Some(epoch);
                 s.note("policy", epoch);
             }
