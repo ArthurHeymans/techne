@@ -13,7 +13,7 @@
     (expect #t (and (string-contains (tool-ref h 'cli) "techne tool [--text] ROOT FORM") #t))
     (expect #f (tool-ref h 'recipes))
     (expect #t (pair? (tool-ref h 'signatures)))
-    (expect 23 (length (tool-help 'recipes)))
+    (expect 24 (length (tool-help 'recipes)))
     (expect #t (and (tool-ref (tool-help 'guide) 'limits) #t))
     (expect #t (string? (tool-ref h 'purpose)))
 
