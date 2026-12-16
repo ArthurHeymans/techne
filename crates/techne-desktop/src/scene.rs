@@ -5,7 +5,8 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use smithay::{
     backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
-    delegate_compositor, delegate_data_device, delegate_output, delegate_seat, delegate_shm, delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_compositor, delegate_data_device, delegate_fractional_scale, delegate_output, delegate_seat, delegate_shm,
+    delegate_single_pixel_buffer, delegate_viewporter, delegate_xdg_decoration, delegate_xdg_shell,
     input::{Seat, SeatHandler, SeatState, pointer::CursorImageStatus},
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
@@ -22,7 +23,8 @@ use smithay::{
     wayland::{
         buffer::BufferHandler,
         compositor::{CompositorClientState, CompositorHandler, CompositorState, with_states},
-        output::OutputHandler,
+        fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState, with_fractional_scale},
+        output::{OutputHandler, OutputManagerState},
         selection::{
             SelectionHandler,
             data_device::{ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler, set_data_device_focus},
@@ -32,6 +34,8 @@ use smithay::{
             decoration::{XdgDecorationHandler, XdgDecorationState},
         },
         shm::{ShmHandler, ShmState},
+        single_pixel_buffer::SinglePixelBufferState,
+        viewporter::ViewporterState,
     },
 };
 use std::{collections::VecDeque, os::fd::OwnedFd, time::Instant};
@@ -162,7 +166,11 @@ impl Scene {
         let mode = Mode { size, refresh: 60_000 };
         output.change_current_state(Some(mode), None, None, Some((0, 0).into()));
         output.set_preferred(mode);
+        OutputManagerState::new_with_xdg_output::<Self>(dh);
         output.create_global::<Self>(dh);
+        ViewporterState::new::<Self>(dh);
+        FractionalScaleManagerState::new::<Self>(dh);
+        SinglePixelBufferState::new::<Self>(dh);
         let mut seats = SeatState::new();
         let mut seat = seats.new_wl_seat(dh, "techne");
         seat.add_keyboard(Default::default(), 400, 25)?;
@@ -402,6 +410,13 @@ impl XdgDecorationHandler for Scene {
     }
 }
 impl OutputHandler for Scene {}
+impl FractionalScaleHandler for Scene {
+    fn new_fractional_scale(&mut self, surface: WlSurface) {
+        // The nested window's host scale is not the scale of its clients.
+        let preferred = self.output.current_scale().fractional_scale();
+        with_states(&surface, |state| with_fractional_scale(state, |scale| scale.set_preferred_scale(preferred)));
+    }
+}
 impl BufferHandler for Scene {
     fn buffer_destroyed(&mut self, _: &WlBuffer) {}
 }
@@ -438,6 +453,9 @@ delegate_compositor!(Scene);
 delegate_xdg_shell!(Scene);
 delegate_xdg_decoration!(Scene);
 delegate_output!(Scene);
+delegate_viewporter!(Scene);
+delegate_fractional_scale!(Scene);
+delegate_single_pixel_buffer!(Scene);
 delegate_seat!(Scene);
 delegate_shm!(Scene);
 delegate_data_device!(Scene);

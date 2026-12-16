@@ -35,6 +35,12 @@ fn desktop_scenario(script: &str) -> (tempfile::TempDir, std::path::PathBuf) {
 
 #[cfg(feature = "desktop")]
 #[test]
+fn output_protocols_follow_a_resize() {
+    desktop_scenario("output");
+}
+
+#[cfg(feature = "desktop")]
+#[test]
 #[ignore = "needs headless sway and grim"]
 fn nested_readback_agrees_with_host() {
     let (_temp, dir) = desktop_scenario("nested");
