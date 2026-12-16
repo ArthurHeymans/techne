@@ -59,7 +59,7 @@
           StandardOutput = "journal";
           StandardError = "file:/dev/ttyS0";
           WorkingDirectory = "/home/tester";
-          ExecStart = "/techne/bin/techne desktop --kms /dev/dri/card0 -- ${pkgs.foot}/bin/foot --font=DejaVuSansMono";
+          ExecStart = "/techne/bin/techne desktop --kms /dev/dri/card0 -- ${pkgs.foot}/bin/foot --font=DejaVuSansMono --working-directory=/tmp/shared";
         };
       };
     })

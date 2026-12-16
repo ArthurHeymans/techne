@@ -30,15 +30,41 @@ KVM and a render node that supports EGL. Choose a free monitor socket:
 ```sh
 nix build .#kms-vm
 export TECHNE_ROOT="$PWD" TECHNE_RENDER_NODE=/dev/dri/renderD129
-export TECHNE_MONITOR="$(mktemp -d)/qemu.sock"
+work=$(mktemp -d)
+export TECHNE_MONITOR="$work/qemu.sock" SHARED_DIR="$work/shared"
+install -d -m 0777 "$SHARED_DIR"
+echo "$work"
 result/bin/run-techne-kms-vm
 ```
 
-The VM uses two virtio scanouts and a local QEMU monitor. Connect with
-`socat - UNIX-CONNECT:"$TECHNE_MONITOR"` from another terminal. Use
-`sendkey ctrl-alt-f2`, then `sendkey ctrl-alt-f1`. Check the serial log
-for `seat paused`, then `DRM resumed` and `libinput resumed`. Enter `quit`
-to end the VM.
+Use a fresh private directory for each run. Its `shared` subdirectory is
+writable by the guest and appears at `/tmp/shared` in the VM. Foot starts
+there. From another terminal, connect with `socat - UNIX-CONNECT:DIR/qemu.sock`,
+replacing `DIR` with the printed directory. After both frames and Foot have
+started, enter these commands one at a time at the QEMU monitor:
+
+```text
+sendkey ctrl-x
+sendkey o
+sendkey shift-dot
+sendkey o
+sendkey ctrl-alt-f2
+```
+
+This selects Foot and starts typing `>ok` in the shell. Wait for `seat
+paused` on the serial console, then enter `sendkey ctrl-alt-f1`. Wait for
+a **new** `first frame displayed on all outputs` after `DRM resumed`.
+This reports page flip completion on both outputs, not just a successful
+reset. Finish the command in the same terminal:
+
+```text
+sendkey k
+sendkey ret
+```
+
+Check that `DIR/shared/ok` now exists on the host. A fresh shell or a
+keyboard that did not return cannot complete the command. Enter `quit`
+in the monitor to end the VM.
 
 ## Nested session
 
