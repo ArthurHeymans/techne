@@ -50,6 +50,31 @@
       ;; leaves it no drawable pixels. The placement must still be accepted.
       (host-keys "C-x 1")
       (desktop-wait d (lambda (s) (and (in-guest? s) (< (car (field (desktop-window s id) 'rect)) 20))))
+      ;; One live client, three views. Click the scaled lower-left copy
+      ;; while the same client already has keyboard focus. Keeping just that
+      ;; view must promote it, not switch back to the largest one.
+      (define (views n)
+        (desktop-wait d (lambda (s)
+                          (let ((w (desktop-window s id)))
+                            (and (in-guest? s) (field s 'policy) w
+                                 (= n (length (field w 'views)))
+                                 (equal? (cddr (field w 'rect)) (field w 'buffer))
+                                 (= (field w 'drawn) (field w 'commit)) w)))))
+      (host-keys "C-x 3")
+      (views 2)
+      (host-keys "C-x 2")
+      (let* ((w (views 3)) (copy (find (lambda (v) (> (caddr v) 400)) (field w 'views))))
+        (desktop-look d #:to (at "views.png"))
+        ;; Clicking the padding must not insert a native pane behind it.
+        (desktop-click! d w (- (cadr copy) 10) (+ (caddr copy) 10))
+        (desktop-wait d (lambda (s) (and (field s 'policy) (in-guest? s))))
+        (unless (equal? (field w 'views) (field (views 3) 'views)) (error "Padding click changed layout"))
+        ;; Click a different copy and send the command through the same
+        ;; host seat without waiting for a round trip through the editor.
+        (let ((other (find (lambda (v) (< (caddr v) 20)) (cdr (field w 'views)))))
+          (desktop-click! outer (car (desktop-windows (desktop-state outer))) (+ (cadr other) 10) (+ (caddr other) 10))
+          (host-keys "C-x 1")
+          (unless (= (car other) (caar (field (views 1) 'views))) (error "Wrong copy survived"))))
       (desktop-resize! outer 4 400)
       (desktop-wait d (lambda (s) (and (equal? (field s 'size) '(4 400)) (field s 'policy)
                                       (not (field (desktop-window s id) 'visible)))))

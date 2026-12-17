@@ -1,5 +1,5 @@
-;;; A guest owns a single slot, identified by view, not pane index. The
-;;; split tree and navigation commands still deal only in views.
+;;; A guest owns a document. Splitting a view shares that document, just
+;;; as it does for text. Keep one view even while the guest is hidden.
 (require "session.scm")
 (require "commands.scm")
 (require "dispatch.scm")
@@ -51,8 +51,11 @@ Use async-shell-command instead to collect output in an editor buffer."
                  (require-launcher s)
                  (%launch (list "sh" "-c" (candidate-text c)) dir)))))
 
+(define (shows-guest? v entry)
+  (document=? (view-document v) (view-document (cadr entry))))
+
 (define (guest s v)
-  (find (lambda (entry) (= (view-id v) (view-id (cadr entry)))) (or (sget s 'guests) '())))
+  (find (lambda (entry) (shows-guest? v entry)) (or (sget s 'guests) '())))
 
 (define (desktop-pane s v)
   "Return the desktop epoch and guest id of V in S.
@@ -69,7 +72,7 @@ Outside desktop sessions, return no fields."
     (and entry (string-append (caddr entry) "  [Wayland " (number->string (car entry)) "]"))))
 
 (define (guest-index s entry)
-  (list-index (lambda (v) (= (view-id v) (view-id (cadr entry)))) (session-panes s)))
+  (list-index (lambda (v) (shows-guest? v entry)) (session-panes s)))
 
 (define (show-guest! s entry)
   (unless (guest-index s entry) (split-pane! s 'right (cadr entry))))
@@ -86,11 +89,14 @@ A missed update needs no replay."
          (apps (map vector->list (vector->list (dict-ref message "apps"))))
          (old (or (sget s 'guests) '())))
     (unless (equal? epoch (sget s 'desktop-epoch))
-      (for-each (lambda (entry)
-                  (let ((i (guest-index s entry)))
-                    (when (and i (not (assv (car entry) apps)))
-                      (if (pair? (cdr (session-panes s))) (delete-pane! s i)
-                          (set-session-panes! s (list (make-view (make-document "") "user")) 0))))) old)
+      ;; Remove every copy of a closed client, in reverse pane order.
+      (let loop ((i (- (length (session-panes s)) 1)))
+        (when (>= i 0)
+          (let ((entry (guest s (list-ref (session-panes s) i))))
+            (when (and entry (not (assv (car entry) apps)))
+              (if (pair? (cdr (session-panes s))) (delete-pane! s i)
+                  (set-session-panes! s (list (make-view (make-document "") "user")) 0))))
+          (loop (- i 1))))
       (sset! s 'guests
              (map (lambda (app)
                     (let ((was (assv (car app) old)))
@@ -109,7 +115,13 @@ A missed update needs no replay."
                          (focus-view! s v))))))
               ((and (integer? focus) (assv focus (sget s 'guests)))
                => (lambda (entry)
-                    (let ((index (guest-index s entry))) (when index (sset! s 'focus index)))))))
+                    (let* ((view (dict-ref message "view" #f))
+                           (index (or (and (integer? view)
+                                           (list-index (lambda (v) (and (= view (view-id v)) (shows-guest? v entry)))
+                                                       (session-panes s)))
+                                      (and (shows-guest? (pane-view s) entry) (session-focus s))
+                                      (guest-index s entry))))
+                      (when index (sset! s 'focus index)))))))
       (sset! s 'desktop-map desktop-map)
       (sset! s 'desktop-epoch epoch)
       (let ((notice (dict-ref message "notice" #f)))

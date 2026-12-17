@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-type Tiles = Vec<(u64, i32, i32, i32, i32)>;
+type Tiles = Vec<(u64, u64, i32, i32, i32, i32)>;
 
 #[derive(serde::Deserialize)]
 #[serde(untagged)]
@@ -49,6 +49,7 @@ pub struct Supervisor {
     socket: UnixDatagram,
     registration: RegistrationToken,
     epoch: u64,
+    selection: Option<(u64, Option<u64>)>,
     sent: Option<Inventory>,
     pending: Option<Pending>,
     life: Life,
@@ -96,6 +97,7 @@ impl Supervisor {
             socket,
             registration,
             epoch: 0,
+            selection: None,
             sent: None,
             pending: None,
             life: Life::Running { started: Instant::now(), failures: 0 },
@@ -118,6 +120,7 @@ impl Supervisor {
                 Life::Backoff(_) => 0,
                 _ => {
                     handle.remove(self.registration);
+                    s.cancel_deferred_keys();
                     s.applied_epoch = None;
                     match self.life {
                         Life::Running { .. } if status.success() => return Ok(false),
@@ -177,11 +180,17 @@ impl Supervisor {
         if self.sent.as_ref() != Some(&current) || s.select.is_some() || (self.pending.is_none() && !self.notices.is_empty()) {
             self.epoch += 1;
             s.applied_epoch = None;
-            let select = s.select.take().or(s.focus.filter(|id| *id != base));
+            // A resize or a newly mapped application can supersede an
+            // unacknowledged click. Keep the specific view until delivery.
+            self.selection = s.select.take().or(self.selection);
+            let (select, view) = match self.selection {
+                Some((id, view)) => (Some(id), view),
+                None => (s.focus.filter(|id| *id != base), None),
+            };
             // Carry failures through superseding layouts until the editor
             // acknowledges the snapshot that contains them.
             let notice = self.pending.take().and_then(|p| p.notice).or_else(|| self.notices.pop_front());
-            let msg = json!({"epoch":self.epoch,"base":base,"apps":current.apps,"select":select,"notice":notice});
+            let msg = json!({"epoch":self.epoch,"base":base,"apps":current.apps,"select":select,"view":view,"notice":notice});
             self.sent = Some(current);
             self.pending = Some(Pending { retry: Instant::now(), bytes: serde_json::to_vec(&msg)?, notice });
         }
@@ -212,12 +221,12 @@ impl Supervisor {
                 }
                 Err(_) => continue,
             };
-            if epoch != self.epoch || tiles.len() > s.windows.len() {
+            if epoch != self.epoch || tiles.len() > 512 {
                 continue;
             }
             let mut placed = std::collections::HashSet::new();
-            if !tiles.iter().all(|&(id, x, y, w, h)| {
-                placed.insert(id)
+            if !tiles.iter().all(|&(id, view, x, y, w, h)| {
+                placed.insert(view)
                     && x >= 0
                     && y >= 0
                     && w > 0
@@ -236,21 +245,31 @@ impl Supervisor {
                 continue;
             };
             if self.pending.take().is_some() {
+                self.selection = None;
                 s.applied_epoch = Some(epoch);
                 s.note("policy", epoch);
             }
             let mut changed = false;
             for w in s.windows.iter_mut().filter(|w| !w.base()) {
-                let tile = tiles.iter().find(|t| t.0 == w.id);
-                let placement = if tile.is_some() { Placement::Tile } else { Placement::Hidden };
-                changed |= w.placement != placement;
-                w.placement = placement;
-                if let Some(&(_, x, y, width, height)) = tile {
-                    let rect = Bounds::new((x, y).into(), (width, height).into());
-                    if w.rect != rect {
-                        w.rect = rect;
+                // A Wayland client can be configured at only one size. The
+                // largest pane sets it, independently of keyboard focus.
+                let mut views = tiles
+                    .iter()
+                    .filter(|t| t.0 == w.id)
+                    .map(|&(_, view, x, y, width, height)| (view, Bounds::new((x, y).into(), (width, height).into())))
+                    .collect::<Vec<_>>();
+                let (placement, rect) = if let Some((i, _)) = views.iter().enumerate().max_by_key(|(_, (_, r))| r.size.w * r.size.h) {
+                    let (primary, rect) = views.remove(i);
+                    (Placement::Views { primary, copies: views }, rect)
+                } else {
+                    (Placement::Hidden, w.rect)
+                };
+                if w.placement != placement || w.rect != rect {
+                    changed = true;
+                    w.placement = placement;
+                    w.rect = rect;
+                    if w.visible() {
                         w.configure(w.id == target);
-                        changed = true;
                     }
                 }
             }

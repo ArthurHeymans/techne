@@ -316,6 +316,7 @@ Each is (hang LINE AT) or (block AT IMAGE), as `buffer-projections' says."
 
 (define (cursor-shape s view)
   "Return the caret of VIEW in session S: block, bar, or hidden."
-  (cond ((not (option (document-buffer (view-document view)) 'cursor-visible)) 'hidden)
+  (cond ((desktop-pane-label s view) 'hidden)
+        ((not (option (document-buffer (view-document view)) 'cursor-visible)) 'hidden)
         ((and (view=? view (session-view s)) (memq (sget s 'mode) '(normal visual))) 'block)
         (else 'bar)))

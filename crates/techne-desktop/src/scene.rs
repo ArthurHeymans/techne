@@ -67,12 +67,40 @@ impl ClientState {
 }
 impl ClientData for ClientState {}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Placement {
     Canvas,
     Fullscreen,
     Tile,
+    Views { primary: u64, copies: Vec<(u64, Bounds)> },
     Hidden,
+}
+
+/// The visible part of a pane. Use the same fit for painting and input.
+#[derive(Clone, Copy)]
+pub struct View {
+    pub id: Option<u64>,
+    pub pane: Bounds,
+    pub rect: Bounds,
+    pub scale: smithay::utils::Scale<f64>,
+}
+impl View {
+    pub fn single(rect: Bounds) -> Self {
+        Self { id: None, pane: rect, rect, scale: 1.0.into() }
+    }
+    fn fit(id: u64, pane: Bounds, size: Extent) -> Self {
+        let mut rect = pane;
+        let scale = (rect.size.w as f64 / size.w as f64).min(rect.size.h as f64 / size.h as f64);
+        let width = ((size.w as f64 * scale).round() as i32).max(1);
+        let height = ((size.h as f64 * scale).round() as i32).max(1);
+        // Fit to whole pixels first. A subpixel axis must still paint and
+        // accept input across the entire remaining row or column.
+        let scale = (width as f64 / size.w as f64, height as f64 / size.h as f64).into();
+        rect.loc.x += (rect.size.w - width) / 2;
+        rect.loc.y += (rect.size.h - height) / 2;
+        rect.size = (width, height).into();
+        Self { id: Some(id), pane, rect, scale }
+    }
 }
 
 pub struct Window {
@@ -90,6 +118,13 @@ impl Window {
     }
     pub fn visible(&self) -> bool {
         self.mapped && self.placement != Placement::Hidden
+    }
+    pub fn views(&self) -> impl Iterator<Item = View> + '_ {
+        let (id, copies) = match &self.placement {
+            Placement::Views { primary, copies } => (Some(*primary), copies.as_slice()),
+            _ => (None, &[][..]),
+        };
+        std::iter::once(View { id, ..View::single(self.rect) }).chain(copies.iter().map(|&(id, rect)| View::fit(id, rect, self.rect.size)))
     }
     fn top(&self) -> &ToplevelSurface {
         self.tree.toplevel().expect("only Wayland windows")
@@ -125,6 +160,7 @@ impl Window {
             })
             .collect::<Vec<_>>();
         json!({"id":self.id, "app":app, "rect":[r.loc.x,r.loc.y,r.size.w,r.size.h], "buffer":buffer,"popups":popups,
+               "views":self.views().filter_map(|v| {let r = v.rect; Some((v.id?, r.loc.x, r.loc.y, r.size.w, r.size.h))}).collect::<Vec<_>>(),
                "base":self.base(), "visible":self.visible(),
                "mapped":self.mapped, "commit":self.commit, "drawn":self.drawn, "layout":layout})
     }
@@ -136,7 +172,7 @@ impl Window {
             } else {
                 s.states.unset(State::Activated);
             }
-            if self.placement == Placement::Tile {
+            if matches!(self.placement, Placement::Tile | Placement::Views { .. }) {
                 s.states.unset(State::Maximized);
                 for edge in [State::TiledTop, State::TiledRight, State::TiledBottom, State::TiledLeft] {
                     s.states.set(edge);
@@ -175,7 +211,10 @@ pub struct Scene {
     pub focus: Option<u64>,
     pub managed: bool,
     pub applied_epoch: Option<u64>,
-    pub select: Option<u64>,
+    pub select: Option<(u64, Option<u64>)>,
+    pub pointer_location: smithay::utils::Point<f64, smithay::utils::Logical>,
+    pub pointer_view: Option<View>,
+    pub deferred_keys: Vec<(smithay::input::keyboard::Keycode, smithay::backend::input::KeyState)>,
     layout: u64,
 }
 impl Scene {
@@ -221,6 +260,9 @@ impl Scene {
             managed: false,
             applied_epoch: None,
             select: None,
+            pointer_location: (0., 0.).into(),
+            pointer_view: None,
+            deferred_keys: Vec::new(),
             layout: 0,
         })
     }
@@ -267,7 +309,7 @@ impl Scene {
             Command::Resize(w, h) => self.resize(size(w, h)?),
             Command::Focus(id) => {
                 ensure!(self.windows.iter().any(|w| w.id == id && w.visible()), "window is not visible");
-                self.select_window(id);
+                self.select_window(id, None);
             }
             Command::Keys(id, generation, ref keys) => {
                 ensure!(generation == self.layout, "stale layout");
@@ -323,9 +365,10 @@ impl Scene {
             self.focus(target);
         }
     }
-    pub fn select_window(&mut self, id: u64) {
-        if self.focus != Some(id) {
-            self.select = Some(id);
+    pub fn select_window(&mut self, id: u64, view: Option<u64>) {
+        self.cancel_deferred_keys();
+        if self.focus != Some(id) || view.is_some() {
+            self.select = Some((id, view));
         }
         self.focus(Some(id));
     }
@@ -333,6 +376,7 @@ impl Scene {
         if self.focus == id {
             return;
         }
+        self.cancel_deferred_keys();
         self.end_popup_grab();
         self.delivered.clear();
         self.focus = id;
@@ -646,3 +690,17 @@ delegate_seat!(Scene);
 delegate_shm!(Scene);
 delegate_data_device!(Scene);
 delegate_primary_selection!(Scene);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thin_copies_keep_a_pixel_in_each_dimension() {
+        for (size, pane, expected) in [((1200, 24), (16, 300), (16, 1)), ((24, 1200), (300, 16), (1, 16))] {
+            let view = View::fit(1, Bounds::from_size(pane.into()), size.into());
+            assert_eq!(view.rect.size, expected.into());
+            assert_eq!(view.rect.size, Extent::from(size).to_f64().upscale(view.scale).to_i32_round());
+        }
+    }
+}

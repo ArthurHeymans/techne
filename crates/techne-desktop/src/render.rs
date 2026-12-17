@@ -10,7 +10,11 @@ use smithay::{
         egl::{EGLContext, EGLDisplay, native::EGLSurfacelessDisplay},
         renderer::{
             Bind, Color32F, ExportMem, Frame, Offscreen, Renderer,
-            element::{AsRenderElements, surface::WaylandSurfaceRenderElement, utils::CropRenderElement},
+            element::{
+                AsRenderElements,
+                surface::WaylandSurfaceRenderElement,
+                utils::{CropRenderElement, RescaleRenderElement},
+            },
             gles::{GlesRenderer, GlesTarget, GlesTexture},
             utils::draw_render_elements,
         },
@@ -98,14 +102,23 @@ fn paint(
     let mut elements = Vec::new();
     let mut size = s.size;
     for w in s.windows.iter().rev().filter(|w| w.visible() && only.is_none_or(|id| id == w.id)) {
-        let rect = if only.is_some() {
-            size = w.rect.size;
-            Bounds::from_size(size)
-        } else {
-            w.rect
-        };
-        let tree: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = w.tree.render_elements(r, w.origin(rect).into(), 1.0.into(), 1.0);
-        elements.extend(tree.into_iter().filter_map(|e| CropRenderElement::from_element(e, 1., rect)));
+        for view in w.views() {
+            let rect = if only.is_some() {
+                size = w.rect.size;
+                Bounds::from_size(size)
+            } else {
+                view.rect
+            };
+            let tree: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = w.tree.render_elements(r, w.origin(rect).into(), 1.0.into(), 1.0);
+            elements.extend(tree.into_iter().filter_map(|e| {
+                let scaled = RescaleRenderElement::from_element(e, rect.loc, view.scale);
+                CropRenderElement::from_element(scaled, 1., rect)
+            }));
+            // A targeted readback returns the unscaled client once.
+            if only.is_some() {
+                break;
+            }
+        }
     }
     let damage = [Bounds::from_size(size)];
     let mut frame = r.render(target, size, transform)?;

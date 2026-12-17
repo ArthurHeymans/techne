@@ -86,6 +86,14 @@ impl Scene {
     /// A physical prefix can switch to editor command entry. Targeted input
     /// never follows this path: it must not be redirected to another client.
     pub fn host_key(&mut self, key: Keycode, state: KeyState) {
+        if !self.deferred_keys.is_empty() {
+            if self.deferred_keys.len() >= 256 {
+                self.cancel_deferred_keys();
+            } else {
+                self.deferred_keys.push((key, state));
+            }
+            return;
+        }
         if state == KeyState::Pressed
             && let Some(base) = self.windows.iter().find(|w| w.base() && w.mapped).map(|w| w.id)
             && self.focus != Some(base)
@@ -105,10 +113,32 @@ impl Scene {
                     | (false, true, false, xkb::Keysym::ampersand)
                     | (false, false, true, xkb::Keysym::d)
             ) {
+                // The click goes over the policy socket and keys over
+                // Wayland. Don't let a shortcut overtake its selection.
+                if self.select.is_some() || self.applied_epoch.is_none() {
+                    self.deferred_keys.push((key, state));
+                    return;
+                }
                 self.focus(Some(base));
             }
         }
         self.key(key, state);
+    }
+    pub fn resume_keys(&mut self) {
+        if self.applied_epoch.is_some() && self.select.is_none() {
+            for (key, state) in std::mem::take(&mut self.deferred_keys) {
+                self.host_key(key, state);
+            }
+        }
+    }
+    pub fn cancel_deferred_keys(&mut self) {
+        if !self.deferred_keys.is_empty() {
+            self.deferred_keys.clear();
+            // The modifier preceding the prefix was already delivered.
+            for key in self.seat.get_keyboard().unwrap().pressed_keys() {
+                self.key(key, KeyState::Released);
+            }
+        }
     }
     pub fn key(&mut self, key: Keycode, state: KeyState) {
         let time = self.start.elapsed().as_millis() as u32;
@@ -118,17 +148,38 @@ impl Scene {
         self.record_input(serial, keyboard.current_focus());
     }
     pub fn motion(&mut self, location: Point<f64, Logical>, expected: Option<u64>) -> Result<Option<u64>> {
-        let hit = self.windows.iter().rev().filter(|w| w.visible() && w.rect.to_f64().contains((location.x, location.y))).find_map(|w| {
-            let origin = Point::<i32, Logical>::from(w.origin(w.rect)).to_f64();
-            w.tree
-                .surface_under(location - origin, WindowSurfaceType::ALL)
-                .map(|(surface, offset)| (w.id, (surface, origin + offset.to_f64())))
+        let local = |v: crate::scene::View| {
+            let at = Point::<f64, Logical>::from((v.rect.loc.x as f64, v.rect.loc.y as f64));
+            at + (location - at).downscale(v.scale)
+        };
+        let hit = self.windows.iter().rev().filter(|w| w.visible()).find_map(|w| {
+            let view = w.views().find(|v| v.pane.to_f64().contains((location.x, location.y)))?;
+            // A pane owns its padding, but there is no client pixel to
+            // click there. Never fall through to the editor underneath it.
+            let target = if view.rect.to_f64().contains((location.x, location.y)) {
+                let point = local(view) - Point::<i32, Logical>::from(w.origin(view.rect)).to_f64();
+                w.tree.surface_under(point, WindowSurfaceType::ALL).map(|(surface, offset)| (surface, point - offset.to_f64()))
+            } else {
+                None
+            };
+            (target.is_some() || view.id.is_some()).then_some((w.id, target, view))
         });
         let id = hit.as_ref().map(|v| v.0);
         ensure!(expected.is_none() || expected == id, "pointer target changed");
-        let event = MotionEvent { location, serial: SERIAL_COUNTER.next_serial(), time: self.start.elapsed().as_millis() as u32 };
         let pointer = self.seat.get_pointer().unwrap();
-        pointer.motion(self, hit.map(|v| v.1), &event);
+        self.pointer_location = location;
+        // An implicit drag keeps its starting surface and transform, even
+        // when the pointer leaves the copy in which the drag started.
+        if !pointer.is_grabbed() || self.popup_grab.is_some() {
+            self.pointer_view = hit.as_ref().map(|v| v.2);
+        }
+        let location = self.pointer_view.map_or(location, local);
+        let event = MotionEvent { location, serial: SERIAL_COUNTER.next_serial(), time: self.start.elapsed().as_millis() as u32 };
+        // Smithay keeps this destination for DnD and for focus restoration
+        // after a drag. Express its origin in the event's coordinate space,
+        // even if the drag started in a differently scaled view.
+        let focus = hit.and_then(|v| v.1).map(|(surface, point)| (surface, location - point));
+        pointer.motion(self, focus, &event);
         pointer.frame(self);
         Ok(id)
     }
@@ -147,7 +198,7 @@ impl Scene {
             "pointer busy"
         );
         self.motion((f64::from(x), f64::from(y)).into(), Some(id))?;
-        self.select_window(id);
+        self.select_window(id, self.pointer_view.and_then(|v| v.id));
         self.button(0x110, ButtonState::Pressed);
         self.button(0x110, ButtonState::Released);
         self.note("click", id);

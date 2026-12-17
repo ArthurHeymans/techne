@@ -118,6 +118,7 @@ fn run(args: &[String]) -> Result<()> {
             renderer.draw(&mut scene, false)?;
             next_frame = Instant::now() + Duration::from_millis(16);
         }
+        scene.resume_keys();
         if waiting.as_ref().is_some_and(|(seq, deadline, _)| scene.seq != *seq || Instant::now() >= *deadline) {
             // A deadline is a reply too. Re-dispatching Next here would arm
             // the same wait forever on an idle display.
