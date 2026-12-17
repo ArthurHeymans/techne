@@ -61,21 +61,33 @@
                 (loop)))))
         (lambda () (channel-close inbox))))
 
-    (define (exchange d message)
-      (let ((reply (make-channel 1)))
+    ;; A caller with an END jiffy gives up then, even while another
+    ;; caller's request holds the worker: the inbox has no buffer, so the
+    ;; send waits too. The worker still drains a reply it accepted.
+    (define (exchange d message end)
+      ;; At least a millisecond: a zero timeout wins over a rendezvous
+      ;; with a worker that is already waiting, so #:timeout 0 could never
+      ;; read even the first state.
+      (define (left) (max 1 (quotient (* 1000 (- end (current-jiffy))) (jiffies-per-second))))
+      (let* ((reply (make-channel 1)) (item (cons message reply)))
         (dynamic-wind
           (lambda () #f)
           (lambda ()
-            (channel-send (requests d) (cons message reply))
-            (let ((result (channel-recv reply)))
-              (if (car result) (cdr result) (raise (cdr result)))))
+            (let ((result (if end
+                              (and (select (send (requests d) item #t) (timeout (left) #f))
+                                   (select (recv reply (v) v) (timeout (left) #f)))
+                              (begin (channel-send (requests d) item) (channel-recv reply)))))
+              (cond ((not result) (error "Desktop wait timed out"))
+                    ((car result) (cdr result))
+                    (else (raise (cdr result))))))
           (lambda () (channel-close reply)))))
 
-    (define (request d name . args)
+    (define (request d name . args) (apply request-by d #f name args))
+    (define (request-by d end name . args)
       (let ((message (cond ((null? args) name)
                            ((null? (cdr args)) (dict name (car args)))
                            (else (dict name (list->vector args))))))
-        (let* ((reply (data (exchange d (string-append (json->string message) "\n"))))
+        (let* ((reply (data (exchange d (string-append (json->string message) "\n") end)))
                (identity (list 'desktop (cdr (assoc "XDG_RUNTIME_DIR" (desktop-environment d)))))
                (windows (map (lambda (w) (cons identity w)) (field reply 'windows))))
           (cons identity (cons (list 'windows windows) (filter (lambda (p) (not (eq? (car p) 'windows))) reply))))))
@@ -149,12 +161,12 @@ Close it on return or error."
       "Test PREDICATE on snapshots of D until true.
 Return that value, or fail after TIMEOUT seconds."
       (let ((end (+ (current-jiffy) (exact (ceiling (* timeout (jiffies-per-second)))))))
-        (let loop ((state (desktop-state d)))
+        (let loop ((state (request-by d end "state")))
           (or (predicate state)
               (let ((left (- end (current-jiffy))))
                 (when (<= left 0) (error "Desktop wait timed out" state))
-                (loop (request d "next" (field state 'seq)
-                               (max 1 (quotient (* 1000 left) (jiffies-per-second))))))))))
+                (loop (request-by d end "next" (field state 'seq)
+                                  (max 1 (quotient (* 1000 left) (jiffies-per-second))))))))))
     (define (desktop-start-editor! d #:file [file ""])
       "Start a supervised editor on FILE as D's window manager."
       (request d "editor" file))
