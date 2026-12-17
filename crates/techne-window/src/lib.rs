@@ -71,6 +71,7 @@ use crate::{
     screen::Screen,
 };
 
+#[derive(Clone)]
 struct Args {
     common: FrontendArgs,
     bench: Option<usize>,
@@ -143,9 +144,9 @@ fn args(args: Vec<String>) -> Result<Args, String> {
 
 /// Woken when the runtime has output.
 enum Wake {
-    Runtime,
-    Desktop(String),
-    Captured(capture::Completion),
+    Runtime(usize),
+    Desktop(usize, String),
+    Captured(usize, capture::Completion),
 }
 
 /// Latencies from input to the frame that showed it, and to the snapshot.
@@ -991,7 +992,49 @@ impl App {
     }
 }
 
-impl ApplicationHandler<Wake> for App {
+/// Winit has one event loop per process. Each output gets a frontend of
+/// the same editor runtime, with its own renderer, viewport and split tree.
+struct Frames(Vec<App>);
+
+impl ApplicationHandler<Wake> for Frames {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        for app in &mut self.0 {
+            app.resumed(event_loop);
+        }
+    }
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Wake) {
+        let index = match event {
+            Wake::Runtime(i) | Wake::Desktop(i, _) | Wake::Captured(i, _) => i,
+        };
+        if let Some(app) = self.0.get_mut(index) {
+            app.user_event(event_loop, event);
+        }
+    }
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if let Some(app) = self.0.iter_mut().find(|app| app.renderer.as_ref().is_some_and(|r| r.window.id() == id)) {
+            app.window_event(event_loop, id, event);
+        }
+    }
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let mut next = None;
+        for app in &mut self.0 {
+            app.about_to_wait(event_loop);
+            if let ControlFlow::WaitUntil(time) = event_loop.control_flow() {
+                next = Some(next.map_or(time, |t: Instant| t.min(time)));
+            }
+        }
+        if let Some(time) = next {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(time));
+        }
+    }
+    fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        for app in &mut self.0 {
+            app.exiting(event_loop);
+        }
+    }
+}
+
+impl App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.renderer.is_some() {
             return;
@@ -1016,13 +1059,13 @@ impl ApplicationHandler<Wake> for App {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Wake) {
         match event {
-            Wake::Runtime => self.take_outputs(event_loop),
-            Wake::Desktop(state) => {
+            Wake::Runtime(_) => self.take_outputs(event_loop),
+            Wake::Desktop(_, state) => {
                 if let Some(link) = &mut self.desktop {
                     link.update(state, &mut self.host);
                 }
             }
-            Wake::Captured(c) => {
+            Wake::Captured(_, c) => {
                 self.capture_in_flight = false;
                 // A completion from before a restart must never answer a
                 // reused Scheme request id in the new runtime.
@@ -1143,10 +1186,16 @@ impl ApplicationHandler<Wake> for App {
 /// Run the editor in a window, with the command line's arguments after the
 /// command's name.
 pub fn main(mut args: Vec<String>) -> ExitCode {
-    let supervised = args.first().is_some_and(|s| s == "--desktop-client");
-    if supervised {
-        args.remove(0);
-    }
+    let frames = if args.first().is_some_and(|s| s == "--desktop-client") {
+        let Some(n @ 1..=8) = args.get(1).and_then(|n| n.parse::<usize>().ok()) else {
+            eprintln!("techne: invalid desktop frame count");
+            return ExitCode::from(2);
+        };
+        args.drain(..2);
+        Some(n)
+    } else {
+        None
+    };
     let args = match self::args(args) {
         Ok(a) => a,
         Err(e) => {
@@ -1203,8 +1252,8 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
     });
     let event_loop = EventLoop::<Wake>::with_user_event().build().expect("an event loop");
     let proxy = event_loop.create_proxy();
-    let desktop = if supervised {
-        match desktop::Link::open(proxy.clone()) {
+    let desktop = if let Some(count) = frames {
+        match desktop::Link::open(proxy.clone(), count) {
             Ok(link) => Some(link),
             Err(e) => {
                 eprintln!("desktop link: {e}");
@@ -1233,14 +1282,14 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
             }
         }
     };
-    let capture_proxy = proxy.clone();
-    let capture_worker = capture::Worker::new(move |c| {
-        let _ = capture_proxy.send_event(Wake::Captured(c));
-    });
-    let deliver = move |e| {
-        let _ = tx.send(e);
-        let _ = proxy.send_event(Wake::Runtime);
+    let delivery = |index, tx: mpsc::Sender<Event>| {
+        let proxy = proxy.clone();
+        move |e| {
+            let _ = tx.send(e);
+            let _ = proxy.send_event(Wake::Runtime(index));
+        }
     };
+    let deliver = delivery(0, tx);
     let (host, _listener) = if args.common.attach {
         let target = args.common.ssh.clone().map_or(Target::Here, Target::Ssh);
         match techne_editor::attach::attach_to(&target, args.common.start, &args.common.profile, args.common.path.as_deref(), deliver) {
@@ -1261,33 +1310,55 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
         (Link::Local(host), listener)
     };
     let cleanup_bench = args.bench.is_some();
-    let bench = args.bench.map(|keys| Bench { keys, sent: 0, next: Instant::now() });
-    let mut app = App {
-        args,
-        host,
-        events,
-        renderer: None,
-        layout: Layout::new(15.0, "monospace"),
-        screen: Screen::default(),
-        reported_viewport: None,
-        labels: HashMap::new(),
-        mods: ModifiersState::empty(),
-        mouse: (0.0, 0.0),
-        mouse_button: None,
-        quitting: false,
-        failed: false,
-        unanswered: Vec::new(),
-        latency: Latency::default(),
-        bench,
-        clipboard: None,
-        captures: Vec::new(),
-        capture_worker,
-        capture_in_flight: false,
-        capture_epoch: 0,
-        desktop,
+    let frame = |index, host, events, desktop| {
+        let capture_proxy = proxy.clone();
+        let capture_worker = capture::Worker::new(move |c| {
+            let _ = capture_proxy.send_event(Wake::Captured(index, c));
+        });
+        let bench = args.bench.map(|keys| Bench { keys, sent: 0, next: Instant::now() });
+        App {
+            args: args.clone(),
+            host,
+            events,
+            renderer: None,
+            layout: Layout::new(15.0, "monospace"),
+            screen: Screen::default(),
+            reported_viewport: None,
+            labels: HashMap::new(),
+            mods: ModifiersState::empty(),
+            mouse: (0.0, 0.0),
+            mouse_button: None,
+            quitting: false,
+            failed: false,
+            unanswered: Vec::new(),
+            latency: Latency::default(),
+            bench,
+            clipboard: None,
+            captures: Vec::new(),
+            capture_worker,
+            capture_in_flight: false,
+            capture_epoch: 0,
+            desktop,
+        }
     };
-    event_loop.run_app(&mut app).expect("the event loop");
-    let App { host, failed, .. } = app;
+    let count = frames.unwrap_or(1);
+    let mut frames = Frames(Vec::with_capacity(count));
+    if let (Some(link), Link::Local(owner)) = (&desktop, &host) {
+        for index in 1..count {
+            let (tx, events) = mpsc::channel();
+            let attached = owner.attach(file.clone(), args.common.profile.clone(), delivery(index, tx));
+            frames.0.push(frame(index, Link::Local(attached), events, Some(link.frame(index))));
+        }
+    }
+    frames.0.insert(0, frame(0, host, events, desktop));
+    event_loop.run_app(&mut frames).expect("the event loop");
+    let failed = frames.0.iter().any(|app| app.failed);
+    let host = frames.0.remove(0).host;
+    for app in frames.0 {
+        if let Link::Local(child) = app.host {
+            child.close();
+        }
+    }
     let keep_serving = matches!(&host, Link::Local(h) if h.attached() > 1);
     if keep_serving {
         eprintln!("techne: windows attached from other processes keep the editor running until they close");

@@ -95,7 +95,7 @@ impl Scene {
             return;
         }
         if state == KeyState::Pressed
-            && let Some(base) = self.windows.iter().find(|w| w.base() && w.mapped).map(|w| w.id)
+            && let Some(base) = self.canvas(self.active)
             && self.focus != Some(base)
         {
             let keyboard = self.seat.get_keyboard().unwrap();

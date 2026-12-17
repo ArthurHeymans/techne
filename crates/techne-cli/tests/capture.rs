@@ -85,6 +85,13 @@ fn gtk_menu_accepts_keyboard_and_pointer_input() {
 
 #[cfg(feature = "desktop")]
 #[test]
+#[ignore = "needs Foot and the window shell"]
+fn two_outputs_share_clients_but_not_splits() {
+    desktop_scenario("outputs");
+}
+
+#[cfg(feature = "desktop")]
+#[test]
 #[ignore = "needs headless sway and grim"]
 fn nested_readback_agrees_with_host() {
     let (_temp, dir) = desktop_scenario("nested");

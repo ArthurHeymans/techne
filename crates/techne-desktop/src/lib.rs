@@ -41,7 +41,11 @@ struct Wake {
 }
 
 fn run(args: &[String]) -> Result<()> {
-    const USAGE: &str = "usage: techne desktop --nested [FILE] [-- PROGRAM ARG...]\n       techne desktop --headless WIDTH HEIGHT (controlled by (techne desktop))";
+    const USAGE: &str = "usage: techne desktop [--outputs WxH,WxH] --nested [FILE] [-- PROGRAM ARG...]\n       techne desktop --headless WIDTH HEIGHT (controlled by (techne desktop))";
+    let (outputs, args) = match args {
+        [flag, spec, rest @ ..] if flag == "--outputs" => (Some(spec), rest),
+        _ => (None, args),
+    };
     let (mode, size, start) = match args {
         [mode, w, h] if mode == "--headless" || mode == "--nested-control" => (mode.as_str(), scene::size(w.parse()?, h.parse()?)?, None),
         [mode, rest @ ..] if mode == "--nested" => {
@@ -58,13 +62,37 @@ fn run(args: &[String]) -> Result<()> {
         }
         _ => bail!(USAGE),
     };
+    let mut screens = Vec::new();
+    let size = if let Some(spec) = outputs {
+        let mut width = 0;
+        let mut height = 0;
+        for part in spec.split(',') {
+            if screens.len() == 8 {
+                bail!("at most eight outputs");
+            }
+            let Some((w, h)) = part.split_once('x') else { bail!(USAGE) };
+            let extent = scene::size(w.parse()?, h.parse()?)?;
+            screens.push(scene::Bounds::new((width, 0).into(), extent));
+            width += extent.w;
+            height = height.max(extent.h);
+        }
+        scene::size(width, height)?
+    } else {
+        size
+    };
     let dir = tempfile::Builder::new().prefix("techne-desktop-").tempdir()?;
     let socket = ListeningSocket::bind_absolute(dir.path().join("wayland-0"))?;
     let mut display = Display::<Scene>::new()?;
     let mut events = EventLoop::<Wake>::try_new()?;
     let handle = events.handle();
-    let (mut renderer, size) = if mode == "--headless" { (render::Backend::headless()?, size) } else { nested::open(&handle, size)? };
-    let mut scene = Scene::new(&display.handle(), size)?;
+    let (mut renderer, actual) = if mode == "--headless" { (render::Backend::headless()?, size) } else { nested::open(&handle, size)? };
+    let size = if screens.len() > 1 {
+        size
+    } else {
+        screens = vec![scene::Bounds::from_size(actual)];
+        actual
+    };
+    let mut scene = Scene::new(&display.handle(), size, &screens)?;
     // Keep ownership of the display in this loop. No mutable aliases to
     // Wayland state, even in event callbacks.
     for fd in [socket.as_fd(), display.as_fd()] {
@@ -92,7 +120,7 @@ fn run(args: &[String]) -> Result<()> {
     let mut waiting: Option<(u64, Instant, Request)> = None;
     loop {
         let reap = supervisor.as_ref().map(|_| Instant::now() + Duration::from_millis(200));
-        let redraw = (scene.dirty && renderer.ready(scene.size)).then_some(next_frame);
+        let redraw = (scene.dirty && renderer.ready(&scene)).then_some(next_frame);
         let deadline = redraw.into_iter().chain(waiting.as_ref().map(|w| w.1)).chain(reap).min();
         events.dispatch(deadline.map(|d| d.saturating_duration_since(Instant::now())), &mut wake)?;
         if wake.closed {
@@ -114,7 +142,7 @@ fn run(args: &[String]) -> Result<()> {
         {
             return Ok(());
         }
-        if scene.dirty && renderer.ready(scene.size) && Instant::now() >= next_frame {
+        if scene.dirty && renderer.ready(&scene) && Instant::now() >= next_frame {
             renderer.draw(&mut scene, false)?;
             next_frame = Instant::now() + Duration::from_millis(16);
         }
@@ -149,7 +177,7 @@ fn run(args: &[String]) -> Result<()> {
                 }
                 Command::Editor(_) => req.answer(Err(anyhow::anyhow!("editor already running")), None),
                 Command::Layout(..) if supervisor.is_some() => req.answer(Err(anyhow::anyhow!("editor owns layout")), None),
-                Command::Look(..) | Command::Click(..) if !renderer.ready(scene.size) => {
+                Command::Look(..) | Command::Click(..) if !renderer.ready(&scene) => {
                     req.answer(Err(anyhow::anyhow!("host resize pending")), None);
                 }
                 Command::Look(_, id) => {
@@ -162,7 +190,7 @@ fn run(args: &[String]) -> Result<()> {
                     }
                 }
 
-                Command::Resize(..) if matches!(renderer, render::Backend::Nested(_)) => {
+                Command::Resize(..) if matches!(renderer, render::Backend::Nested { .. }) => {
                     req.answer(Err(anyhow::anyhow!("resize the host window")), None)
                 }
                 _ => req.answer(scene.execute(&req.cmd), None),

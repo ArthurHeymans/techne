@@ -86,6 +86,7 @@ Outside desktop sessions, return no fields."
 A missed update needs no replay."
   (let* ((message (string->json state))
          (epoch (dict-ref message "epoch"))
+         (active? (= (dict-ref message "frame" 0) (dict-ref message "active" 0)))
          (apps (map vector->list (vector->list (dict-ref message "apps"))))
          (old (or (sget s 'guests) '())))
     (unless (equal? epoch (sget s 'desktop-epoch))
@@ -102,8 +103,8 @@ A missed update needs no replay."
                     (let ((was (assv (car app) old)))
                       (if was (list (car app) (cadr was) (cadr app))
                           (let ((entry (list (car app) (make-view (make-document "") "user") (cadr app))))
-                            (show-guest! s entry) entry)))) apps))
-      (let ((focus (dict-ref message "select")))
+                             (when active? (show-guest! s entry)) entry)))) apps))
+      (let ((focus (and active? (dict-ref message "select"))))
         (cond ((equal? focus (dict-ref message "base"))
                ;; A click may already have selected a particular native pane.
                ;; An explicit canvas request has no click to do that for it.
@@ -125,5 +126,5 @@ A missed update needs no replay."
       (sset! s 'desktop-map desktop-map)
       (sset! s 'desktop-epoch epoch)
       (let ((notice (dict-ref message "notice" #f)))
-        (when (string? notice) (message! s notice))))))
+        (when (and active? (string? notice)) (message! s notice))))))
 

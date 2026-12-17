@@ -26,13 +26,16 @@ use smithay::backend::winit::WinitGraphicsBackend;
 
 pub enum Backend {
     Headless { renderer: Box<GlesRenderer>, texture: Option<(Extent, GlesTexture)> },
-    Nested(Box<WinitGraphicsBackend<GlesRenderer>>),
+    Nested { host: Box<WinitGraphicsBackend<GlesRenderer>>, preview: Option<GlesTexture> },
 }
 impl Backend {
-    pub fn ready(&self, size: Extent) -> bool {
+    pub fn ready(&self, s: &Scene) -> bool {
         match self {
             Self::Headless { .. } => true,
-            Self::Nested(host) => host.window_size() == size,
+            Self::Nested { host, .. } => {
+                let size = host.window_size();
+                size == s.size || (s.outputs.len() > 1 && crate::scene::size(size.w, size.h).is_ok())
+            }
         }
     }
     pub fn headless() -> Result<Self> {
@@ -51,7 +54,7 @@ impl Backend {
         let size = w.rect.size;
         let renderer = match self {
             Self::Headless { renderer, .. } => renderer.as_mut(),
-            Self::Nested(backend) => backend.renderer(),
+            Self::Nested { host, .. } => host.renderer(),
         };
         let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())?;
         let mut target = renderer.bind(&mut texture)?;
@@ -70,12 +73,41 @@ impl Backend {
                 let mapping = paint(s, renderer, &mut target, Transform::Normal, read, None)?;
                 (renderer.as_mut(), mapping, false)
             }
-            Self::Nested(backend) => {
-                let (renderer, mut target) = backend.bind().context("bind host output")?;
-                let pixels = paint(s, renderer, &mut target, Transform::Flipped180, read, None)?;
-                drop(target);
-                backend.submit(None).context("submit host frame")?;
-                (backend.renderer(), pixels, true)
+            Self::Nested { host, preview } => {
+                let actual = host.window_size();
+                let (pixels, flip) = if size == actual {
+                    let (renderer, mut target) = host.bind().context("bind host output")?;
+                    (paint(s, renderer, &mut target, Transform::Flipped180, read, None)?, true)
+                } else {
+                    // A fixed layout can be larger than the host window.
+                    // Keep the clients and captures at native resolution.
+                    let renderer = host.renderer();
+                    if preview.is_none() {
+                        *preview = Some(renderer.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())?);
+                    }
+                    let texture = preview.as_mut().unwrap();
+                    let mut target = renderer.bind(texture)?;
+                    let pixels = paint(s, renderer, &mut target, Transform::Normal, read, None)?;
+                    drop(target);
+                    let (renderer, mut target) = host.bind().context("bind host preview")?;
+                    let mut frame = renderer.render(&mut target, actual, Transform::Flipped180)?;
+                    let view = s.preview(actual);
+                    frame.clear(Color32F::BLACK, &[Bounds::from_size(actual)])?;
+                    frame.render_texture_at(
+                        texture,
+                        view.rect.loc,
+                        1,
+                        view.scale,
+                        Transform::Normal,
+                        &[Bounds::from_size(view.rect.size)],
+                        &[],
+                        1.,
+                    )?;
+                    let _ = frame.finish()?;
+                    (pixels, false)
+                };
+                host.submit(None).context("submit host frame")?;
+                (host.renderer(), pixels, flip)
             }
         };
         s.dirty = false;
@@ -84,7 +116,8 @@ impl Backend {
         for window in &mut s.windows {
             if window.visible() {
                 window.drawn = window.commit;
-                window.tree.send_frame(&s.output, s.start.elapsed(), None, |_, _| Some(s.output.clone()));
+                let (output, _) = s.outputs.iter().find(|(_, bounds)| bounds.overlaps(window.rect)).unwrap_or(&s.outputs[s.active]);
+                window.tree.send_frame(output, s.start.elapsed(), None, |_, _| Some(output.clone()));
             }
         }
         mapping.map(|mapping| readback(renderer, mapping, size, flip)).transpose()

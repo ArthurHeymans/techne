@@ -54,6 +54,33 @@ Its journal recovers unsaved edits. The compositor retains the guests and
 their positions while the editor restarts. The new Scheme session rebuilds
 the split tree; it does not persist an arbitrary custom layout.
 
+## Multiple outputs
+
+To use two frames in one desktop, specify the output sizes from left to
+right. The top edges align. For example:
+
+```sh
+target/debug/techne desktop --outputs 3440x1440,1920x1080 --nested README.md -- foot
+```
+
+Each output has its own pane tree and minibuffer. Both frames share one
+editor runtime, so edits to a file appear on both. Click to switch outputs.
+New applications open on the active output. Run `M-x desktop-show-windows`
+on another output to show the same applications there. `C-x 1` keeps just
+the selected pane on that output, leaving the other output alone.
+
+The nested backend draws the outputs in one host window. To fill two
+monitors on Sway, arrange them as above at scale 1 and use the rule
+`for_window [title="^Techne desktop$"] fullscreen enable global`.
+A smaller host window shows a scaled preview. The clients and captures
+keep their original resolution. The output layout is fixed for the session.
+
+For a private display use `(desktop-open #:outputs '((1000 720) (800 600)))`.
+`desktop-state` reports `outputs` as `(x y width height)` rectangles and
+`active` as a zero-based output index. Pointer coordinates refer to the
+whole display. A single output can resize. The combined display supports
+up to eight outputs within 8192 pixels per axis and 16,777,216 pixels total.
+
 ## An agent's display
 
 The `(techne desktop)` library works in `techne run` and `techne tool`.
@@ -126,7 +153,7 @@ primary selection between `wl-copy` and `wl-paste`, and open, resize,
 dismiss and click the GTK4 demo's menu. Set `TECHNE_CAPTURE_ARTIFACTS`
 to a new absolute directory to keep the pictures.
 
-This is a development compositor for one unscaled output and shared-memory
+This is a development compositor for unscaled outputs and shared-memory
 Wayland clients. Clients can query logical output dimensions and the
 preferred scale (currently 1), crop and scale buffers with `wp_viewporter`,
 and submit single-pixel buffers. Clipboard and primary selection offers
