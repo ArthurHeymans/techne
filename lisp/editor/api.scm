@@ -56,7 +56,7 @@
          define-command register-command! register-command-package! advertise-package!
          command command-names run-command message!
          define-mode register-mode! define-minor-mode register-minor-mode! find-mode mode-names mode-map mode-on? toggle-mode!
-         mode-name mode-doc mode-parent mode-files mode-core? mode-chain derived-mode? mode-for-file register-mode-line-segment!
+         mode-name mode-doc mode-parent mode-files mode-visit mode-core? mode-chain derived-mode? mode-for-file text-mode-for-file register-mode-line-segment!
          define-option register-option! find-option option-user-only? option-directory-safe option-merge
          set-option! unset-option! option option-json-overlay explain-option
          add-option-changed-hook! remove-option-changed-hook!
@@ -65,7 +65,7 @@
          define-language register-language! find-language language-names language-generation buffer-language path-language
          node-at node-kind node-start node-end node-named? node-parent node-children syntax-captures syntax-highlights
          define-hook add-hook! remove-hook! run-hook!
-         buffer? buffer-document buffer-name buffer-mode buffer-state document-buffer current-buffer
+         make-buffer remember-buffer! buffer? buffer-document buffer-name buffer-mode buffer-state document-buffer current-buffer
          make-keymap keymap? keymap-name define-key! name-prefix! lookup-key keymap-sequences kbd emacs-map modal-map package-emacs-map package-modal-map minibuffer-map file-name-map desktop-map
          sget sset! session-view session-document session-panes current-session document=?
          doc ranges point move! check-editable! edit! insert-text! search! region-text replace-region! search-all goto-next!

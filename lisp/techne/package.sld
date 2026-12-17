@@ -285,7 +285,7 @@
 
     (define (check-mode! m)
       (unless (and (list? m) (>= (length m) 2) (symbol? (car m)) (string? (cadr m)))
-        (bad "expected mode (NAME \"doc\" [#:parent P] [#:files (\".ext\" ...)])" m))
+        (bad "expected mode (NAME \"doc\" [#:parent P] [#:files (\".ext\" ...)] [#:visit B])" m))
       (let loop ((rest (cddr m)) (seen '()) (files '()))
         (cond ((null? rest) files)
               ((null? (cdr rest)) (bad "mode keyword missing value" (car m) (car rest)))
@@ -297,6 +297,9 @@
                (unless (and (list? (cadr rest)) (every (lambda (s) (and (string? s) (positive? (string-length s)))) (cadr rest)))
                  (bad "mode #:files must be a list of non-empty strings" (car m) (cadr rest)))
                (loop (cddr rest) (cons #:files seen) (cadr rest)))
+              ((eq? (car rest) #:visit)
+               (unless (boolean? (cadr rest)) (bad "mode #:visit must be a boolean" (car m) (cadr rest)))
+               (loop (cddr rest) (cons #:visit seen) files))
               (else (bad "unknown mode keyword" (car m) (car rest))))))
 
     (define (check-actions! actions)

@@ -46,7 +46,7 @@ that name is taken. A file's new buffer runs `file-buffer-added`."
                   (when path
                     (file-document path #:document d #:codec (document-codec d) #:private (document-unretained? d)))
                   (let ((buf (make-buffer d (if path (file-buffer-name path #f) "*scratch*")
-                                          (if path (mode-for-file (or logical path)) 'scheme-mode))))
+                                          (if path (text-mode-for-file (or logical path)) 'scheme-mode))))
                     (when (and (document-private? d) (find-option 'lsp-auto))
                       (set-option! 'lsp-auto #f #:buffer buf))
                     buf)))))
@@ -351,6 +351,88 @@ preview) the buffer list's order stays."
       (view-set-ranges! v (list (list p p)) 0)
       (view-set-scroll! v (line-start d p)))))
 
+(define (image-buffer-state? st)
+  (and (vector? st) (= (vector-length st) 4) (eq? (vector-ref st 0) 'image-file)))
+
+(define (image-buffer-caption path img err)
+  (cond (img (string-append (abbreviate-path path) "  " (number->string (image-width img)) "x" (number->string (image-height img))))
+        (err (string-append (abbreviate-path path) "  (" err ")"))
+        (else (string-append (abbreviate-path path) "  (loading...)"))))
+
+(define (image-buffer-load! b)
+  (let* ((st (buffer-state b))
+         (path (vector-ref st 1))
+         (img (image-loaded path)))
+    (cond (img
+           (vector-set! st 2 #f)
+           (vector-set! st 3 #f)
+           img)
+          ((or (vector-ref st 2) (vector-ref st 3)) #f)
+          (else
+           (vector-set! st 2 #t)
+           (spawn (lambda ()
+                    (let ((res (guard (e (#t (cons 'err (if (error-object? e) (error-object-message e) "decode failed"))))
+                                 (cons 'ok (image-load path)))))
+                      (vector-set! st 2 #f)
+                      (if (eq? (car res) 'ok)
+                          (begin
+                            (vector-set! st 3 #f)
+                            (presentation-set-rows! (buffer-document b) (list (list "image" (list (image-buffer-caption path (cdr res) #f))))))
+                          (begin
+                            (vector-set! st 3 (cdr res))
+                            (presentation-set-rows! (buffer-document b) (list (list "image" (list (image-buffer-caption path #f (cdr res)))))))))))
+           #f))))
+
+(define (image-projections p from to)
+  (let* ((b (document-buffer p))
+         (st (and b (buffer-state b))))
+    (if (image-buffer-state? st)
+        (let ((img (image-buffer-load! b)))
+          (if img (list (list 'block 0 img)) '()))
+        '())))
+
+(define-command (image-reload s n)
+  "Reload the image shown in the current buffer."
+  (let* ((b (current-buffer s))
+         (st (and b (buffer-state b))))
+    (unless (image-buffer-state? st) (error "Not an image buffer"))
+    (vector-set! st 3 #f)
+    (let ((path (vector-ref st 1)))
+      (presentation-set-rows! (buffer-document b) (list (list "image" (list (image-buffer-caption path (image-loaded path) #f)))))
+      (image-buffer-load! b))))
+
+(define (open-image-buffer! abs reload-clean?)
+  (let* ((existing (find (lambda (b)
+                           (let ((st (buffer-state b)))
+                             (and (image-buffer-state? st) (equal? (vector-ref st 1) abs))))
+                         (buffer-list)))
+         (b (or existing
+                (let ((buf (make-buffer (make-presentation) (file-buffer-name abs #f) 'image-mode
+                                        #:state (vector 'image-file abs #f #f))))
+                  (remember-buffer! buf)
+                  buf))))
+    (when (or (not existing) reload-clean? (vector-ref (buffer-state b) 3))
+      (vector-set! (buffer-state b) 3 #f)
+      (let ((img (image-loaded abs)))
+        (presentation-set-rows! (buffer-document b) (list (list "image" (list (image-buffer-caption abs img #f)))))
+        (unless img (image-buffer-load! b))))
+    b))
+
+(define-mode image-mode
+  "Display an image file."
+  #:parent 'special-mode
+  #:files '(".png" ".jpg" ".jpeg" ".gif" ".webp" ".bmp")
+  #:visit open-image-buffer!
+  #:keys '(("g" image-reload))
+  #:normal '(("g" image-reload))
+  #:projections image-projections
+  #:annotation (lambda (b)
+                 (let ((st (buffer-state b)))
+                   (and (image-buffer-state? st) (vector-ref st 1))))
+  #:directory (lambda (b)
+                (let ((st (buffer-state b)))
+                  (and (image-buffer-state? st) (directory-of (vector-ref st 1))))))
+
 (define (file-visit! s path
                      #:other-pane [other-pane? #f]
                      #:line [line #f]
@@ -509,13 +591,26 @@ ON-FAIL, and ON-CANCEL override completion, failure, and cancellation handling."
                  (on-pending (lambda () (cancel-visit-waiter! w))))
                #f))))
       (else
-       (when interactive? (cancel-file-visit! s))
-       (let ((d (file-document abs
-                               #:journal-path journal-path
-                               #:alias alias
-                               #:pinned pinned?)))
-         (finish! d #f)
-         d)))))
+       (let* ((local? (not (remote-path? abs)))
+              (target (and local? (if pinned? abs (%canonical-file-path abs))))
+              (attrs (and target (guard (e (#t #f)) (file-attributes target))))
+              (regular? (and attrs (eq? (car attrs) 'file)))
+              (mode (and regular? (mode-for-file (or alias abs))))
+              (visitor (and mode (mode-visit-handler mode))))
+         (when interactive? (cancel-file-visit! s))
+         (if visitor
+             (let ((b (visitor target reload-clean?)))
+               (unless (and (buffer? b) (document-buffer (buffer-document b)))
+                 (error "Mode #:visit must return a registered buffer" mode b))
+               (let ((d (buffer-document b)))
+                 (finish! d #f)
+                 d))
+             (let ((d (file-document abs
+                                     #:journal-path journal-path
+                                     #:alias alias
+                                     #:pinned pinned?)))
+               (finish! d #f)
+               d)))))))
 
 (define (visit! s path line column)
   "Show line LINE, column COLUMN, of the file PATH in S's focused pane.
