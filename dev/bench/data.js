@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797258955121,
+  "lastUpdate": 1797506442068,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -75896,6 +75896,315 @@ window.BENCHMARK_DATA = {
           {
             "name": "http: /work request (jit)",
             "value": 221957,
+            "unit": "instructions per request"
+          },
+          {
+            "name": "http: /work request (interp)",
+            "value": 699195,
+            "unit": "instructions per request"
+          },
+          {
+            "name": "compile: read",
+            "value": 20038,
+            "unit": "instructions per form"
+          },
+          {
+            "name": "compile: load",
+            "value": 61790,
+            "unit": "instructions per form"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "6aa0d837198ccf610e0ed5e3fd9d3b96c00d0b02",
+          "message": "editor: add extensible mode #:visit file opener and image-mode (#504)\n\nAdd a non-inherited #:visit keyword to define-mode / register-mode! and\ncold package manifests so core modes and external packages can register\nnon-UTF-8 / presentation-backed file openers through mode-for-file\nwithout hardcoding special cases in file-visit!.\n\n- Validate optional boolean #:visit in package manifests and include it\n  in advertised mode metadata checks.\n- Keep mode-for-file pure and cold; add case-folded fallback for\n  dot-prefixed visitor suffixes and text-mode-for-file for text buffers.\n- Add mode-visit-handler with lazy activation and strict error on denied\n  activation.\n- Register image-mode (derived from special-mode) for raster image\n  files using the existing image-load and presentation projections.\n- Export mode-visit, text-mode-for-file, make-buffer, and\n  remember-buffer! in (techne editor) and refresh runtime-catalog.json.",
+          "timestamp": "2026-12-17T11:57:23+01:00",
+          "tree_id": "69949eb2fa73a6da5343f8a33709336c457c37be",
+          "url": "https://github.com/ArthurHeymans/techne/commit/6aa0d837198ccf610e0ed5e3fd9d3b96c00d0b02"
+        },
+        "date": 1797506441646,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "startup (jit)",
+            "value": 14518057,
+            "unit": "instructions"
+          },
+          {
+            "name": "startup (interp)",
+            "value": 14490178,
+            "unit": "instructions"
+          },
+          {
+            "name": "fib (jit)",
+            "value": 375063841,
+            "unit": "instructions"
+          },
+          {
+            "name": "fib (interp)",
+            "value": 2039743349,
+            "unit": "instructions"
+          },
+          {
+            "name": "tak (jit)",
+            "value": 450636422,
+            "unit": "instructions"
+          },
+          {
+            "name": "tak (interp)",
+            "value": 2557754681,
+            "unit": "instructions"
+          },
+          {
+            "name": "nqueens (jit)",
+            "value": 648971881,
+            "unit": "instructions"
+          },
+          {
+            "name": "nqueens (interp)",
+            "value": 3043865399,
+            "unit": "instructions"
+          },
+          {
+            "name": "nqueens GC pause",
+            "value": 276,
+            "unit": "words"
+          },
+          {
+            "name": "bintrees (jit)",
+            "value": 2168206638,
+            "unit": "instructions"
+          },
+          {
+            "name": "bintrees (interp)",
+            "value": 10305786874,
+            "unit": "instructions"
+          },
+          {
+            "name": "bintrees GC pause",
+            "value": 393093,
+            "unit": "words"
+          },
+          {
+            "name": "hof (jit)",
+            "value": 780891209,
+            "unit": "instructions"
+          },
+          {
+            "name": "hof (interp)",
+            "value": 3326175746,
+            "unit": "instructions"
+          },
+          {
+            "name": "hof GC pause",
+            "value": 1048549,
+            "unit": "words"
+          },
+          {
+            "name": "qsort (jit)",
+            "value": 466139809,
+            "unit": "instructions"
+          },
+          {
+            "name": "qsort (interp)",
+            "value": 4243367129,
+            "unit": "instructions"
+          },
+          {
+            "name": "mandel (jit)",
+            "value": 133698244,
+            "unit": "instructions"
+          },
+          {
+            "name": "mandel (interp)",
+            "value": 2555155735,
+            "unit": "instructions"
+          },
+          {
+            "name": "hash (jit)",
+            "value": 425619052,
+            "unit": "instructions"
+          },
+          {
+            "name": "hash (interp)",
+            "value": 671195278,
+            "unit": "instructions"
+          },
+          {
+            "name": "hash GC pause",
+            "value": 229418,
+            "unit": "words"
+          },
+          {
+            "name": "orgparse (jit)",
+            "value": 356819430,
+            "unit": "instructions"
+          },
+          {
+            "name": "orgparse (interp)",
+            "value": 1572995141,
+            "unit": "instructions"
+          },
+          {
+            "name": "callbacks (jit)",
+            "value": 435357779,
+            "unit": "instructions"
+          },
+          {
+            "name": "callbacks (interp)",
+            "value": 1726473378,
+            "unit": "instructions"
+          },
+          {
+            "name": "callbacks GC pause",
+            "value": 327556,
+            "unit": "words"
+          },
+          {
+            "name": "numstr (jit)",
+            "value": 242482941,
+            "unit": "instructions"
+          },
+          {
+            "name": "numstr (interp)",
+            "value": 701365356,
+            "unit": "instructions"
+          },
+          {
+            "name": "tasks (jit)",
+            "value": 243201866,
+            "unit": "instructions"
+          },
+          {
+            "name": "tasks (interp)",
+            "value": 109056134,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor load (jit)",
+            "value": 4312,
+            "unit": "instructions per datum"
+          },
+          {
+            "name": "editor load (interp)",
+            "value": 3737,
+            "unit": "instructions per datum"
+          },
+          {
+            "name": "keys: type (jit)",
+            "value": 797683,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: type-long-line (jit)",
+            "value": 817120,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: type-long-word (jit)",
+            "value": 874914,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: type-rust (jit)",
+            "value": 32356882,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: move-rust (jit)",
+            "value": 9174860,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: type-rust-big (jit)",
+            "value": 32317210,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: move-rust-big (jit)",
+            "value": 9113435,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: indent-after-long-line (jit)",
+            "value": 16267351,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: move (jit)",
+            "value": 728069,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: move-modal (jit)",
+            "value": 709210,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: search-open (jit)",
+            "value": 14606446,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: search-first-key (jit)",
+            "value": 7672229,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: search-narrow (jit)",
+            "value": 6625304,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: search-delete (jit)",
+            "value": 1185629,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: search-yank-line (jit)",
+            "value": 25025528,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: command-first-key (jit)",
+            "value": 1235733,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: completion-filter (jit)",
+            "value": 801473,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "keys: completion-delete (jit)",
+            "value": 1195828,
+            "unit": "instructions per key"
+          },
+          {
+            "name": "http: plaintext request (jit)",
+            "value": 7346,
+            "unit": "instructions per request"
+          },
+          {
+            "name": "http: plaintext request (interp)",
+            "value": 8774,
+            "unit": "instructions per request"
+          },
+          {
+            "name": "http: /work request (jit)",
+            "value": 221941,
             "unit": "instructions per request"
           },
           {
