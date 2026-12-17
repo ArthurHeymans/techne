@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797506442068,
+  "lastUpdate": 1797506443844,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -81097,6 +81097,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor Lisp loaded",
             "value": 113538,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "6aa0d837198ccf610e0ed5e3fd9d3b96c00d0b02",
+          "message": "editor: add extensible mode #:visit file opener and image-mode (#504)\n\nAdd a non-inherited #:visit keyword to define-mode / register-mode! and\ncold package manifests so core modes and external packages can register\nnon-UTF-8 / presentation-backed file openers through mode-for-file\nwithout hardcoding special cases in file-visit!.\n\n- Validate optional boolean #:visit in package manifests and include it\n  in advertised mode metadata checks.\n- Keep mode-for-file pure and cold; add case-folded fallback for\n  dot-prefixed visitor suffixes and text-mode-for-file for text buffers.\n- Add mode-visit-handler with lazy activation and strict error on denied\n  activation.\n- Register image-mode (derived from special-mode) for raster image\n  files using the existing image-load and presentation projections.\n- Export mode-visit, text-mode-for-file, make-buffer, and\n  remember-buffer! in (techne editor) and refresh runtime-catalog.json.",
+          "timestamp": "2026-12-17T11:57:23+01:00",
+          "tree_id": "69949eb2fa73a6da5343f8a33709336c457c37be",
+          "url": "https://github.com/ArthurHeymans/techne/commit/6aa0d837198ccf610e0ed5e3fd9d3b96c00d0b02"
+        },
+        "date": 1797506443768,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 501471041,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 434618805,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 116282,
             "unit": "data"
           }
         ]
