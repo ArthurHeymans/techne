@@ -67,7 +67,12 @@ Use async-shell-command instead to collect output in an editor buffer."
 (define-mode desktop-guest-mode
   "A Wayland application hosted in a desktop pane."
   #:parent 'special-mode
-  #:options '((read-only . #t)))
+  #:options '((read-only . #t) (buffer-killable . #f))
+  ;; M-x desktop-guest-mode can reach any buffer, guest or not.
+  #:annotation (lambda (b)
+                 (let ((st (buffer-state b)))
+                   (and (pair? st) (eq? (car st) 'desktop-guest)
+                        (string-append "[Wayland " (number->string (cadr st)) "]")))))
 
 (define %guests '())
 (define %guests-epoch 0)
