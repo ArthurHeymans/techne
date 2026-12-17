@@ -262,6 +262,17 @@ pub struct Display {
     /// Deliver pointer events in pane cells instead of editor clicks.
     #[serde(default)]
     pub report_pointer: bool,
+    /// A desktop policy epoch and the window occupying the text area,
+    /// or zero for a native pane. Absent outside desktop sessions.
+    #[serde(default)]
+    pub desktop: Option<DesktopPane>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DesktopPane {
+    pub epoch: usize,
+    pub window: usize,
+    pub prefix: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -506,6 +517,9 @@ pub enum Input {
     Pointer { view: u64, column: usize, row: usize, code: usize, release: bool },
     /// The frontend gained or lost focus.
     Focus { focused: bool },
+    /// Local only. An attached editor client is not a desktop controller.
+    #[serde(skip)]
+    Desktop { state: String },
     /// The frontend is closing: it detaches.
     Close,
 }

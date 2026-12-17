@@ -1,0 +1,81 @@
+//! The supervised window inherits a private datagram socket as stdin.
+//! Send only the geometry used to draw, never text or editor input.
+use crate::{Wake, layout::Rect, screen::Shown};
+use std::{
+    io,
+    os::{fd::AsFd, unix::net::UnixDatagram},
+    time::Duration,
+};
+use techne_editor::{
+    attach,
+    present::{Input, Snapshot},
+};
+use winit::event_loop::EventLoopProxy;
+
+pub(super) struct Link {
+    socket: UnixDatagram,
+    state: Option<String>,
+    last: Vec<u8>,
+}
+impl Link {
+    pub fn open(proxy: EventLoopProxy<Wake>) -> io::Result<Self> {
+        let socket = UnixDatagram::from(io::stdin().as_fd().try_clone_to_owned()?);
+        socket.peer_addr()?;
+        socket.set_write_timeout(Some(Duration::from_millis(1)))?;
+        let reader = socket.try_clone()?;
+        std::thread::Builder::new().name("desktop-events".into()).spawn(move || {
+            let mut buf = vec![0; 65536];
+            while let Ok(n) = reader.recv(&mut buf) {
+                let Ok(text) = std::str::from_utf8(&buf[..n]) else { break };
+                if proxy.send_event(Wake::Desktop(text.to_owned())).is_err() {
+                    break;
+                }
+            }
+        })?;
+        Ok(Self { socket, state: None, last: Vec::new() })
+    }
+    pub fn update(&mut self, state: String, host: &mut attach::Link) {
+        self.state = Some(state);
+        self.restore(host);
+    }
+    pub fn restore(&mut self, host: &mut attach::Link) {
+        self.last.clear();
+        if let Some(state) = &self.state {
+            host.send(Input::Desktop { state: state.clone() });
+        }
+    }
+    pub fn place(&mut self, snap: &Snapshot, shown: &[Shown], pad: f32, (w, h): (f32, f32)) {
+        let output = Rect { x: 0., y: 0., w, h };
+        let Some(active) = snap.panes.get(snap.focus).and_then(|p| p.display.desktop) else { return };
+        let epoch = active.epoch;
+        let mut focus = active.window;
+        if active.prefix || snap.minibuffer.is_some() || !snap.key_hints.is_empty() {
+            focus = 0;
+        }
+        let mut tiles = Vec::new();
+        for (pane, shown) in snap.panes.iter().zip(shown) {
+            let Some(place) = pane.display.desktop else { return };
+            let id = place.window;
+            if place.epoch != epoch {
+                return;
+            }
+            if id == 0 {
+                continue;
+            }
+            let a = shown.area;
+            let tile = Rect { x: (a.left + pad).round(), y: a.top.round(), w: a.width.floor(), h: a.text.floor() };
+            if let Some(r) = tile.intersect(output) {
+                tiles.push((id, r.x as i32, r.y as i32, r.w as i32, r.h as i32));
+            }
+        }
+        if !tiles.iter().any(|tile| tile.0 == focus) {
+            focus = 0;
+        }
+        let bytes = serde_json::to_vec(&(epoch, focus, tiles)).unwrap();
+        // A prefix may have entered and left command mode between two
+        // draws. Reassert focus on an input answer even for unchanged tiles.
+        if (bytes != self.last || !snap.answers.is_empty()) && self.socket.send(&bytes).is_ok() {
+            self.last = bytes;
+        }
+    }
+}

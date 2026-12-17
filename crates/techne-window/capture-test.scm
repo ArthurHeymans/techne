@@ -56,6 +56,16 @@
     (wait-for (lambda () (file-exists? (at "interactive.png"))) "interactive screenshot")
     ;; Open a live minibuffer popup and capture it without dismissing it.
     (keys "-M" "alt" "-k" "x" "-m" "alt" "scree")
+    ;; Under software rendering the previous file reader can still be on
+    ;; screen when wtype exits. Wait for the complete new query, as in the
+    ;; private display test, before asking for a fresh editor frame.
+    (let* ((form `(begin (require ,(string-append (%lisp-directory) "/editor/minibuffer.scm"))
+                         (let ((s (current-session))) (and (minibuffer-open? s) (minibuffer-input s)))))
+           (args (list "eval" (call-with-output-string (lambda (out) (write form out))))))
+      (wait-for (lambda ()
+                  (ok binary args "query.log")
+                  (equal? (call-with-input-file (at "query.log") read) "scree"))
+                "M-x screenshot query"))
     (capture "popup.png")
     (keys "-M" "ctrl" "-k" "g" "-m" "ctrl")
     ;; Error paths must not truncate an existing image or leave partial files.

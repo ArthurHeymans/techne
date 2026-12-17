@@ -341,8 +341,8 @@ Their user-facing integration is native to Techne.
 The compositor is Techne's own, designed from a blank sheet: mechanisms in
 Rust (surfaces, rectangles, focus, input routing, atomic layout transactions),
 window management as a replaceable Lisp package whose default gives the
-Emacs/EWM feel. It reuses EWM's backends, protocols and screencasting, not its
-Emacs-shaped core. Owning it gives global keymaps resolved without a round trip
+Emacs/EWM feel. The implementation uses Smithay directly rather than linking
+the old fork. Owning it gives global keymaps resolved without a round trip
 to Lisp, windows as typed and inspectable targets, capability-scoped capture and
 input for agents, and windows that survive an application runtime restart. It
 is a separate process from the application runtime, and comes after the editor.

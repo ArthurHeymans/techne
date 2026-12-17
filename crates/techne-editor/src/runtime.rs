@@ -521,7 +521,7 @@ impl Drop for Admitted {
 pub(crate) fn weight(input: &Input) -> usize {
     std::mem::size_of::<Input>()
         + match input {
-            Input::Key { key, .. } => key.capacity(),
+            Input::Key { key, .. } | Input::Desktop { state: key } => key.capacity(),
             Input::Unsendable { keys } => {
                 keys.capacity() * std::mem::size_of::<String>() + keys.iter().map(String::capacity).sum::<usize>()
             }
@@ -538,7 +538,8 @@ pub(crate) fn weight(input: &Input) -> usize {
 
 /// The Lisp procedures the runtime calls, by name: each is looked up when
 /// it is called, so redefining one while running takes effect at once.
-const PROCS: [&str; 49] = [
+const PROCS: [&str; 50] = [
+    "editor-desktop!",
     "editor-pointer!",
     "editor-focus-event!",
     "editor-cancel-capture!",
@@ -901,6 +902,7 @@ impl Runtime {
     fn handle_input(&mut self, input: Input) -> Result<(), Error> {
         let views = self.clients.get(&self.serving).map(|a| a.views.clone()).unwrap_or_default();
         match input {
+            Input::Desktop { state } => self.call("editor-desktop!", &[Arg::Session, Arg::Str(state)]).map(drop),
             Input::Key { key, .. } => self.call("editor-press", &[Arg::Session, Arg::Str(key)]).map(drop),
             Input::Click { view, revision, pos, extend, .. } => {
                 // Re-resolve a click on an older snapshot; refuse one whose
@@ -2124,7 +2126,7 @@ fn face_table(v: Val<'_>) -> Result<Vec<(String, Style)>, Error> {
 fn display(v: Val<'_>) -> Result<(Display, Option<String>), Error> {
     let fields = list(v)?;
     let (numbers, marker, language, options) = match fields.as_slice() {
-        [numbers, marker, language, options @ ..] if options.len() <= 3 => (*numbers, *marker, *language, options),
+        [numbers, marker, language, options @ ..] if options.len() <= 3 || options.len() == 6 => (*numbers, *marker, *language, options),
         _ => return Err(Error::new("expected (line-numbers eob-marker language [word-wrap [truncate-lines [report-pointer]]])")),
     };
     let line_numbers = match name(numbers).as_deref() {
@@ -2140,6 +2142,14 @@ fn display(v: Val<'_>) -> Result<(Display, Option<String>), Error> {
             word_wrap: flag(0),
             truncate_lines: flag(1),
             report_pointer: flag(2),
+            desktop: match options {
+                [_, _, _, epoch, id, pending] => Some(crate::present::DesktopPane {
+                    epoch: usize::from_arg(*epoch)?,
+                    window: usize::from_arg(*id)?,
+                    prefix: !pending.is_false(),
+                }),
+                _ => None,
+            },
         },
         name(language),
     ))

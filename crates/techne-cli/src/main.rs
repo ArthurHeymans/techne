@@ -18,6 +18,7 @@ usage: techne [SUBCOMMAND] [ARGS...]
 
   techne [--wait] [FILE]   the editor, in a window (else in this terminal)
   window [ARGS]            the editor in a window
+  desktop [ARGS]           private Wayland compositor (desktop feature)
   term [ARGS]              the editor in this terminal
   eval [ARGS] FORM         evaluate FORM in the editor running
   daemon                   the editor with no frontend, for frontends to attach
@@ -101,6 +102,13 @@ fn main() -> ExitCode {
     };
     match sub.as_str() {
         "window" => window(rest()),
+        #[cfg(feature = "desktop")]
+        "desktop" => techne_desktop::main(rest()),
+        #[cfg(not(feature = "desktop"))]
+        "desktop" => {
+            eprintln!("techne desktop: build with --features desktop");
+            ExitCode::FAILURE
+        }
         "term" => term(rest()),
         "eval" => eval(rest()),
         "daemon" => daemon(rest()),

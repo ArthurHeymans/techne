@@ -572,8 +572,10 @@ abstract units; the frontend realizes them:
 
 - **hosted, terminal or browser:** one window, screen or page; the frontend
   draws all the editor's windows inside it;
-- **desktop (later, GPU):** each window is a surface the compositor places, and
-  application buffers are real Wayland windows (PLAN.md, "The compositor").
+- **desktop:** the editor keeps one canvas. `lisp/editor/desktop.scm` assigns
+  an external toplevel to a view in the same split tree. The frontend returns
+  its drawn text rectangle to the compositor, which places that client's
+  surface above the canvas. Mode lines and the minibuffer stay in the editor.
 
 The default window manager is a Lisp package with the Emacs/EWM feel; others
 can write their own against the same primitives. In the first slice the tree

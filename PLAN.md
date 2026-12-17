@@ -60,9 +60,10 @@ an extension of the node service, not a reason to delay a useful Linux path.
 
 ### The compositor (Stage 4)
 
-A new internal model rather than EWM's, whose core is shaped around Emacs
-frames; EWM pieces are reused where they prove sound. Mechanism in Rust, policy
-in Lisp:
+`techne-desktop` runs a private Smithay display, headless or nested. One
+executable runs in two processes: the compositor and a supervised editor
+that owns the window tree. The first use is [agent and test desktops](doc/desktop.md).
+The following describes the daily desktop goal, not all implemented yet:
 
 - **Mechanisms only.** Surfaces, rectangles, focus, input routing, atomic
   layout transactions, animations, capture enforcement and a minimal emergency
@@ -76,13 +77,11 @@ in Lisp:
 - **Window management is a Lisp package** (EDITOR.md, section 8): a window tree
   and placement rules compute rectangles. The default gives the Emacs/EWM feel;
   anyone can write another against the same primitives.
-- **The policy channel is a Wayland protocol extension** on the runtime's own
-  connection, which it needs anyway to draw native views. One connection does
-  not make a layout change atomic by itself: a layout transaction names the
-  surfaces taking part, waits for their commits, and applies on all of them in
-  one frame, with a timeout; it never waits indefinitely on an arbitrary
-  client. (river has moved its window manager into a separate client through a
-  protocol; here the compositor also keeps the layout.)
+- **The policy channel is an inherited Unix socket.** The editor's winit
+  connection carries only Wayland. A separate socket carries the current
+  guests and the editor's placement reply. Today the compositor validates
+  the reply's epoch and bounds and clips clients to their new rectangles.
+  Later, coordinate their commits in a single frame with a deadline.
 - **Two layers of keymaps.** Global keymaps are compiled in the compositor into
   a prefix state machine: bound keys become commands for the runtime, unbound
   ones go to the focused surface, and a small built-in set works while the
@@ -99,16 +98,8 @@ in Lisp:
 - **Replayable tests.** Input decisions, transactions and acknowledgements are
   recorded for headless replay.
 
-The tree once held an attributed import of EWM's compositor under
-`crates/techne-compositor` (GPL-3.0-or-later, notices intact), parked
-for this stage; it is removed until then, since parked code still
-costs CI and upkeep, and git keeps it: resurrect it from the history
-before its removal. Its core (state, the Emacs-frame layout, focus
-handoffs, keyboard capture) will be replaced; its periphery (DRM and
-output handling, screencasting and portals, protocol implementations,
-input device configuration, the input-method relay, render helpers,
-the headless test fixture) is what moves into the new core with its
-tests.
+The old compositor remains in history before `85fecdc301de`. The new
+crate uses Smithay directly and does not link the old fork.
 
 ### Worlds, packages and the language
 

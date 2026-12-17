@@ -1,0 +1,98 @@
+# Private Wayland desktops
+
+`techne desktop --nested` opens a desktop inside a window, not on a TTY.
+Build with `cargo build -p techne-cli --features desktop` in
+`nix develop .#window`. In that shell:
+
+```sh
+target/debug/techne desktop --nested README.md -- foot --font='DejaVu Sans Mono'
+```
+
+The file and the guest command after `--` are optional. The compositor starts
+another copy of the binary as the editor. Its Scheme session makes a pane
+for each new application. The editor draws the mode lines and sends back
+the actual text rectangles, including the space left for the minibuffer.
+The compositor clips each application to its rectangle. The editor and the
+applications all use ordinary Wayland client buffers.
+
+Click to focus. With the default keymap, `C-x o` selects the next pane.
+In a guest the nested backend reserves physical `C-x` and `M-x` for the
+editor. `C-x 0` removes a pane, not the application. Use `M-x
+desktop-show-windows` to bring hidden applications back. Close the host
+window to end the **whole** private display and disconnect its clients.
+A crash of the editor process instead restarts it on the original file.
+Its journal recovers unsaved edits. The compositor retains the guests and
+their positions while the editor restarts. The new Scheme session rebuilds
+the split tree; it does not persist an arbitrary custom layout.
+
+## An agent's display
+
+The `(techne desktop)` library works in `techne run` and `techne tool`.
+Here are three separate tool calls in the same shell and session:
+
+```sh
+target/debug/techne tool . '(begin (import (techne desktop))
+  (define d (desktop-open #:size (list 1200 700)))
+  (desktop-start-editor! d #:file "README.md"))'
+target/debug/techne tool . '(begin
+  (define w (desktop-wait d (lambda (state)
+    (find window-drawn? (desktop-windows state)))))
+  (desktop-look d #:to "first.png"))'
+target/debug/techne tool . '(desktop-close! d)'
+```
+
+Use a new path for each capture. For scripts prefer
+`(call-with-headless-desktop (lambda (d) ...) #:size '(1200 700))` to
+close the display even if the body raises. `desktop-open` also accepts
+`#:nested? #t` to run the same operations in a visible host window. With
+`#:parent outer`, that window belongs to another private desktop. This lets
+tests drive the nested backend with real keyboard events without touching
+the host seat.
+There is no attachment to the user's live session. The display is private,
+**not a sandbox**: programs still run with the caller's file and network
+access. Use only trusted clients.
+
+- `desktop-launch!` takes the display, a program and a list of arguments.
+  It returns a process. A process can open zero, one or several windows.
+- `desktop-state` returns an alist. `tool-ref` reads its fields. `windows`
+  lists toplevels in stacking order, each with a stable id, `app`, `rect`
+  in output pixels, committed `buffer` size and visibility. `focus` is a
+  window id or `#f`. `policy` identifies the last acknowledged editor
+  epoch, or `#f` if there is none. `events` contains the last 32 decisions
+  and frame notifications, not the keys typed.
+- `desktop-wait` takes a predicate and an optional `#:timeout` in seconds.
+  It checks the current state before waiting for a change. On timeout it
+  reports the last state. `commit` and `drawn` identify client commits;
+  `frame` counts output frames. A later frame alone does not prove a client
+  handled input. For critical steps check an application result such as a
+  saved file. See `crates/techne-desktop/capture.scm`.
+- `desktop-look` returns the scene and a path to the PNG made from it.
+  `#:window w` draws just that window's surface tree offscreen. The
+  `pixels` field gives the PNG size. This is not a crop of potentially
+  overlapping windows. Metadata still describes the entire private display.
+- `(desktop-send-keys! d w "C-x 2")` requires the observed focus and layout.
+  `(desktop-click! d w x y)` checks the actual hit at output coordinates.
+  Re-read the window after layout changes. To give a visible client focus
+  explicitly, use `(desktop-focus! d w)`.
+- Without a supervised editor, `(desktop-layout! d state rectangles)` places
+  all clients in `desktop-windows` order. Each rectangle is `(x y w h)`.
+  A changed layout invalidates the request. `(desktop-resize! d w h)` changes
+  a headless output. Resize a nested output through the host.
+
+## Verification and limits
+
+```sh
+cargo test -p techne-cli --features desktop --test capture -- --include-ignored --nocapture
+```
+
+The tests compare editor, compositor and host readbacks, exercise a real
+Foot terminal across editor death, and retain Sway as an independent
+reference. Set `TECHNE_CAPTURE_ARTIFACTS` to a new absolute directory to
+keep the pictures.
+
+This is a development compositor for one unscaled output and shared-memory
+Wayland clients. The window shell supplies software Vulkan for the editor.
+It is not a login session: no DRM, session lock, hotplug, DMA-BUF, XWayland,
+external popup grabs, or screen sharing. The editor draws its own minibuffer;
+a separate overlay above arbitrary guest surfaces is not implemented.
+

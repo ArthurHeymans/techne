@@ -8,6 +8,9 @@
 # runs `cargo deny check -D yanked`, so a yanked version (which stays
 # in the lockfile until someone updates it) fails there.
 ignore = [
+  # Smithay 0.7 requires cgmath for rendering transforms. No maintained
+  # release fits its version constraint. Remove when Smithay migrates.
+  { id = "RUSTSEC-2026-0196", reason = "cgmath is unmaintained; required by the Smithay renderer" },
   # Unmaintained, not unsound: both come in through the font stack
   # (resvg/usvg and cosmic-text), and replacing them is upstream's
   # migration, not a version bump of ours. Still noted on every run.

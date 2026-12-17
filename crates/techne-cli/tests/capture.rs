@@ -10,6 +10,64 @@ fn image(dir: &Path, name: &str) -> Image {
     decode(&path, &std::fs::read(&path).unwrap()).unwrap()
 }
 
+#[cfg(feature = "desktop")]
+fn desktop_scenario(script: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let dir =
+        std::env::var_os("TECHNE_CAPTURE_ARTIFACTS").map(std::path::PathBuf::from).unwrap_or_else(|| temp.path().to_owned()).join(script);
+    std::fs::create_dir_all(&dir).unwrap();
+    let binary = env!("CARGO_BIN_EXE_techne");
+    let mut command = Command::new(binary);
+    if script == "nested" {
+        command.arg("run").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../techne-window/headless.scm")).arg(binary);
+    }
+    let status = command
+        .arg("run")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../techne-desktop").join(format!("{script}.scm")))
+        .arg(&dir)
+        .env("TECHNE_NO_INIT", "1")
+        .env("XDG_STATE_HOME", temp.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    (temp, dir)
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "needs headless sway and grim"]
+fn nested_readback_agrees_with_host() {
+    let (_temp, dir) = desktop_scenario("nested");
+    let nested = image(&dir, "nested.png");
+    let host = image(&dir, "host.png");
+    assert_eq!(host.size(), nested.size());
+    assert!(nested.0.rgba == host.0.rgba, "nested readback differs from host output");
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+fn guest_and_unsaved_edit_survive_editor_crash() {
+    let (_temp, dir) = desktop_scenario("recovery");
+    let output = image(&dir, "before.png");
+    let canvas = image(&dir, "canvas.png");
+    assert_eq!(output.size(), canvas.size());
+    assert!(output.0.rgba != canvas.0.rgba, "isolated canvas must exclude the terminal above it");
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+fn private_wayland_display_matches_editor_pixels() {
+    let (_temp, dir) = desktop_scenario("capture");
+    let native = image(&dir, "native.png");
+    assert_eq!(native.size(), (1600, 1000));
+    assert!(native.0.rgba == image(&dir, "desktop.png").0.rgba, "editor and private display disagree");
+    assert!(image(&dir, "split-native.png").0.rgba == image(&dir, "split.png").0.rgba, "split readback differs");
+    assert_eq!(image(&dir, "resized.png").size(), (1003, 701));
+    let popup = image(&dir, "popup.png");
+    assert_eq!(popup.size(), (1003, 701));
+    assert!(popup.0.rgba == image(&dir, "popup-native.png").0.rgba);
+}
+
 #[test]
 #[ignore = "needs headless sway, grim, wtype and window runtime libraries"]
 fn screenshots_and_bounded_recording_in_a_real_window() {

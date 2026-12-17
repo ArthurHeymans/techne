@@ -1,0 +1,136 @@
+//! Render the same ordered surface trees whether or not a readback was requested.
+use crate::{
+    control::Pixels,
+    scene::{Bounds, Extent, Scene},
+};
+use anyhow::{Context, Result};
+use smithay::{
+    backend::{
+        allocator::Fourcc,
+        egl::{EGLContext, EGLDisplay, native::EGLSurfacelessDisplay},
+        renderer::{
+            Bind, Color32F, ExportMem, Frame, Offscreen, Renderer,
+            element::{
+                Kind,
+                surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
+                utils::CropRenderElement,
+            },
+            gles::{GlesRenderer, GlesTarget, GlesTexture},
+            utils::draw_render_elements,
+        },
+    },
+    desktop::utils::send_frames_surface_tree,
+    utils::{Rectangle, Transform},
+};
+
+use smithay::backend::winit::WinitGraphicsBackend;
+
+pub enum Backend {
+    Headless { renderer: Box<GlesRenderer>, texture: Option<(Extent, GlesTexture)> },
+    Nested(Box<WinitGraphicsBackend<GlesRenderer>>),
+}
+impl Backend {
+    pub fn ready(&self, size: Extent) -> bool {
+        match self {
+            Self::Headless { .. } => true,
+            Self::Nested(host) => host.window_size() == size,
+        }
+    }
+    pub fn headless() -> Result<Self> {
+        // SAFETY: no native display pointers. The context is new, owned only
+        // by this renderer and used exclusively on the dispatch thread.
+        let renderer = unsafe {
+            let display = EGLDisplay::new(EGLSurfacelessDisplay)?;
+            GlesRenderer::new(EGLContext::new(&display)?)?
+        };
+        Ok(Self::Headless { renderer: Box::new(renderer), texture: None })
+    }
+    /// A window observation never copies a rectangle from the output. Draw
+    /// just the target surface tree, including its own subsurfaces.
+    pub fn isolate(&mut self, s: &Scene, id: u64) -> Result<Pixels> {
+        let w = s.windows.iter().find(|w| w.id == id && w.visible()).context("window not visible")?;
+        let size = w.rect.size;
+        let renderer = match self {
+            Self::Headless { renderer, .. } => renderer.as_mut(),
+            Self::Nested(backend) => backend.renderer(),
+        };
+        let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())?;
+        let mut target = renderer.bind(&mut texture)?;
+        let mapping = paint(s, renderer, &mut target, Transform::Normal, true, Some(id))?.context("no readback")?;
+        readback(renderer, mapping, size, false)
+    }
+    pub fn draw(&mut self, s: &mut Scene, read: bool) -> Result<Option<Pixels>> {
+        let size = s.size;
+        let (renderer, mapping, flip) = match self {
+            Self::Headless { renderer, texture } => {
+                if texture.as_ref().map(|t| t.0) != Some(size) {
+                    *texture = Some((size, renderer.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())?));
+                }
+                let mut target = renderer.bind(&mut texture.as_mut().unwrap().1)?;
+                let mapping = paint(s, renderer, &mut target, Transform::Normal, read, None)?;
+                (renderer.as_mut(), mapping, false)
+            }
+            Self::Nested(backend) => {
+                let (renderer, mut target) = backend.bind().context("bind host output")?;
+                let pixels = paint(s, renderer, &mut target, Transform::Flipped180, read, None)?;
+                drop(target);
+                backend.submit(None).context("submit host frame")?;
+                (backend.renderer(), pixels, true)
+            }
+        };
+        s.dirty = false;
+        s.frame += 1;
+        s.note("frame", s.frame);
+        for window in &mut s.windows {
+            if window.visible() {
+                window.drawn = window.commit;
+                send_frames_surface_tree(window.surface(), &s.output, s.start.elapsed(), None, |_, _| Some(s.output.clone()));
+            }
+        }
+        mapping.map(|mapping| readback(renderer, mapping, size, flip)).transpose()
+    }
+}
+
+fn paint(
+    s: &Scene,
+    r: &mut GlesRenderer,
+    target: &mut GlesTarget<'_>,
+    transform: Transform,
+    read: bool,
+    only: Option<u64>,
+) -> Result<Option<<GlesRenderer as ExportMem>::TextureMapping>> {
+    let mut elements = Vec::new();
+    let mut size = s.size;
+    for w in s.windows.iter().rev().filter(|w| w.visible() && only.is_none_or(|id| id == w.id)) {
+        let rect = if only.is_some() {
+            size = w.rect.size;
+            Bounds::from_size(size)
+        } else {
+            w.rect
+        };
+        let tree: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+            render_elements_from_surface_tree(r, w.surface(), w.origin(rect), 1., 1., Kind::Unspecified);
+        elements.extend(tree.into_iter().filter_map(|e| CropRenderElement::from_element(e, 1., rect)));
+    }
+    let damage = [Bounds::from_size(size)];
+    let mut frame = r.render(target, size, transform)?;
+    frame.clear(Color32F::new(0.06, 0.07, 0.09, 1.), &damage)?;
+    draw_render_elements(&mut frame, 1., &elements, &damage)?;
+    let _ = frame.finish()?;
+    if !read {
+        return Ok(None);
+    }
+    let (w, h) = (size.w, size.h);
+    let mapping = r.copy_framebuffer(target, Rectangle::from_size((w, h).into()), Fourcc::Abgr8888)?;
+    Ok(Some(mapping))
+}
+
+// Mapping makes a surfaceless EGL context current. Submit the host frame first.
+fn readback(r: &mut GlesRenderer, mapping: <GlesRenderer as ExportMem>::TextureMapping, size: Extent, flip: bool) -> Result<Pixels> {
+    let (w, h) = (size.w, size.h);
+    let bytes = r.map_texture(&mapping)?;
+    // The EGL window framebuffer, unlike our offscreen texture, has its
+    // origin at the bottom of the displayed image.
+    let rgba = if flip { bytes.chunks_exact(4 * w as usize).rev().flatten().copied().collect() } else { bytes.to_vec() };
+    Ok(Pixels { width: w as u32, height: h as u32, rgba })
+}
