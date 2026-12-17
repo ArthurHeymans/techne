@@ -7,10 +7,9 @@ use crate::{
 use anyhow::Result;
 use smithay::{
     backend::{
-        input::{AbsolutePositionEvent, Axis, ButtonState, InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent},
+        input::{AbsolutePositionEvent, ButtonState, InputEvent, KeyState, KeyboardKeyEvent, PointerButtonEvent},
         winit::{self, WinitEvent},
     },
-    input::pointer::AxisFrame,
     reexports::{
         calloop::LoopHandle,
         winit::{dpi::PhysicalSize, window::Window},
@@ -71,32 +70,11 @@ pub fn handle(s: &mut Scene, backend: &Backend, event: WinitEvent) -> Result<boo
             }
             InputEvent::PointerButton { event } => {
                 if event.state() == ButtonState::Pressed {
-                    let pointer = s.seat.get_pointer().unwrap();
-                    if !pointer.is_grabbed()
-                        && let Some(id) = s.motion(s.pointer_location, None)?
-                    {
-                        s.select_window(id, s.pointer_view.and_then(|v| v.id));
-                    }
+                    s.select_pointer()?;
                 }
                 s.button(event.button_code(), event.state());
             }
-            InputEvent::PointerAxis { event } => {
-                let mut frame = AxisFrame::new(s.start.elapsed().as_millis() as u32).source(event.source());
-                for axis in [Axis::Horizontal, Axis::Vertical] {
-                    if let Some(value) = event.amount(axis).or_else(|| event.amount_v120(axis).map(|a| a / 8.)) {
-                        frame = frame.value(axis, value);
-                    }
-                    if let Some(value) = event.amount_v120(axis) {
-                        frame = frame.v120(axis, value as i32);
-                    }
-                }
-                let pointer = s.seat.get_pointer().unwrap();
-                if !pointer.is_grabbed() {
-                    s.motion(s.pointer_location, None)?;
-                }
-                pointer.axis(s, frame);
-                pointer.frame(s);
-            }
+            InputEvent::PointerAxis { event } => s.scroll(event)?,
             _ => {}
         },
         _ => {}

@@ -75,7 +75,7 @@ jobs:
           export VK_DRIVER_FILES="$TECHNE_SOFTWARE_VULKAN_DRIVER"
           export WGPU_BACKEND=vulkan WLR_RENDERER=pixman
           export TECHNE_CAPTURE_ARTIFACTS="$RUNNER_TEMP/techne-capture"
-          cargo test --release -p techne-cli --features desktop --test capture -- \
+          cargo test --release -p techne-cli --features kms --test capture -- \
             --include-ignored --nocapture
       - uses: actions/upload-artifact@v7
         if: failure()

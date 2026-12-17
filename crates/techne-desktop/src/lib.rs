@@ -3,6 +3,8 @@
 mod applications;
 mod control;
 mod input;
+#[cfg(feature = "kms")]
+mod kms;
 mod nested;
 mod render;
 mod scene;
@@ -13,7 +15,7 @@ use anyhow::{Result, bail};
 use control::{Command, Request};
 use scene::{ClientState, Scene};
 use smithay::reexports::{
-    calloop::{EventLoop, Interest, Mode, PostAction, channel, generic::Generic},
+    calloop::{EventLoop, Interest, Mode as Trigger, PostAction, channel, generic::Generic},
     wayland_server::{Display, ListeningSocket},
 };
 use std::{
@@ -35,32 +37,46 @@ pub fn main(args: Vec<String>) -> ExitCode {
 
 #[derive(Default)]
 struct Wake {
+    #[cfg(feature = "kms")]
+    native: Vec<kms::Event>,
     control: Option<Request>,
     closed: bool,
     input: Vec<smithay::backend::winit::WinitEvent>,
 }
 
 fn run(args: &[String]) -> Result<()> {
-    const USAGE: &str = "usage: techne desktop [--outputs WxH,WxH] --nested [FILE] [-- PROGRAM ARG...]\n       techne desktop --headless WIDTH HEIGHT (controlled by (techne desktop))";
+    const USAGE: &str = "usage: techne desktop --kms /dev/dri/cardN [FILE] [-- PROGRAM ARG...]\n       techne desktop [--outputs WxH,WxH] --nested [FILE] [-- PROGRAM ARG...]\n       techne desktop --headless WIDTH HEIGHT (controlled by (techne desktop))";
     let (outputs, args) = match args {
         [flag, spec, rest @ ..] if flag == "--outputs" => (Some(spec), rest),
         _ => (None, args),
     };
-    let (mode, size, start) = match args {
-        [mode, w, h] if mode == "--headless" || mode == "--nested-control" => (mode.as_str(), scene::size(w.parse()?, h.parse()?)?, None),
-        [mode, rest @ ..] if mode == "--nested" => {
-            let mut parts = rest.splitn(2, |arg| arg == "--");
-            let files = parts.next().unwrap();
-            if files.len() > 1 {
-                bail!(USAGE)
-            }
-            (mode.as_str(), scene::size(1280, 800)?, Some((files.first(), parts.next())))
+    enum Mode<'a> {
+        Headless,
+        Nested,
+        Console(&'a str),
+    }
+    let (mode, size, interactive) = match args {
+        [mode, w, h] if mode == "--headless" || mode == "--nested-control" => {
+            let backend = if mode == "--headless" { Mode::Headless } else { Mode::Nested };
+            (backend, scene::size(w.parse()?, h.parse()?)?, None)
         }
+        [mode, card, rest @ ..] if mode == "--kms" && outputs.is_none() => (Mode::Console(card), scene::Extent::default(), Some(rest)),
+        [mode, rest @ ..] if mode == "--nested" => (Mode::Nested, scene::size(1280, 800)?, Some(rest)),
         [help] if help == "--help" => {
             println!("{USAGE}");
             return Ok(());
         }
         _ => bail!(USAGE),
+    };
+    let start = if let Some(rest) = interactive {
+        let mut parts = rest.splitn(2, |arg| arg == "--");
+        let files = parts.next().unwrap();
+        if files.len() > 1 {
+            bail!(USAGE)
+        }
+        Some((files.first(), parts.next()))
+    } else {
+        None
     };
     let mut screens = Vec::new();
     let size = if let Some(spec) = outputs {
@@ -85,18 +101,28 @@ fn run(args: &[String]) -> Result<()> {
     let mut display = Display::<Scene>::new()?;
     let mut events = EventLoop::<Wake>::try_new()?;
     let handle = events.handle();
-    let (mut renderer, actual) = if mode == "--headless" { (render::Backend::headless()?, size) } else { nested::open(&handle, size)? };
-    let size = if screens.len() > 1 {
-        size
-    } else {
-        screens = vec![scene::Bounds::from_size(actual)];
-        actual
+    let (mut renderer, size) = match mode {
+        Mode::Headless => (render::Backend::headless()?, size),
+        #[cfg(feature = "kms")]
+        Mode::Console(card) => {
+            let (console, extent) = kms::Console::open(card.as_ref(), &mut events, &mut screens)?;
+            (render::Backend::Console(Box::new(console)), extent)
+        }
+        #[cfg(not(feature = "kms"))]
+        Mode::Console(card) => bail!("to drive {card}, build techne-cli with --features kms"),
+        Mode::Nested => {
+            let (renderer, actual) = nested::open(&handle, size)?;
+            (renderer, if screens.len() > 1 { size } else { actual })
+        }
     };
-    let mut scene = Scene::new(&display.handle(), size, &screens)?;
+    if screens.len() <= 1 {
+        screens = vec![scene::Bounds::from_size(size)];
+    }
+    let mut scene = Scene::new(&display.handle(), size, &screens, &renderer)?;
     // Keep ownership of the display in this loop. No mutable aliases to
     // Wayland state, even in event callbacks.
     for fd in [socket.as_fd(), display.as_fd()] {
-        handle.insert_source(Generic::new(fd.try_clone_to_owned()?, Interest::READ, Mode::Level), |_, _, _| Ok(PostAction::Continue))?;
+        handle.insert_source(Generic::new(fd.try_clone_to_owned()?, Interest::READ, Trigger::Level), |_, _, _| Ok(PostAction::Continue))?;
     }
     let mut supervisor = None;
     let mut guests = applications::Applications::new(dir.path())?;
@@ -131,6 +157,16 @@ fn run(args: &[String]) -> Result<()> {
         }
         display.dispatch_clients(&mut scene)?;
         scene.refresh();
+        #[cfg(feature = "kms")]
+        if let render::Backend::Console(console) = &mut renderer {
+            for event in wake.native.drain(..) {
+                if let Err(e) = console.dispatch(&mut scene, event) {
+                    eprintln!("techne: seat event: {e:#}");
+                    scene.dirty = true;
+                }
+            }
+            console.recover(&mut scene);
+        }
         for event in wake.input.drain(..) {
             if !nested::handle(&mut scene, &renderer, event)? {
                 return Ok(());
@@ -143,8 +179,17 @@ fn run(args: &[String]) -> Result<()> {
             return Ok(());
         }
         if scene.dirty && renderer.ready(&scene) && Instant::now() >= next_frame {
-            renderer.draw(&mut scene, false)?;
-            next_frame = Instant::now() + Duration::from_millis(16);
+            match renderer.draw(&mut scene, false) {
+                // Losing DRM master may precede the seat notification. Do
+                // not disconnect every client for a failed page flip.
+                Err(e) if matches!(mode, Mode::Console(_)) => {
+                    eprintln!("techne: scanout: {e:#}");
+                    next_frame = Instant::now() + Duration::from_millis(250);
+                }
+                Err(e) => return Err(e),
+                Ok(_) if matches!(mode, Mode::Console(_)) => next_frame = Instant::now(),
+                Ok(_) => next_frame = Instant::now() + Duration::from_millis(16),
+            }
         }
         scene.resume_keys();
         if waiting.as_ref().is_some_and(|(seq, deadline, _)| scene.seq != *seq || Instant::now() >= *deadline) {

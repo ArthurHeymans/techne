@@ -65,10 +65,12 @@
       (host-keys "C-x 2")
       (let* ((w (views 3)) (copy (find (lambda (v) (> (caddr v) 400)) (field w 'views))))
         (desktop-look d #:to (at "views.png"))
-        ;; Clicking the padding must not insert a native pane behind it.
-        (desktop-click! d w (- (cadr copy) 10) (+ (caddr copy) 10))
+        ;; A wide copy keeps its top left and fills the pane instead of
+        ;; shrinking the terminal into the middle of the available space.
+        (unless (and (< (cadr copy) 20) (> (list-ref copy 3) 750)) (error "Letterboxed copy" copy))
+        (desktop-click! d w 30 (+ (caddr copy) 10))
         (desktop-wait d (lambda (s) (and (field s 'policy) (in-guest? s))))
-        (unless (equal? (field w 'views) (field (views 3) 'views)) (error "Padding click changed layout"))
+        (unless (equal? (field w 'views) (field (views 3) 'views)) (error "Edge click changed layout"))
         ;; Click a different copy and send the command through the same
         ;; host seat without waiting for a round trip through the editor.
         (let ((other (find (lambda (v) (< (caddr v) 20)) (cdr (field w 'views)))))

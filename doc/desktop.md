@@ -1,4 +1,72 @@
-# Private Wayland desktops
+# Wayland desktops
+
+## Native Linux session
+
+Run from a free login VT as your normal user. Use the DRM primary node
+for the GPU connected to your monitors, not its render node. For example:
+
+```sh
+nix develop .#window
+cargo build -p techne-cli --features kms
+TECHNE_OUTPUTS=DP-6,DP-4 target/debug/techne desktop --kms /dev/dri/card2 README.md -- foot
+```
+
+Techne takes the seat through libseat, drives KMS directly and reads
+keyboards and pointers through libinput. No parent compositor is involved.
+`Ctrl+Alt+F1` through `Ctrl+Alt+F12` ask the seat to change VTs. Switching
+away pauses the display and input, not the applications. **There is no
+screen lock.** Do not leave an unattended session on another VT.
+
+`TECHNE_OUTPUTS` names the connectors to enable, left to right. Omit it
+for all connected outputs in probe order. The `(techne monitors)` library
+chooses modes and assigns a separate display controller to each connector.
+The layout is fixed at startup, on one GPU. Restarting the compositor to
+change monitors disconnects every client.
+
+To exercise the seat without switching the host VT, build the debug binary
+as above and boot the disposable NixOS VM from the checkout root. It needs
+KVM and a render node that supports EGL. Choose a free monitor socket:
+
+```sh
+nix build .#kms-vm
+export TECHNE_ROOT="$PWD" TECHNE_RENDER_NODE=/dev/dri/renderD129
+work=$(mktemp -d)
+export TECHNE_MONITOR="$work/qemu.sock" SHARED_DIR="$work/shared"
+install -d -m 0777 "$SHARED_DIR"
+echo "$work"
+result/bin/run-techne-kms-vm
+```
+
+Use a fresh private directory for each run. Its `shared` subdirectory is
+writable by the guest and appears at `/tmp/shared` in the VM. Foot starts
+there. From another terminal, connect with `socat - UNIX-CONNECT:DIR/qemu.sock`,
+replacing `DIR` with the printed directory. After both frames and Foot have
+started, enter these commands one at a time at the QEMU monitor:
+
+```text
+sendkey ctrl-x
+sendkey o
+sendkey shift-dot
+sendkey o
+sendkey ctrl-alt-f2
+```
+
+This selects Foot and starts typing `>ok` in the shell. Wait for `seat
+paused` on the serial console, then enter `sendkey ctrl-alt-f1`. Wait for
+a **new** `first frame displayed on all outputs` after `DRM resumed`.
+This reports page flip completion on both outputs, not just a successful
+reset. Finish the command in the same terminal:
+
+```text
+sendkey k
+sendkey ret
+```
+
+Check that `DIR/shared/ok` now exists on the host. A fresh shell or a
+keyboard that did not return cannot complete the command. Enter `quit`
+in the monitor to end the VM.
+
+## Nested session
 
 `techne desktop --nested` opens a desktop inside a window, not on a TTY.
 Build with `cargo build -p techne-cli --features desktop` in
@@ -44,8 +112,9 @@ Click to focus. With the default keymap, `C-x o` selects the next pane.
 In addition to the launch keys, the nested backend reserves `C-x` and `M-x`
 for the editor. `C-x 2` splits below and `C-x 3` splits to the right.
 Both panes show the same live application. The largest pane determines
-its size. Other panes scale the image to fit, and clicks in them go to
-the corresponding point in the application. `C-x 1` keeps just the
+its size. Other panes scale the image uniformly to fill the pane from
+the top left. The right or bottom edge can be clipped. Clicks follow
+the same transform. `C-x 1` keeps just the
 selected pane. `C-x 0` removes a pane, not the application. Use `M-x
 desktop-show-windows` to bring hidden applications back. Close the host
 window to end the **whole** private display and disconnect its clients.
@@ -114,7 +183,7 @@ access. Use only trusted clients.
   lists toplevels in stacking order, each with a stable id, `app`, `rect`
   in output pixels, committed `buffer` size and visibility. For an application
   in editor panes, `views` lists `(view-id x y width height)` for each copy,
-  primary first. Coordinates exclude any padding around scaled copies. The
+  primary first. Each rectangle clips one copy. The
   `rect` and isolated capture refer to the primary view. `popups` lists
   this window's mapped menu and tooltip rectangles in the same coordinates.
   They belong to the window, not to additional panes. `focus` is a
@@ -162,7 +231,7 @@ The window shell supplies software Vulkan for the editor. XDG popups can
 use keyboard and pointer grabs within the focused application. They are
 constrained to its tile, including when another window is captured.
 
-It is not a login session: no DRM, session lock, hotplug, DMA-BUF, XWayland,
+There is no session lock, display hotplug, client DMA-BUF import, XWayland,
 or screen sharing. The editor draws its own minibuffer;
 a separate overlay above arbitrary guest surfaces is not implemented.
 

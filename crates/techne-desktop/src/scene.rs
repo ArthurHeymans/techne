@@ -76,19 +76,25 @@ pub enum Placement {
     Hidden,
 }
 
-/// The visible part of a pane. Use the same fit for painting and input.
+/// The visible rectangle and the transform shared by painting and input.
 #[derive(Clone, Copy)]
 pub struct View {
     pub id: Option<u64>,
-    pub pane: Bounds,
     pub rect: Bounds,
     pub scale: smithay::utils::Scale<f64>,
 }
 impl View {
     pub fn single(rect: Bounds) -> Self {
-        Self { id: None, pane: rect, rect, scale: 1.0.into() }
+        Self { id: None, rect, scale: 1.0.into() }
     }
-    fn fit(id: u64, pane: Bounds, size: Extent) -> Self {
+    // Copies fill the pane. Keep the client's top left visible and clip
+    // overflow at the right or bottom edge, never stretching the image.
+    fn copy(id: u64, rect: Bounds, size: Extent) -> Self {
+        let scale = (rect.size.w as f64 / size.w as f64).max(rect.size.h as f64 / size.h as f64);
+        Self { id: Some(id), rect, scale: scale.into() }
+    }
+    // Only the nested host preview must show the whole desktop.
+    fn preview(pane: Bounds, size: Extent) -> Self {
         let mut rect = pane;
         let scale = (rect.size.w as f64 / size.w as f64).min(rect.size.h as f64 / size.h as f64);
         let width = ((size.w as f64 * scale).round() as i32).max(1);
@@ -99,7 +105,7 @@ impl View {
         rect.loc.x += (rect.size.w - width) / 2;
         rect.loc.y += (rect.size.h - height) / 2;
         rect.size = (width, height).into();
-        Self { id: Some(id), pane, rect, scale }
+        Self { id: None, rect, scale }
     }
 }
 
@@ -124,7 +130,12 @@ impl Window {
             Placement::Views { primary, copies } => (Some(*primary), copies.as_slice()),
             _ => (None, &[][..]),
         };
-        std::iter::once(View { id, ..View::single(self.rect) }).chain(copies.iter().map(|&(id, rect)| View::fit(id, rect, self.rect.size)))
+        std::iter::once(View { id, ..View::single(self.rect) }).chain(copies.iter().map(|&(id, rect)| {
+            // A configure is a request. Scale the geometry the client has
+            // committed, not the size it may draw on the next frame.
+            let size = self.tree.geometry().size;
+            View::copy(id, rect, if size.is_empty() { self.rect.size } else { (size.w, size.h).into() })
+        }))
     }
     fn top(&self) -> &ToplevelSurface {
         self.tree.toplevel().expect("only Wayland windows")
@@ -215,22 +226,28 @@ pub struct Scene {
     pub applied_epoch: Option<u64>,
     pub select: Option<(u64, Option<u64>)>,
     pub pointer_location: smithay::utils::Point<f64, smithay::utils::Logical>,
-    pub pointer_view: Option<View>,
+    pub pointer_view: Option<crate::input::PointerView>,
+    pub scrolling: [bool; 2],
     pub deferred_keys: Vec<(smithay::input::keyboard::Keycode, smithay::backend::input::KeyState)>,
     layout: u64,
 }
 impl Scene {
-    pub fn new(dh: &DisplayHandle, size: Extent, screens: &[Bounds]) -> Result<Self> {
+    pub fn new(dh: &DisplayHandle, size: Extent, screens: &[Bounds], backend: &crate::render::Backend) -> Result<Self> {
         OutputManagerState::new_with_xdg_output::<Self>(dh);
         let outputs = screens
             .iter()
             .enumerate()
             .map(|(i, &rect)| {
+                let (name, mm, refresh) = match backend {
+                    #[cfg(feature = "kms")]
+                    crate::render::Backend::Console(console) => console.monitor(i),
+                    _ => (format!("techne-{}", i + 1), (0, 0), 60_000),
+                };
                 let output = Output::new(
-                    format!("techne-{}", i + 1),
-                    PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "Techne".into(), model: "Virtual".into() },
+                    name.clone(),
+                    PhysicalProperties { size: mm.into(), subpixel: Subpixel::Unknown, make: "Techne".into(), model: name },
                 );
-                let mode = Mode { size: rect.size, refresh: 60_000 };
+                let mode = Mode { size: rect.size, refresh };
                 output.change_current_state(Some(mode), None, None, Some((rect.loc.x, rect.loc.y).into()));
                 output.set_preferred(mode);
                 output.create_global::<Self>(dh);
@@ -273,6 +290,7 @@ impl Scene {
             select: None,
             pointer_location: (0., 0.).into(),
             pointer_view: None,
+            scrolling: [false; 2],
             deferred_keys: Vec::new(),
             layout: 0,
         })
@@ -299,7 +317,7 @@ impl Scene {
         self.dirty = true;
     }
     pub fn preview(&self, actual: Extent) -> View {
-        View::fit(0, Bounds::from_size(actual), self.size)
+        View::preview(Bounds::from_size(actual), self.size)
     }
     pub fn resize(&mut self, new: Extent) {
         if self.size == new || self.outputs.len() > 1 {
@@ -742,11 +760,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn thin_copies_keep_a_pixel_in_each_dimension() {
+    fn drag_follows_a_resized_copy_without_moving_the_grab_origin() {
+        // The pane moved 100 pixels right and now shows a 200x200 client
+        // at half size. Its center must still address client pixel 100.
+        let copy = View::copy(1, Bounds::new((120, 10).into(), (100, 100).into()), (200, 200).into());
+        let start = (20., 10.).into();
+        let event = copy.grab_location((170., 60.).into(), (120., 10.).into(), start);
+        assert_eq!(event - start, (100., 100.).into());
+    }
+
+    #[test]
+    fn thin_copies_fill_the_pane_but_previews_show_the_whole_display() {
         for (size, pane, expected) in [((1200, 24), (16, 300), (16, 1)), ((24, 1200), (300, 16), (1, 16))] {
-            let view = View::fit(1, Bounds::from_size(pane.into()), size.into());
-            assert_eq!(view.rect.size, expected.into());
-            assert_eq!(view.rect.size, Extent::from(size).to_f64().upscale(view.scale).to_i32_round());
+            let rect = Bounds::new((30, 20).into(), pane.into());
+            let view = View::copy(1, rect, size.into());
+            assert_eq!(view.rect, rect);
+            assert_eq!(view.scale.x, view.scale.y);
+            let drawn: Extent = Extent::from(size).to_f64().upscale(view.scale).to_i32_round();
+            assert!(drawn.w >= pane.0 && drawn.h >= pane.1);
+            let preview = View::preview(rect, size.into());
+            assert_eq!(preview.rect.size, expected.into());
+            assert_eq!(preview.rect.size, Extent::from(size).to_f64().upscale(preview.scale).to_i32_round());
         }
     }
 }

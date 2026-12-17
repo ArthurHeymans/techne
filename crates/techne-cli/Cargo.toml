@@ -16,6 +16,7 @@ default = ["window", "term", "web"]
 # a GPU stack and windowing libraries.
 window = ["dep:techne-window", "dep:techne-editor"]
 desktop = ["window", "dep:techne-desktop"]
+kms = ["desktop", "techne-desktop/kms"]
 term = ["dep:techne-term", "dep:techne-editor"]
 # The browser's gateway is Scheme (lisp/web); Rust attaches it to the editor.
 web = ["dep:techne-editor", "dep:serde_json", "tokio/sync"]

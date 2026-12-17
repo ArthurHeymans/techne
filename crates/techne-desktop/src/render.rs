@@ -25,12 +25,22 @@ use smithay::{
 use smithay::backend::winit::WinitGraphicsBackend;
 
 pub enum Backend {
-    Headless { renderer: Box<GlesRenderer>, texture: Option<(Extent, GlesTexture)> },
-    Nested { host: Box<WinitGraphicsBackend<GlesRenderer>>, preview: Option<GlesTexture> },
+    #[cfg(feature = "kms")]
+    Console(Box<crate::kms::Console>),
+    Headless {
+        renderer: Box<GlesRenderer>,
+        texture: Option<(Extent, GlesTexture)>,
+    },
+    Nested {
+        host: Box<WinitGraphicsBackend<GlesRenderer>>,
+        preview: Option<GlesTexture>,
+    },
 }
 impl Backend {
     pub fn ready(&self, s: &Scene) -> bool {
         match self {
+            #[cfg(feature = "kms")]
+            Self::Console(console) => console.ready(),
             Self::Headless { .. } => true,
             Self::Nested { host, .. } => {
                 let size = host.window_size();
@@ -53,6 +63,8 @@ impl Backend {
         let w = s.windows.iter().find(|w| w.id == id && w.visible()).context("window not visible")?;
         let size = w.rect.size;
         let renderer = match self {
+            #[cfg(feature = "kms")]
+            Self::Console(_) => anyhow::bail!("private captures require a private display"),
             Self::Headless { renderer, .. } => renderer.as_mut(),
             Self::Nested { host, .. } => host.renderer(),
         };
@@ -65,6 +77,11 @@ impl Backend {
         s.update_surfaces();
         let size = s.size;
         let (renderer, mapping, flip) = match self {
+            #[cfg(feature = "kms")]
+            Self::Console(console) => {
+                console.draw(s)?;
+                (&mut console.renderer, None, false)
+            }
             Self::Headless { renderer, texture } => {
                 if texture.as_ref().map(|t| t.0) != Some(size) {
                     *texture = Some((size, renderer.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())?));
@@ -132,15 +149,35 @@ fn paint(
     read: bool,
     only: Option<u64>,
 ) -> Result<Option<<GlesRenderer as ExportMem>::TextureMapping>> {
+    let size = s.windows.iter().find(|w| Some(w.id) == only).map_or(s.size, |w| w.rect.size);
+    let _ = compose(s, r, target, transform, Bounds::from_size(size), only, false)?;
+    if !read {
+        return Ok(None);
+    }
+    let mapping = r.copy_framebuffer(target, Rectangle::from_size((size.w, size.h).into()), Fourcc::Abgr8888)?;
+    Ok(Some(mapping))
+}
+
+pub fn compose(
+    s: &Scene,
+    r: &mut GlesRenderer,
+    target: &mut GlesTarget<'_>,
+    transform: Transform,
+    output: Bounds,
+    only: Option<u64>,
+    pointer: bool,
+) -> Result<smithay::backend::renderer::sync::SyncPoint> {
     let mut elements = Vec::new();
-    let mut size = s.size;
+    let size = output.size;
     for w in s.windows.iter().rev().filter(|w| w.visible() && only.is_none_or(|id| id == w.id)) {
         for view in w.views() {
             let rect = if only.is_some() {
-                size = w.rect.size;
                 Bounds::from_size(size)
             } else {
-                view.rect
+                if !view.rect.overlaps(output) {
+                    continue;
+                }
+                Bounds::new(view.rect.loc - output.loc, view.rect.size)
             };
             let tree: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = w.tree.render_elements(r, w.origin(rect).into(), 1.0.into(), 1.0);
             elements.extend(tree.into_iter().filter_map(|e| {
@@ -157,13 +194,23 @@ fn paint(
     let mut frame = r.render(target, size, transform)?;
     frame.clear(Color32F::new(0.06, 0.07, 0.09, 1.), &damage)?;
     draw_render_elements(&mut frame, 1., &elements, &damage)?;
-    let _ = frame.finish()?;
-    if !read {
-        return Ok(None);
+    if pointer {
+        let x = s.pointer_location.x as i32 - output.loc.x;
+        let y = s.pointer_location.y as i32 - output.loc.y;
+        for (inset, color) in [(0, Color32F::BLACK), (1, Color32F::new(1., 1., 1., 1.))] {
+            for row in inset..20 - inset {
+                let width = if row < 14 { row + 1 } else { 6 - (row - 14) };
+                let left = if row < 14 { 0 } else { row - 14 };
+                if width > 2 * inset {
+                    let line = Bounds::new((x + left + inset, y + row).into(), (width - 2 * inset, 1).into());
+                    if let Some(clip) = line.intersection(damage[0]) {
+                        frame.clear(color, &[clip])?;
+                    }
+                }
+            }
+        }
     }
-    let (w, h) = (size.w, size.h);
-    let mapping = r.copy_framebuffer(target, Rectangle::from_size((w, h).into()), Fourcc::Abgr8888)?;
-    Ok(Some(mapping))
+    Ok(frame.finish()?)
 }
 
 // Mapping makes a surfaceless EGL context current. Submit the host frame first.
