@@ -56,7 +56,9 @@ access. Use only trusted clients.
   It returns a process. A process can open zero, one or several windows.
 - `desktop-state` returns an alist. `tool-ref` reads its fields. `windows`
   lists toplevels in stacking order, each with a stable id, `app`, `rect`
-  in output pixels, committed `buffer` size and visibility. `focus` is a
+  in output pixels, committed `buffer` size and visibility. `popups` lists
+  this window's mapped menu and tooltip rectangles in the same coordinates.
+  They belong to the window, not to additional panes. `focus` is a
   window id or `#f`. `policy` identifies the last acknowledged editor
   epoch, or `#f` if there is none. `events` contains the last 32 decisions
   and frame notifications, not the keys typed.
@@ -67,7 +69,7 @@ access. Use only trusted clients.
   handled input. For critical steps check an application result such as a
   saved file. See `crates/techne-desktop/capture.scm`.
 - `desktop-look` returns the scene and a path to the PNG made from it.
-  `#:window w` draws just that window's surface tree offscreen. The
+  `#:window w` draws just that window's surface tree and popups offscreen. The
   `pixels` field gives the PNG size. This is not a crop of potentially
   overlapping windows. Metadata still describes the entire private display.
 - `(desktop-send-keys! d w "C-x 2")` requires the observed focus and layout.
@@ -87,16 +89,21 @@ cargo test -p techne-cli --features desktop --test capture -- --include-ignored 
 
 The tests compare editor, compositor and host readbacks, exercise a real
 Foot terminal across editor death, and retain Sway as an independent
-reference. Set `TECHNE_CAPTURE_ARTIFACTS` to a new absolute directory to
-keep the pictures.
+reference. They also query the output with `wayland-info`, transfer a
+primary selection between `wl-copy` and `wl-paste`, and open, resize,
+dismiss and click the GTK4 demo's menu. Set `TECHNE_CAPTURE_ARTIFACTS`
+to a new absolute directory to keep the pictures.
 
 This is a development compositor for one unscaled output and shared-memory
 Wayland clients. Clients can query logical output dimensions and the
 preferred scale (currently 1), crop and scale buffers with `wp_viewporter`,
 and submit single-pixel buffers. Clipboard and primary selection offers
-follow keyboard focus within this display. They are not shared with the host. The window shell supplies software Vulkan
-for the editor.
+follow keyboard focus within this display. They are not shared with the host.
+The window shell supplies software Vulkan for the editor. XDG popups can
+use keyboard and pointer grabs within the focused application. They are
+constrained to its tile, including when another window is captured.
+
 It is not a login session: no DRM, session lock, hotplug, DMA-BUF, XWayland,
-external popup grabs, or screen sharing. The editor draws its own minibuffer;
+or screen sharing. The editor draws its own minibuffer;
 a separate overlay above arbitrary guest surfaces is not implemented.
 

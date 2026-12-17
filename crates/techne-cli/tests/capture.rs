@@ -47,6 +47,34 @@ fn primary_selection_reaches_a_second_client() {
 
 #[cfg(feature = "desktop")]
 #[test]
+#[ignore = "needs the GTK demo in the window shell"]
+fn gtk_menu_accepts_keyboard_and_pointer_input() {
+    let (_temp, dir) = desktop_scenario("menu");
+    let before = image(&dir, "closed.png");
+    let open = image(&dir, "menu.png");
+    assert_eq!(before.size(), open.size());
+    let [x, y, w, h]: [usize; 4] = std::fs::read_to_string(dir.join("menu.rect"))
+        .unwrap()
+        .split_whitespace()
+        .map(|s| s.parse().unwrap())
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    let (width, height) = open.size();
+    assert!(x + w <= width as usize && y + h <= height as usize);
+    // Surface metadata and hit testing alone can't prove we painted the menu.
+    assert!(
+        (y..y + h).any(|row| {
+            let start = 4 * (row * width as usize + x);
+            let span = start..start + 4 * w;
+            before.0.rgba[span.clone()] != open.0.rgba[span]
+        }),
+        "popup rectangle did not change"
+    );
+}
+
+#[cfg(feature = "desktop")]
+#[test]
 #[ignore = "needs headless sway and grim"]
 fn nested_readback_agrees_with_host() {
     let (_temp, dir) = desktop_scenario("nested");

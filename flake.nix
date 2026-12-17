@@ -111,6 +111,7 @@
           # headless Wayland session to run it in (crates/techne-window/headless.scm).
           window = pkgs.mkShell {
             packages = rust ++ (with pkgs; [ sway grim wtype foot libxkbcommon pkg-config wayland-utils wl-clipboard ]);
+            TECHNE_GTK_DEMO = "${pkgs.gtk4.dev}/bin/gtk4-demo";
             TECHNE_SOFTWARE_EGL_DRIVER = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
             LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath windowLibs;
             # Opt in for CI or machines without a GPU; never override the

@@ -745,7 +745,7 @@ impl App {
         let capture = !self.capture_in_flight && self.captures.iter().any(|(_, after)| snap.id >= *after);
         if renderer.draw(fonts, frame_bg, &rects, &images, &texts, capture) {
             if let Some(link) = &mut self.desktop {
-                link.place(snap, &self.screen.shown, pad, renderer.size());
+                link.place(snap, &self.screen.shown, pad, renderer.size(), !self.unanswered.is_empty());
             }
             if capture {
                 let readback = renderer.captured.take().unwrap_or_else(|| Err("the renderer did not produce a capture".into()));

@@ -1091,10 +1091,13 @@ impl Runtime {
                         }
                     }
                     Msg::Recording { path, frames, interval_ms, reply } => {
+                        // Both operations sync and replace recording.scm. Give them
+                        // the same file I/O deadline as publishing a captured frame.
                         let result = if let Some(path) = path {
-                            self.call("editor-record!", &[Arg::Str(path.display().to_string()), Arg::Int(frames), Arg::Int(interval_ms)])
+                            let args = [Arg::Str(path.display().to_string()), Arg::Int(frames), Arg::Int(interval_ms)];
+                            self.call_within("editor-record!", &args, OPEN_DEADLINE)
                         } else {
-                            self.call("editor-stop-record!", &[])
+                            self.call_within("editor-stop-record!", &[], OPEN_DEADLINE)
                         };
                         let answer = match result.and_then(|v| self.vm.get::<String>(&v)) {
                             Ok(path) => Reply::Recording { path },

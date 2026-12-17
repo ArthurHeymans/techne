@@ -39,12 +39,15 @@
         (desktop-wait d (lambda (s) (and (in-guest? s)
                                         (any (lambda (e) (and (> (car e) before) (equal? (cadr e) "focus")
                                                               (not (= id (caddr e))))) (field s 'events))))))
-      (host-keys "C-x o")
-      (desktop-wait d (lambda (s) (not (in-guest? s))))
+      ;; Switch straight back when the prefix borrows focus. Both commands
+      ;; can finish in one frame, with the same guest selected as before.
+      (do ((i 0 (+ i 1))) ((= i 3))
+        (host-keys "C-x o")
+        (desktop-wait d (lambda (s) (not (in-guest? s))))
+        (host-keys "C-x o")
+        (desktop-wait d in-guest?))
       ;; Make Foot the sole pane. A host narrower than the editor padding
       ;; leaves it no drawable pixels. The placement must still be accepted.
-      (host-keys "C-x o")
-      (desktop-wait d in-guest?)
       (host-keys "C-x 1")
       (desktop-wait d (lambda (s) (and (in-guest? s) (< (car (field (desktop-window s id) 'rect)) 20))))
       (desktop-resize! outer 4 400)
