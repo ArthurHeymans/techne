@@ -1,0 +1,18 @@
+;;; Inspect the server as an ordinary client, not via our control channel.
+(import (techne) (techne desktop))
+(define (inspect d dimensions)
+  (let* ((client (desktop-launch! d "wayland-info" '()))
+         (text (process-read-all client 'stdout)))
+    (unless (zero? (process-wait client)) (error "wayland-info failed" (process-read-all client 'stderr)))
+    (for-each (lambda (name)
+                (unless (string-contains text (string-append "interface: '" name "'"))
+                  (error "Missing Wayland global" name text)))
+              '("zxdg_output_manager_v1" "wp_viewporter" "wp_fractional_scale_manager_v1" "wp_single_pixel_buffer_manager_v1"))
+    (unless (string-contains text (string-append "logical_width: " (car dimensions) ", logical_height: " (cadr dimensions)))
+      (error "Stale logical output size" text))))
+(call-with-headless-desktop
+  (lambda (d)
+    (inspect d '("960" "640"))
+    (desktop-resize! d 1003 701)
+    (inspect d '("1003" "701")))
+  #:size '(960 640))

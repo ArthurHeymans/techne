@@ -91,7 +91,10 @@ reference. Set `TECHNE_CAPTURE_ARTIFACTS` to a new absolute directory to
 keep the pictures.
 
 This is a development compositor for one unscaled output and shared-memory
-Wayland clients. The window shell supplies software Vulkan for the editor.
+Wayland clients. Clients can query logical output dimensions and the
+preferred scale (currently 1), crop and scale buffers with `wp_viewporter`,
+and submit single-pixel buffers. The window shell supplies software Vulkan
+for the editor.
 It is not a login session: no DRM, session lock, hotplug, DMA-BUF, XWayland,
 external popup grabs, or screen sharing. The editor draws its own minibuffer;
 a separate overlay above arbitrary guest surfaces is not implemented.
