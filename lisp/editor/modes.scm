@@ -45,7 +45,7 @@
          add-option-changed-hook! remove-option-changed-hook! project-settings-refresh-display!
          set-document-logical-path-hook! set-remote-path-hook! set-execution-site-inspector-hook!
          active-keymaps keymap-sources explain-key key-binding all-keymaps buffer-layers buffer-inlays buffer-projections buffer-folds buffer-target-at buffer-completion buffer-indent
-         buffer-directory buffer-input buffer-text-input buffer-display-options)
+         buffer-directory buffer-input buffer-text-input buffer-mode-annotation buffer-display-options)
 
 ;;; Buffers
 
@@ -222,10 +222,18 @@ STATE is `chord` (the default) or `normal`."
   "Return the committed-text handler for buffer B, or #f."
   (and b (any (lambda (m) (registry-ref %mode-texts (mode-name m))) (mode-chain (buffer-mode b)))))
 
+(define %mode-annotations (make-registry 'mode-annotations))
+
+(define (buffer-mode-annotation b)
+  "Return what B's mode shows beside B in buffer lists, or #f."
+  (let ((p (and b (any (lambda (m) (registry-ref %mode-annotations (mode-name m))) (mode-chain (buffer-mode b))))))
+    (and p (p b))))
+
 (define (register-mode! name doc #:parent [parent 'fundamental-mode] #:files [files '()]
                         #:keys [keys '()] #:normal [normal '()] #:layer [layer #f] #:target-at [target-at #f]
                         #:complete [complete #f] #:indent [indent #f] #:directory [directory #f] #:options [options '()]
-                        #:projections [projections #f] #:folds [folds #f] #:input [input #f] #:text [text #f])
+                        #:projections [projections #f] #:folds [folds #f] #:input [input #f] #:text [text #f]
+                        #:annotation [annotation #f])
   "Define the major mode NAME, documented by DOC, extending PARENT.
 It has PARENT's keys, layers and options, and its own: KEYS and NORMAL
 are (key-description command) bindings for chords and for modal normal
@@ -245,7 +253,8 @@ defines the command NAME, which gives the focused buffer this mode.
 INPUT is a procedure (session key) returning true if it handled the key
 before the profile; TEXT a procedure (session text) returning true if it
 took committed text (a paste or an input method's) instead of an edit at
-the selection."
+the selection. ANNOTATION is a procedure (buffer) giving what buffer
+lists show beside the buffer in place of its file."
   (add-mode! name doc (and (not (eq? name 'fundamental-mode)) parent) #f keys normal layer target-at complete indent directory
              options files)
   (projections! name projections)
@@ -253,6 +262,7 @@ the selection."
   ;; INPUT gets (session key) and returns true if it consumed the key.
   (registry-add! %mode-inputs name (and input (scope-procedure input)))
   (registry-add! %mode-texts name (and text (scope-procedure text)))
+  (registry-add! %mode-annotations name (and annotation (scope-procedure annotation)))
   (note-offered! (cons 'mode name) (list (and (not (eq? name 'fundamental-mode)) parent) files))
   (register-command! name doc (lambda (s n)
                                 (set-buffer-mode! (or (current-buffer s) (error "No buffer")) name)

@@ -817,11 +817,17 @@ with ~ for the home directory, as Emacs abbreviates it."
           ((null? (actions-for 'directory)) (error "Is a directory" path))
           (else (act-default! s (target 'directory path))))))
 
+(define-option buffer-killable #t
+  "Whether \\[kill-buffer] may take a buffer off the buffer list.
+A mode whose buffers belong to a live outside program sets it to #f."
+  #:type 'boolean)
+
 ;; A file's buffer is marked modified while it has unsaved edits; other
 ;; buffers are not saved anywhere.
 (define (buffer-annotation b)
   (let ((d (buffer-document b)))
-    (string-append (if (and (document-path d) (document-dirty? d)) "modified  " "") (or (document-path d) ""))))
+    (or (buffer-mode-annotation b)
+        (string-append (if (and (document-path d) (document-dirty? d)) "modified  " "") (or (document-path d) "")))))
 
 (define-command (switch-to-buffer s n)
   "Show another buffer in the focused pane, previewing it while choosing."
@@ -841,6 +847,8 @@ with ~ for the home directory, as Emacs abbreviates it."
 Panes showing it, in S and in every other attached session, show the
 next buffer, also those \\[minibuffer-abort] in an open minibuffer
 would bring back. A file's document stays open, with its unsaved edits."
+  (unless (option b 'buffer-killable)
+    (error "Cannot kill this buffer" (buffer-name b)))
   (let ((rest (remove (lambda (x) (eq? x b)) (buffer-list))))
     (when (null? rest) (error "The only buffer"))
     (for-each (lambda (s)

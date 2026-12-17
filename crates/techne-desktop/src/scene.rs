@@ -5,8 +5,9 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use smithay::{
     backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
-    delegate_compositor, delegate_data_device, delegate_fractional_scale, delegate_output, delegate_primary_selection, delegate_seat,
-    delegate_shm, delegate_single_pixel_buffer, delegate_viewporter, delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_compositor, delegate_data_device, delegate_fractional_scale, delegate_kde_decoration, delegate_output,
+    delegate_primary_selection, delegate_seat, delegate_shm, delegate_single_pixel_buffer, delegate_viewporter, delegate_xdg_decoration,
+    delegate_xdg_shell,
     desktop::{
         PopupGrab, PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, PopupUngrabStrategy, find_popup_root_surface,
         get_popup_toplevel_coords,
@@ -19,6 +20,9 @@ use smithay::{
     reexports::{
         wayland_protocols::xdg::{
             decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as Decoration, shell::server::xdg_toplevel::State,
+        },
+        wayland_protocols_misc::server_decoration::server::{
+            org_kde_kwin_server_decoration, org_kde_kwin_server_decoration_manager::Mode as KdeDefaultMode,
         },
         wayland_server::{
             Client, DisplayHandle, Resource,
@@ -37,9 +41,12 @@ use smithay::{
             data_device::{ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler, set_data_device_focus},
             primary_selection::{PrimarySelectionHandler, PrimarySelectionState, set_primary_focus},
         },
-        shell::xdg::{
-            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData,
-            decoration::{XdgDecorationHandler, XdgDecorationState},
+        shell::{
+            kde::decoration::{KdeDecorationHandler, KdeDecorationState},
+            xdg::{
+                PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData,
+                decoration::{XdgDecorationHandler, XdgDecorationState},
+            },
         },
         shm::{ShmHandler, ShmState},
         single_pixel_buffer::SinglePixelBufferState,
@@ -115,6 +122,7 @@ pub struct Window {
     pub id: u64,
     pub mapped: bool,
     pub placement: Placement,
+    pub presented: Option<u64>,
     pub commit: u64,
     pub drawn: u64,
 }
@@ -125,16 +133,33 @@ impl Window {
     pub fn visible(&self) -> bool {
         self.mapped && self.placement != Placement::Hidden
     }
+    pub fn presents(&self, id: u64) -> bool {
+        self.presented == Some(id)
+    }
+    pub fn synced(&self) -> bool {
+        let committed = self.top().current_state().size;
+        let configured =
+            with_states(self.surface(), |states| states.data_map.get::<XdgToplevelSurfaceData>()?.lock().ok()?.current_server_state().size);
+        committed == configured
+    }
+    pub fn present(&mut self, primary: u64) {
+        if self.presented.is_none() || self.synced() {
+            self.presented = Some(primary);
+        }
+    }
     pub fn views(&self) -> impl Iterator<Item = View> + '_ {
-        let (id, copies) = match &self.placement {
+        let buffer = self.tree.geometry().size;
+        let buffer_extent = if buffer.is_empty() { self.rect.size } else { (buffer.w, buffer.h).into() };
+        let (primary, copies) = match &self.placement {
             Placement::Views { primary, copies } => (Some(*primary), copies.as_slice()),
             _ => (None, &[][..]),
         };
-        std::iter::once(View { id, ..View::single(self.rect) }).chain(copies.iter().map(|&(id, rect)| {
-            // A configure is a request. Scale the geometry the client has
-            // committed, not the size it may draw on the next frame.
-            let size = self.tree.geometry().size;
-            View::copy(id, rect, if size.is_empty() { self.rect.size } else { (size.w, size.h).into() })
+        let first = match primary {
+            Some(id) if !self.presents(id) => View::copy(id, self.rect, buffer_extent),
+            id => View { id, ..View::single(self.rect) },
+        };
+        std::iter::once(first).chain(copies.iter().map(move |&(id, rect)| {
+            if self.presents(id) { View { id: Some(id), ..View::single(rect) } } else { View::copy(id, rect, buffer_extent) }
         }))
     }
     fn top(&self) -> &ToplevelSurface {
@@ -184,9 +209,9 @@ impl Window {
                 s.states.unset(State::Activated);
             }
             if matches!(self.placement, Placement::Tile | Placement::Views { .. }) {
-                s.states.unset(State::Maximized);
+                s.states.set(State::Maximized);
                 for edge in [State::TiledTop, State::TiledRight, State::TiledBottom, State::TiledLeft] {
-                    s.states.set(edge);
+                    s.states.unset(edge);
                 }
             }
             s.size = Some((size.w, size.h).into());
@@ -200,6 +225,7 @@ impl Window {
 pub struct Scene {
     compositor: CompositorState,
     shell: XdgShellState,
+    kde_decoration: KdeDecorationState,
     popups: PopupManager,
     pub popup_grab: Option<PopupGrab<Self>>,
     // GTK may request a grab on release, after later events in the same
@@ -229,6 +255,8 @@ pub struct Scene {
     pub pointer_view: Option<crate::input::PointerView>,
     pub scrolling: [bool; 2],
     pub deferred_keys: Vec<(smithay::input::keyboard::Keycode, smithay::backend::input::KeyState)>,
+    // Survives an editor restart until the replacement sends its own.
+    pub intercept: Vec<crate::input::Escape>,
     layout: u64,
 }
 impl Scene {
@@ -262,9 +290,11 @@ impl Scene {
         seat.add_keyboard(Default::default(), 400, 25)?;
         seat.add_pointer();
         XdgDecorationState::new::<Self>(dh);
+        let kde_decoration = KdeDecorationState::new::<Self>(dh, KdeDefaultMode::Server);
         Ok(Self {
             compositor: CompositorState::new::<Self>(dh),
             shell: XdgShellState::new::<Self>(dh),
+            kde_decoration,
             popups: PopupManager::default(),
             popup_grab: None,
             delivered: VecDeque::new(),
@@ -292,6 +322,7 @@ impl Scene {
             pointer_view: None,
             scrolling: [false; 2],
             deferred_keys: Vec::new(),
+            intercept: Vec::new(),
             layout: 0,
         })
     }
@@ -558,6 +589,9 @@ impl CompositorHandler for Scene {
         }
         if let Some(w) = self.windows.iter_mut().find(|w| w.surface() == &root) {
             w.tree.on_commit();
+            if let Placement::Views { primary, .. } = w.placement {
+                w.present(primary);
+            }
             if root != *s {
                 return;
             }
@@ -614,6 +648,7 @@ impl XdgShellHandler for Scene {
             rect,
             id: self.seq,
             mapped: false,
+            presented: None,
             commit: 0,
             drawn: 0,
             placement: if let Some(index) = canvas {
@@ -678,12 +713,24 @@ impl XdgShellHandler for Scene {
 impl XdgDecorationHandler for Scene {
     fn new_decoration(&mut self, top: ToplevelSurface) {
         top.with_pending_state(|s| s.decoration_mode = Some(Decoration::ServerSide));
+        if top.is_initial_configure_sent() {
+            top.send_configure();
+        }
     }
     fn request_mode(&mut self, top: ToplevelSurface, _: Decoration) {
-        self.new_decoration(top);
+        XdgDecorationHandler::new_decoration(self, top);
     }
     fn unset_mode(&mut self, top: ToplevelSurface) {
-        self.new_decoration(top);
+        XdgDecorationHandler::new_decoration(self, top);
+    }
+}
+// Keep the default request_mode (which echoes client requests) for GTK compatibility, matching EWM.
+impl KdeDecorationHandler for Scene {
+    fn kde_decoration_state(&self) -> &KdeDecorationState {
+        &self.kde_decoration
+    }
+    fn new_decoration(&mut self, _surface: &WlSurface, decoration: &org_kde_kwin_server_decoration::OrgKdeKwinServerDecoration) {
+        decoration.mode(org_kde_kwin_server_decoration::Mode::Server);
     }
 }
 impl OutputHandler for Scene {}
@@ -746,6 +793,7 @@ impl ServerDndGrabHandler for Scene {
 delegate_compositor!(Scene);
 delegate_xdg_shell!(Scene);
 delegate_xdg_decoration!(Scene);
+delegate_kde_decoration!(Scene);
 delegate_output!(Scene);
 delegate_viewporter!(Scene);
 delegate_fractional_scale!(Scene);

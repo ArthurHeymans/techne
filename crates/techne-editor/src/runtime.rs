@@ -1368,6 +1368,18 @@ impl Runtime {
         self.eval("(editor-set-launcher! %desktop-launch!)").map(drop)
     }
 
+    /// A supervised window can move the keyboard to another output and
+    /// name the keys that leave an application. Scheme chooses both.
+    pub fn install_desktop_controls(
+        &mut self,
+        select_frame: impl Fn(i64) -> Result<(), String> + 'static,
+        intercept: impl Fn(Vec<Vec<String>>) -> Result<(), String> + 'static,
+    ) -> Result<(), Error> {
+        self.vm.register_fn("%desktop-select-frame!", select_frame);
+        self.vm.register_fn("%desktop-intercept!", intercept);
+        self.eval("(editor-set-desktop-controls! %desktop-select-frame! %desktop-intercept!)").map(drop)
+    }
+
     /// Frontend setup, once per runtime, before opening the first file.
     /// A broken personal configuration must not prevent recovery.
     pub fn setup_user_session(&mut self) {

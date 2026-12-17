@@ -47,6 +47,14 @@
             (keys "C-x 1")
             (desktop-wait d (lambda (s) (and (guest s 2) (>= (car (field (guest s 2) 'rect)) 1000))))
             (desktop-look d #:to (at "right.png"))
+            ;; C-x escapes the application; Scheme picks the next frame.
+            ;; Each frame keeps its own panes and selected pane.
+            (keys "C-x 5 o")
+            (desktop-wait d (lambda (s) (and (field s 'policy) (= 0 (field s 'active)))))
+            (keys "C-x 5 o")
+            (desktop-wait d (lambda (s) (and (field s 'policy) (= 1 (field s 'active)) (equal? id (field s 'focus))
+                                             (guest s 2) (equal? '(1000 800) (list (car (field (guest s 2) 'rect))
+                                                                                   (caddr (field (guest s 2) 'rect)))))))
             (desktop-restart-editor! d)
             (desktop-wait d (lambda (s) (and (field s 'policy) (frame s 0) (frame s 1000)
                                              (not (desktop-window s (window-id right)))

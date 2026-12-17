@@ -24,11 +24,20 @@ use std::{
 
 type Tiles = Vec<(u64, u64, i32, i32, i32, i32)>;
 
+/// A placement is an array. Everything else names its kind, so a new
+/// request can never be read as a launch.
 #[derive(serde::Deserialize)]
 #[serde(untagged)]
 enum Request {
     Place(u64, usize, Option<u64>, Tiles),
+    Control(Control),
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Control {
     Launch(Launch),
+    Frame(usize),
+    Intercept(Vec<(String, String)>),
 }
 
 struct Pending {
@@ -152,12 +161,10 @@ impl Supervisor {
             s.note("editor-backoff", self.child.id().into());
             return Ok(true);
         }
-        let Some(base) = s.canvas(s.active) else { return Ok(true) };
+        let Some(mut base) = s.canvas(s.active) else { return Ok(true) };
         if (0..s.outputs.len()).any(|i| s.canvas(i).is_none()) {
             return Ok(true);
         }
-        let apps = s.windows.iter().filter(|w| !w.base() && w.mapped).map(|w| (w.id, w.label())).collect();
-        let current = Inventory { base, apps, size: s.size };
         for result in guests.results.try_iter() {
             use techne_process::Exit;
             let notice = match result {
@@ -182,6 +189,25 @@ impl Supervisor {
                 self.notices.push_back(notice);
             }
         }
+        self.publish(base, s)?;
+        let mut buf = [0u8; 65536];
+        for _ in 0..16 {
+            let n = match self.socket.recv(&mut buf) {
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(e.into()),
+            };
+            if let Some(next) = self.receive(&buf[..n], base, s, guests)? {
+                base = next;
+            }
+        }
+        Ok(true)
+    }
+    /// Send the editor a new epoch when what it places has changed, and
+    /// resend the pending one until the editor draws it.
+    fn publish(&mut self, base: u64, s: &mut Scene) -> Result<()> {
+        let apps = s.windows.iter().filter(|w| !w.base() && w.mapped).map(|w| (w.id, w.label())).collect();
+        let current = Inventory { base, apps, size: s.size };
         if self.sent.as_ref() != Some(&current) || s.select.is_some() || (self.pending.is_none() && !self.notices.is_empty()) {
             self.epoch += 1;
             s.applied_epoch = None;
@@ -196,7 +222,7 @@ impl Supervisor {
             // acknowledges the snapshot that contains them.
             let notice = self.pending.take().and_then(|p| p.notice).or_else(|| self.notices.pop_front());
             self.frames.fill(None);
-            let msg = json!({"epoch":self.epoch,"base":base,"apps":current.apps,"active":s.active,
+            let msg = json!({"epoch":self.epoch,"base":base,"apps":current.apps,"active":s.active,"outputs":s.outputs.len(),
                              "select":select,"view":view,"notice":notice});
             self.sent = Some(current);
             self.pending = Some(Pending { retry: Instant::now(), bytes: serde_json::to_vec(&msg)?, notice });
@@ -209,29 +235,51 @@ impl Supervisor {
             let _ = self.socket.send(&pending.bytes);
             pending.retry = Instant::now() + Duration::from_millis(500);
         }
-        let mut buf = [0u8; 65536];
-        for _ in 0..16 {
-            let n = match self.socket.recv(&mut buf) {
-                Ok(n) => n,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) => return Err(e.into()),
-            };
-            let (epoch, index, focus, mut tiles) = match serde_json::from_slice(&buf[..n]) {
+        Ok(())
+    }
+    /// Handle one datagram from the editor. Return the new base canvas
+    /// if the request moved the keyboard to another output.
+    fn receive(&mut self, bytes: &[u8], base: u64, s: &mut Scene, guests: &mut Applications) -> Result<Option<u64>> {
+        {
+            let (epoch, index, focus, mut tiles) = match serde_json::from_slice(bytes) {
                 Ok(Request::Place(epoch, index, focus, tiles)) => (epoch, index, focus, tiles),
-                Ok(Request::Launch(launch)) => {
+                Ok(Request::Control(Control::Launch(launch))) => {
                     if let Err(e) = guests.launch(launch)
                         && self.notices.len() < 64
                     {
                         self.notices.push_back(e.to_string());
                     }
-                    continue;
+                    return Ok(None);
                 }
-                Err(_) => continue,
+                // Scheme picks the frame. The new base starts an epoch, and
+                // that frame's reply restores the pane it had selected.
+                // Publish it before reading another reply: those still
+                // name the old base. A click on the old output is void.
+                Ok(Request::Control(Control::Frame(frame))) => {
+                    if frame != s.active
+                        && let Some(canvas) = s.canvas(frame)
+                    {
+                        s.active = frame;
+                        s.focused_view = None;
+                        s.applied_epoch = None;
+                        s.select = None;
+                        self.selection = None;
+                        s.focus(Some(canvas));
+                        self.publish(canvas, s)?;
+                        return Ok(Some(canvas));
+                    }
+                    return Ok(None);
+                }
+                Ok(Request::Control(Control::Intercept(intercept))) => {
+                    s.set_intercept(&intercept);
+                    return Ok(None);
+                }
+                Err(_) => return Ok(None),
             };
             if epoch != self.epoch || tiles.len() > 512 {
-                continue;
+                return Ok(None);
             }
-            let Some((_, screen)) = s.outputs.get(index) else { continue };
+            let Some((_, screen)) = s.outputs.get(index) else { return Ok(None) };
             let mut placed = std::collections::HashSet::new();
             if !tiles.iter().all(|&(id, view, x, y, w, h)| {
                 placed.insert(view)
@@ -243,11 +291,11 @@ impl Supervisor {
                     && y <= screen.size.h - h
                     && s.windows.iter().any(|win| win.id == id && !win.base() && win.mapped)
             }) {
-                continue;
+                return Ok(None);
             }
             let selected = focus.and_then(|view| tiles.iter().find(|t| t.1 == view).map(|t| (t.0, view)));
             if focus.is_some() && selected.is_none() {
-                continue;
+                return Ok(None);
             }
             for (_, _, x, y, _, _) in &mut tiles {
                 *x += screen.loc.x;
@@ -262,7 +310,7 @@ impl Supervisor {
             // Only combine geometry from frames that drew this inventory.
             self.frames[index] = Some(tiles);
             if self.frames.iter().any(Option::is_none) {
-                continue;
+                return Ok(None);
             }
             let tiles = self.frames.iter().flatten().flatten().copied().collect::<Vec<_>>();
             if self.pending.take().is_some() {
@@ -279,7 +327,19 @@ impl Supervisor {
                     .filter(|t| t.0 == w.id)
                     .map(|&(_, view, x, y, width, height)| (view, Bounds::new((x, y).into(), (width, height).into())))
                     .collect::<Vec<_>>();
-                let (placement, rect) = if let Some((i, _)) = views.iter().enumerate().max_by_key(|(_, (_, r))| r.size.w * r.size.h) {
+                let current_primary = match w.placement {
+                    Placement::Views { primary, .. } => Some(primary),
+                    _ => None,
+                };
+                let best = views.iter().enumerate().fold(None::<(usize, u64)>, |best, (i, &(view, r))| {
+                    let area = r.size.w as u64 * r.size.h as u64;
+                    match best {
+                        None => Some((i, area)),
+                        Some((_, best_area)) if area > best_area || (area == best_area && Some(view) == current_primary) => Some((i, area)),
+                        _ => best,
+                    }
+                });
+                let (placement, rect) = if let Some((i, _)) = best {
                     let (primary, rect) = views.remove(i);
                     (Placement::Views { primary, copies: views }, rect)
                 } else {
@@ -293,12 +353,17 @@ impl Supervisor {
                         w.configure(Some(w.id) == s.focus);
                     }
                 }
+                if let Placement::Views { primary, .. } = w.placement {
+                    w.present(primary);
+                } else {
+                    w.presented = None;
+                }
             }
             if changed {
                 s.relayout();
             }
         }
-        Ok(true)
+        Ok(None)
     }
 }
 impl Drop for Supervisor {
