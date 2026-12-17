@@ -324,6 +324,10 @@ minibuffer is open, and aborting cancels it."
     (sset! s 'transient-map (append (if keymap (list (cons 'prompt keymap)) '())
                                      (list (cons 'minibuffer minibuffer-map))))
     (sset! s 'extend #f)
+    ;; Start a one-shot source while handling the command. Waiting for the
+    ;; first redisplay to ask would enqueue the task after the runtime has
+    ;; checked for runnable work. An idle editor would wait for another key.
+    (when (and (async-source? source) (async-once? source)) (ask! mb ""))
     (preview! s)))
 
 (define (close-minibuffer! s)

@@ -1,0 +1,118 @@
+;;; Desktop Entry Specification, application launch without files or URLs.
+;;; Parse Exec into argv. Never splice desktop entry data into a shell command.
+(define-library (techne applications)
+  (export installed-applications)
+  (import (techne) (techne path) (techne trusted-process) (techne task))
+  (begin
+    (define (roots)
+      (let* ((home (trusted-home))
+             (user (trusted-environment-variable "XDG_DATA_HOME"))
+             (dirs (trusted-environment-variable "XDG_DATA_DIRS"))
+             (name (trusted-environment-variable "USER")))
+        (filter (lambda (p) (and p (path-absolute? p)))
+          (cons (if (and user (path-absolute? user)) user (and home (path-join home ".local/share")))
+                (if (and dirs (not (string-null? dirs))) (string-split dirs ":")
+                    ;; A login on a bare VT need not have sourced the NixOS profile.
+                    (list (and home (path-join home ".nix-profile/share"))
+                          (and name (not (string-index name #\/)) (path-join "/etc/profiles/per-user" name "share"))
+                          "/run/current-system/sw/share" "/usr/local/share" "/usr/share"))))))
+
+    ;; Only the main group: a Desktop Action often has its own Name and Exec.
+    (define launch-fields '("Type" "Name" "Exec" "Icon" "TryExec" "Path" "NoDisplay" "Hidden"
+                            "OnlyShowIn" "NotShowIn" "Terminal"))
+    (define (fields path)
+      (let loop ((lines (file->lines path)) (in? #f) (result (dict)))
+        (if (null? lines) result
+            (let* ((line (string-trim (car lines))) (eq (string-index line #\=)))
+              (cond ((string-prefix? "[" line)
+                     (if in? result (loop (cdr lines) (string=? line "[Desktop Entry]") result)))
+                    ((and in? eq (not (string-prefix? "#" line)))
+                     (let ((key (string-trim (substring line 0 eq))))
+                       (loop (cdr lines) #t
+                             (if (member key launch-fields)
+                                 (dict-set result key (string-trim (substring line (+ eq 1))))
+                                 result))))
+                    (else (loop (cdr lines) in? result)))))))
+
+    (define (unescape text)
+      (let loop ((cs (string->list text)) (out '()))
+        (cond ((null? cs) (list->string (reverse out)))
+              ((and (char=? (car cs) #\\) (pair? (cdr cs)))
+               (let ((entry (assv (cadr cs) '((#\s . #\space) (#\t . #\tab) (#\n . #\newline)
+                                               (#\r . #\return) (#\\ . #\\)))))
+                 (if entry (loop (cddr cs) (cons (cdr entry) out))
+                     (loop (cdr cs) (cons (car cs) out)))))
+              (else (loop (cdr cs) (cons (car cs) out))))))
+
+    (define (arguments text)
+      (let loop ((cs (string->list text)) (quoted? #f) (word #f) (out '()))
+        (define (finish) (if word (cons (list->string (reverse word)) out) out))
+        (cond ((null? cs) (and (not quoted?) (reverse (finish))))
+              ((char=? (car cs) #\") (loop (cdr cs) (not quoted?) (or word '()) out))
+              ((char=? (car cs) #\\)
+               (and (pair? (cdr cs)) (loop (cddr cs) quoted? (cons (cadr cs) (or word '())) out)))
+              ((and (not quoted?) (char-whitespace? (car cs))) (loop (cdr cs) #f #f (finish)))
+              (else (loop (cdr cs) quoted? (cons (car cs) (or word '())) out)))))
+
+    (define (expand word name path icon)
+      (cond ((member word '("%f" "%F" "%u" "%U" "%d" "%D" "%n" "%N" "%v" "%m")) '())
+            ((equal? word "%i") (if icon (list "--icon" icon) '()))
+            (else
+             (list (call-with-output-string
+                    (lambda (out)
+                      (let loop ((cs (string->list word)))
+                        (cond ((null? cs) #t)
+                              ((char=? (car cs) #\%)
+                               (when (null? (cdr cs)) (error "Incomplete desktop field" word))
+                               (display (case (cadr cs) ((#\%) "%") ((#\c) name) ((#\k) path)
+                                          ((#\u #\f #\d #\n #\v #\m) "")
+                                          (else (error "Unsupported desktop field" word))) out)
+                               (loop (cddr cs)))
+                              (else (write-char (car cs) out) (loop (cdr cs)))))))))))
+
+    (define (application path id desktops)
+      (define entry (fields path))
+      (define (value key)
+        (let ((s (dict-ref entry key #f))) (and s (not (string-null? s)) (unescape s))))
+      (define (flag key) (equal? (value key) "true"))
+      (define (matches? key)
+        (and (value key) (any (lambda (env) (member env desktops)) (string-split (value key) ";"))))
+      (let ((name (value "Name")) (exec (value "Exec")) (path-dir (value "Path")) (try (value "TryExec")))
+        (and name exec (equal? (value "Type") "Application")
+             (not (or (flag "Hidden") (flag "NoDisplay") (matches? "NotShowIn")))
+             (or (not (value "OnlyShowIn")) (matches? "OnlyShowIn"))
+             (or (not try) (resolve-trusted-program try))
+             (or (not path-dir) (path-absolute? path-dir))
+             (let* ((words (arguments exec))
+                    (program (and (pair? words) (not (string-index (car words) #\%))
+                                  (resolve-trusted-program (car words))))
+                    (terminal (and (flag "Terminal") (resolve-trusted-program "foot"))))
+               (and program (or (not (flag "Terminal")) terminal)
+                    (let ((args (append-map (lambda (word) (expand word name path (value "Icon"))) (cdr words))))
+                      (dict 'name name 'id id 'directory path-dir
+                            'argv (append (if terminal (list terminal "-e") '()) (cons program args)))))))))
+
+    (define (installed-applications #:data-dirs [dirs (roots)])
+      "List applications found under DIRS, sorted by name.
+Use XDG search precedence for desktop ids. Each result is a dict keyed by
+`name`, `id`, `argv` (a list, no shell) and `directory` (or #f)."
+      (define seen (make-hash-table))
+      (define desktops (remove string-null? (string-split (or (trusted-environment-variable "XDG_CURRENT_DESKTOP") "Techne") ":")))
+      (define (visit dir prefix depth)
+        (let ((names (guard (e ((task-cancelled-condition? e) (raise e)) (#t '())) (directory-list dir))))
+          (append-map
+           (lambda (file)
+             (let ((path (path-join dir file)) (id (string-append prefix file)))
+               (guard (e ((task-cancelled-condition? e) (raise e)) (#t '()))
+                 (cond ((and (< depth 8) (string-suffix? "/" file))
+                        (visit path (string-append prefix (substring file 0 (- (string-length file) 1)) "-") (+ depth 1)))
+                       ((and (string-suffix? ".desktop" file) (not (hash-table-exists? seen id)))
+                        ;; Even a Hidden entry masks a system entry with the same id.
+                        (hash-table-set! seen id #t)
+                        (let* ((attrs (file-attributes (file-truename path)))
+                               (app (and attrs (eq? (car attrs) 'file) (<= (cadr attrs) 1048576)
+                                         (application path id desktops))))
+                          (if app (list app) '())))
+                       (else '()))))) names)))
+      (sort (append-map (lambda (dir) (visit (path-join dir "applications") "" 0)) dirs)
+            (lambda (a b) (string<? (string-downcase (dict-ref a 'name)) (string-downcase (dict-ref b 'name))))))))

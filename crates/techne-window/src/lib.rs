@@ -1216,7 +1216,13 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
     };
     let (tx, events) = mpsc::channel();
     let load = args.load;
+    let launch = desktop.as_ref().map(desktop::Link::launcher);
     let setup = move |rt: &mut techne_editor::runtime::Runtime| {
+        if let Some(send) = &launch
+            && let Err(e) = rt.install_desktop_launcher(send.clone())
+        {
+            eprintln!("techne: desktop launcher: {e}");
+        }
         rt.setup_user_session();
         if load {
             // Allocates and computes forever, yielding only when preempted.

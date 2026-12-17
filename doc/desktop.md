@@ -15,9 +15,34 @@ the actual text rectangles, including the space left for the minibuffer.
 The compositor clips each application to its rectangle. The editor and the
 applications all use ordinary Wayland client buffers.
 
+## Launch applications
+
+Press **Super+d** (`s-d` or `M-x launch-app`), type part of a name, and
+press Enter. The minibuffer lists installed applications with their desktop
+file ids. `C-g` cancels. Techne searches the XDG application directories
+once per prompt. It starts the selected entry's `Exec` directly, without a
+shell. It uses Foot for `Terminal=true` entries. Entries that require D-Bus
+activation without an `Exec` fallback are not listed.
+
+For a command with arguments, press **Alt+&** (`M-&`, Alt+Shift+7 on a US
+keyboard). Type e.g. `foot --title=logs` and press Enter. This runs `sh -c`
+in the local directory Techne assigns to the focused pane (`default-directory`).
+From an application pane, that's the editor's working directory, not the
+current directory inside a terminal. To choose another directory, use
+`cd ~/src && make`, for example.
+
+Both shortcuts work from application panes. The desktop owns the processes,
+so restarting the editor does not close their windows. To collect output in a
+buffer instead, use `M-x async-shell-command`. That remains the `M-&` binding
+outside desktop sessions.
+
+Applications must support Wayland. Single-instance applications may forward
+requests to an existing instance on another display. Use a separate profile
+or a new instance when trying a browser on a private display.
+
 Click to focus. With the default keymap, `C-x o` selects the next pane.
-In a guest the nested backend reserves physical `C-x` and `M-x` for the
-editor. `C-x 0` removes a pane, not the application. Use `M-x
+In addition to the launch keys, the nested backend reserves `C-x` and `M-x`
+for the editor. `C-x 0` removes a pane, not the application. Use `M-x
 desktop-show-windows` to bring hidden applications back. Close the host
 window to end the **whole** private display and disconnect its clients.
 A crash of the editor process instead restarts it on the original file.

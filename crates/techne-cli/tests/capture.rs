@@ -21,6 +21,9 @@ fn desktop_scenario(script: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     if script == "nested" {
         command.arg("run").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../techne-window/headless.scm")).arg(binary);
     }
+    if script == "launcher" {
+        command.env("XDG_DATA_HOME", &dir).env("XDG_DATA_DIRS", dir.join("empty"));
+    }
     let status = command
         .arg("run")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../techne-desktop").join(format!("{script}.scm")))
@@ -37,6 +40,13 @@ fn desktop_scenario(script: &str) -> (tempfile::TempDir, std::path::PathBuf) {
 #[test]
 fn output_protocols_follow_a_resize() {
     desktop_scenario("output");
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "needs Foot and the window shell"]
+fn launch_from_a_guest_and_restart_the_editor() {
+    desktop_scenario("launcher");
 }
 
 #[cfg(feature = "desktop")]

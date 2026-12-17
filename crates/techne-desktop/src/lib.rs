@@ -1,5 +1,6 @@
 //! Techne's private Wayland display. The owner has the other ends of
 //! stdin/stdout. Clients get only the Wayland socket, not a control socket.
+mod applications;
 mod control;
 mod input;
 mod nested;
@@ -39,16 +40,6 @@ struct Wake {
     input: Vec<smithay::backend::winit::WinitEvent>,
 }
 
-/// The application passed after `--` belongs to the whole nested session,
-/// not to an incarnation of the editor. Reap even non-Wayland commands.
-struct Guest(std::process::Child);
-impl Drop for Guest {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 fn run(args: &[String]) -> Result<()> {
     const USAGE: &str = "usage: techne desktop --nested [FILE] [-- PROGRAM ARG...]\n       techne desktop --headless WIDTH HEIGHT (controlled by (techne desktop))";
     let (mode, size, start) = match args {
@@ -80,11 +71,11 @@ fn run(args: &[String]) -> Result<()> {
         handle.insert_source(Generic::new(fd.try_clone_to_owned()?, Interest::READ, Mode::Level), |_, _, _| Ok(PostAction::Continue))?;
     }
     let mut supervisor = None;
-    let mut guest = None;
+    let mut guests = applications::Applications::new(dir.path())?;
     if let Some((file, program)) = start {
         supervisor = Some(Supervisor::spawn(dir.path(), file.map(Into::into), &handle, &mut scene)?);
         if let Some([name, args @ ..]) = program {
-            guest = Some(Guest(supervisor::client(dir.path(), name).args(args).spawn()?));
+            guests.launch(applications::Launch { program: name.clone(), args: args.to_vec(), directory: None })?;
         }
     } else {
         let (tx, rx) = channel::channel();
@@ -117,13 +108,9 @@ fn run(args: &[String]) -> Result<()> {
                 return Ok(());
             }
         }
-        if let Some(process) = &mut guest
-            && process.0.try_wait()?.is_some()
-        {
-            guest = None;
-        }
+
         if let Some(owner) = &mut supervisor
-            && !owner.dispatch(dir.path(), &handle, &mut scene)?
+            && !owner.dispatch(dir.path(), &handle, &mut scene, &mut guests)?
         {
             return Ok(());
         }

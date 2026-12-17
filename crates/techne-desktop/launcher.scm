@@ -1,0 +1,108 @@
+;;; Drive the nested seat from a private parent. Neither shortcut goes
+;;; directly to the editor: a real Foot window has focus for both.
+(import (techne) (techne desktop))
+(define binary (file-truename "/proc/self/exe"))
+(define (at name) (string-append (cadr (command-line)) "/" name))
+(define (field s key) (cadr (assq key s)))
+(define (find-app state name)
+  (find (lambda (w) (and (field w 'visible) (window-drawn? w) (equal? name (field w 'app)))) (desktop-windows state)))
+(define (base state) (find (lambda (w) (field w 'base)) (desktop-windows state)))
+(create-directory (at "applications") #o700)
+(call-with-output-file (at "applications/test-terminal.desktop")
+  (lambda (p)
+    (display "[Desktop Entry]\nType=Application\nName=Sample Terminal\nOnlyShowIn=Techne;\nExec=foot --config=/dev/null --app-id=picker \"--font=DejaVu Sans Mono\" cat %U\n" p)))
+
+(define (editor-query d module expr)
+  (let* ((form `(begin (require ,(string-append (%lisp-directory) "/editor/" module ".scm")) ,expr))
+         (p (desktop-launch! d binary (list "eval" (call-with-output-string (lambda (out) (write form out)))))))
+    (unless (zero? (process-wait p)) (error "editor query failed" (process-read-all p 'stderr)))
+    (read (open-input-string (process-read-all p 'stdout)))))
+
+(define (selected? d)
+  (equal? "Sample Terminal"
+          (editor-query d "minibuffer"
+            '(let ((s (current-session)))
+               (and (minibuffer-open? s) (minibuffer-selected s)
+                    (candidate-text (minibuffer-selected s)))))))
+
+;; A background job that has no window to disconnect must still be killed
+;; when this display closes. Its shell and child share a process group.
+(define background #f)
+(define (child-pid leader)
+  (let* ((pid (number->string leader))
+         (children (string-append "/proc/" pid "/task/" pid "/children")))
+    (and (file-exists? children) (string->number (string-trim (file->string children))))))
+
+(call-with-headless-desktop
+  (lambda (outer)
+    (define d (desktop-open #:parent outer))
+    (define (keys sequence)
+      (desktop-send-keys! outer (car (desktop-windows (desktop-state outer))) sequence))
+    (define (focus-guest!)
+      (let ((w (find-app (desktop-state d) "source")))
+        (desktop-focus! d w)
+        (desktop-wait d (lambda (s) (and (field s 'policy) (equal? (window-id w) (field s 'focus)))))))
+    (dynamic-wind (lambda () #f)
+      (lambda ()
+        ;; Stop this private editor before the shell exits so it cannot
+        ;; acknowledge the failure. Only its replacement can display it.
+        (let* ((start (desktop-start-editor! d))
+               (pid (caddr (find (lambda (e) (equal? (cadr e) "editor-start")) (field start 'events)))))
+          (call-with-output-file (string-append (cdr (assoc "XDG_RUNTIME_DIR" (desktop-environment d))) "/fail")
+            (lambda (out) (display (string-append "kill -STOP " (number->string pid) " && exit 7\n") out))))
+        (desktop-launch! d "foot" '("--config=/dev/null" "--font=DejaVu Sans Mono" "--app-id=source" "cat"))
+        (desktop-wait d (lambda (s) (find-app s "source")))
+        (focus-guest!)
+        (keys "s-d")
+        ;; Before typing, the candidate row and prompt must both be visible.
+        ;; No editor eval here: an eval would wake an otherwise idle editor.
+        (desktop-wait d (lambda (state)
+                          (let ((guest (find-app state "source")))
+                            (and guest (<= (cadddr (field guest 'rect)) 620)))))
+        (keys "t e r m")
+        (desktop-wait d (lambda (_) (selected? d)))
+        ;; A selected candidate is runtime state. Wait for the corresponding
+        ;; editor redraw before inspecting compositor pixels.
+        (let ((p (desktop-launch! d binary (list "window" "--screenshot" (at "ready.png")))))
+          (unless (zero? (process-wait p)) (error "picker readback failed" (process-read-all p 'stderr))))
+        (desktop-look d #:to (at "picker.png"))
+        (keys "RET")
+        (let ((picked (desktop-wait d (lambda (s) (find-app s "picker")))))
+          (focus-guest!)
+          (keys "M-& f o o t SPC - - a p p - i d = a s y n c SPC - f SPC ' D e j a V u SPC S a n s SPC M o n o ' SPC c a t RET")
+          (let* ((shell (desktop-wait d (lambda (s) (find-app s "async"))))
+                 (old (window-id (base (desktop-state d)))))
+            (focus-guest!)
+            (keys "M-& s h SPC \" $ X D G _ R U N T I M E _ D I R / f a i l \" RET")
+            (desktop-wait d (lambda (s) (any (lambda (e) (equal? (cadr e) "exit")) (field s 'events))))
+            (desktop-restart-editor! d)
+            (desktop-wait d
+              (lambda (s)
+                (unless (and (desktop-window s (window-id picked)) (desktop-window s (window-id shell)))
+                  (error "A launched application died with the editor" s))
+                (and (base s) (not (= old (window-id (base s)))) (field s 'policy)
+                     (find-app s "picker") (find-app s "async") (find-app s "source")
+                     ;; Restoring the layout can resize all three terminals.
+                     (every (lambda (w) (and (equal? (cddr (field w 'rect)) (field w 'buffer))
+                                             (= (field w 'drawn) (field w 'commit))))
+                            (desktop-windows s)))))
+            (desktop-look d #:to (at "restored.png"))
+            (unless (editor-query d "dispatch" '(string-contains (document-string (messages-document)) "exited with status 7"))
+              (error "Replacement editor missed the failed command"))
+            (focus-guest!)
+            (let ((before (field (desktop-state d) 'seq)))
+              (keys "M-& s l e e p SPC 6 0 SPC & SPC w a i t RET")
+              (let ((leader (desktop-wait d (lambda (s)
+                                             (find (lambda (e) (and (> (car e) before) (equal? (cadr e) "launch")))
+                                                   (field s 'events))))))
+                (set! background (desktop-wait d (lambda (_) (child-pid (caddr leader))))))))))
+      (lambda () (desktop-close! d))))
+  #:size '(1200 700))
+
+(let ((stat (string-append "/proc/" (number->string background) "/stat")))
+  (let loop ((left 100))
+    (let ((text (guard (e (#t #f)) (file->string stat))))
+      (when (and text (not (string-contains text ") Z ")))
+        (when (zero? left) (error "Background process survived desktop close" background))
+        (sleep 10)
+        (loop (- left 1))))))

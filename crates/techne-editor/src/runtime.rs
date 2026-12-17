@@ -1356,6 +1356,18 @@ impl Runtime {
         self.vm.eval_source(source).map(|v| self.vm.repr(&v))
     }
 
+    /// A supervised window can hand applications to the display. This is a
+    /// process operation even though the actual spawn is in another process.
+    pub fn install_desktop_launcher(
+        &mut self,
+        launch: impl Fn(Vec<String>, Option<String>) -> Result<(), String> + 'static,
+    ) -> Result<(), Error> {
+        self.vm.requiring(techne_vm::vm::Capability::Processes, |vm| {
+            vm.register_fn("%desktop-launch!", launch);
+        });
+        self.eval("(editor-set-launcher! %desktop-launch!)").map(drop)
+    }
+
     /// Frontend setup, once per runtime, before opening the first file.
     /// A broken personal configuration must not prevent recovery.
     pub fn setup_user_session(&mut self) {

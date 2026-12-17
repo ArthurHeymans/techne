@@ -13,4 +13,5 @@ serde_json.workspace = true
 rustix.workspace = true
 tempfile.workspace = true
 techne-editor = { path = "../techne-editor" }
+techne-process = { path = "../techne-process" }
 serde = { workspace = true, features = ["derive"] }

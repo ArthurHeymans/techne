@@ -1,5 +1,6 @@
 //! The supervised window inherits a private datagram socket as stdin.
-//! Send only the geometry used to draw, never text or editor input.
+//! Geometry can be sent repeatedly. Launch requests are separate datagrams
+//! and must never be replayed as part of drawing or restoring a session.
 use crate::{Wake, layout::Rect, screen::Shown};
 use std::{
     io,
@@ -13,7 +14,7 @@ use techne_editor::{
 use winit::event_loop::EventLoopProxy;
 
 pub(super) struct Link {
-    socket: UnixDatagram,
+    socket: std::sync::Arc<UnixDatagram>,
     state: Option<String>,
     last: Vec<u8>,
 }
@@ -32,7 +33,19 @@ impl Link {
                 }
             }
         })?;
-        Ok(Self { socket, state: None, last: Vec::new() })
+        Ok(Self { socket: socket.into(), state: None, last: Vec::new() })
+    }
+    pub fn launcher(&self) -> impl Fn(Vec<String>, Option<String>) -> Result<(), String> + Send + Sync + Clone + 'static {
+        let socket = self.socket.clone();
+        move |argv, directory| {
+            let (program, args) = argv.split_first().ok_or("Missing program")?;
+            let bytes =
+                serde_json::to_vec(&serde_json::json!({"program":program,"args":args,"directory":directory})).map_err(|e| e.to_string())?;
+            if bytes.len() > 65536 {
+                return Err("Application command is too long".into());
+            }
+            socket.send(&bytes).map(|_| ()).map_err(|e| format!("Launch: {e}"))
+        }
     }
     pub fn update(&mut self, state: String, host: &mut attach::Link) {
         self.state = Some(state);
