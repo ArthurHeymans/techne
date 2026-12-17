@@ -255,6 +255,8 @@ pub struct Scene {
     pub pointer_view: Option<crate::input::PointerView>,
     pub scrolling: [bool; 2],
     pub deferred_keys: Vec<(smithay::input::keyboard::Keycode, smithay::backend::input::KeyState)>,
+    // Survives an editor restart until the replacement sends its own.
+    pub intercept: Vec<crate::input::Escape>,
     layout: u64,
 }
 impl Scene {
@@ -320,6 +322,7 @@ impl Scene {
             pointer_view: None,
             scrolling: [false; 2],
             deferred_keys: Vec::new(),
+            intercept: Vec::new(),
             layout: 0,
         })
     }

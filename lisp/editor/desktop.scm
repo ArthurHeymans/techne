@@ -9,29 +9,78 @@
 (require "targets.scm")
 (require "buffers.scm")
 (require "remote.scm")
-(provide editor-desktop! editor-set-launcher! editor-set-frame-switcher! desktop-pane desktop-pane-label)
+(provide editor-desktop! editor-set-launcher! editor-set-desktop-controls! desktop-pane desktop-pane-label desktop-map)
 
 (define %launch #f)
 (define (editor-set-launcher! send)
   "Use SEND to hand an argument list and working directory to the desktop."
   (set! %launch send))
 
-(define %switch-frame #f)
-(define (editor-set-frame-switcher! send)
-  "Use SEND to cycle active compositor output focus by a signed delta."
-  (set! %switch-frame send))
+(define %select-frame #f)
+(define %intercept #f)
+(define (editor-set-desktop-controls! select-frame intercept)
+  "Use SELECT-FRAME to move the keyboard to an output by index.
+Use INTERCEPT to name the keys that leave a focused application."
+  (set! %select-frame select-frame)
+  (set! %intercept intercept)
+  ;; Only a desktop session pays for a hook on every operation.
+  (add-hook! 'operation-ended 'desktop-escapes (lambda (s op) (send-escapes!))))
 
-(define desktop-map (make-keymap))
+(define desktop-map (make-keymap)
+  "Bindings in desktop sessions, over the buffer's modes.
+Their first keys leave a focused Wayland application.")
 (define-key! desktop-map "s-d" 'launch-app)
 (define-key! desktop-map "M-&" 'desktop-shell-command)
 (define-key! desktop-map "C-x 5 o" 'other-frame)
 (name-prefix! desktop-map "C-x 5" "frame")
 
+(define-option desktop-escape-keys '("C-x" "M-x")
+  "Keys that take the keyboard from a Wayland application to the editor.
+The first key of each binding in the desktop keymap escapes too."
+  #:type '(list-of (string #:min 1))
+  #:user-only #t)
+
+(define xkb-names
+  '(("RET" . "Return") ("TAB" . "Tab") ("SPC" . "space") ("ESC" . "Escape") ("DEL" . "BackSpace")
+    ("<delete>" . "Delete") ("<insert>" . "Insert") ("<home>" . "Home") ("<end>" . "End")
+    ("<prior>" . "Prior") ("<next>" . "Next")
+    ("<left>" . "Left") ("<right>" . "Right") ("<up>" . "Up") ("<down>" . "Down")))
+
+;; "C-M-x" -> ("CM" "x"), "S-<f1>" -> ("S" "F1"), or #f for a key the
+;; compositor cannot name. Shift is written only for named keys.
+(define (escape-chord key)
+  (define (function-key? k)
+    (and (> (string-length k) 3) (string-prefix? "<f" k) (string-suffix? ">" k)
+         (every char-numeric? (string->list (substring k 2 (- (string-length k) 1))))))
+  (let loop ((key key) (mods ""))
+    (if (and (> (string-length key) 2) (char=? (string-ref key 1) #\-)
+             (memv (string-ref key 0) '(#\C #\M #\s #\S)))
+        (loop (substring key 2 (string-length key)) (string-append mods (substring key 0 1)))
+        (let* ((shift? (string-index mods #\S))
+               (name (cond ((and shift? (string=? key "TAB")) "ISO_Left_Tab")
+                           ((assoc key xkb-names) => cdr)
+                           ((function-key? key) (string-append "F" (substring key 2 (- (string-length key) 1))))
+                           ((and (= (string-length key) 1) (not shift?)) key)
+                           (else #f))))
+          (and name (list mods name))))))
+
+;; The compositor holds at most 64. Sent with each desktop update, which
+;; the editor acknowledges in a later frame, and after each operation, which
+;; may have rebound a key or set the option. A failed send is tried again then.
+(define %escapes #f)
+(define (send-escapes!)
+  (let* ((keys (sort (delete-duplicates (append (option #f 'desktop-escape-keys) (keymap-keys desktop-map))) string<?))
+         (chords (filter-map escape-chord keys)))
+    (unless (equal? chords %escapes)
+      (guard (e (#t #f))
+        (%intercept (if (> (length chords) 64) (take chords 64) chords))
+        (set! %escapes chords)))))
+
 (define-command (other-frame s n)
-  "Move focus to the next output frame."
-  (unless (and %switch-frame (sget s 'desktop-epoch))
-    (error "No desktop attached to this session"))
-  (%switch-frame (or n 1)))
+  "Move the keyboard to the next output's frame."
+  (let ((frame (sget s 'desktop-frame)) (count (sget s 'desktop-frames)))
+    (unless (and %select-frame frame count) (error "No desktop attached to this session"))
+    (%select-frame (modulo (+ frame (or n 1)) count))))
 
 (define (require-launcher s)
   (unless (and %launch (sget s 'desktop-epoch)) (error "No desktop attached to this session")))
@@ -202,7 +251,11 @@ A missed update needs no replay."
                                       (guest-index s entry))))
                       (when index (sset! s 'focus index)))))))
       (sset! s 'desktop-map desktop-map)
+      (sset! s 'desktop-frame (dict-ref message "frame" 0))
+      (sset! s 'desktop-frames (dict-ref message "outputs" 1))
       (sset! s 'desktop-epoch epoch)
       (let ((notice (dict-ref message "notice" #f)))
-        (when (and active? (string? notice)) (message! s notice))))))
+        (when (and active? (string? notice)) (message! s notice))))
+    ;; Also on a resent epoch: the first send may have failed.
+    (when %intercept (send-escapes!))))
 

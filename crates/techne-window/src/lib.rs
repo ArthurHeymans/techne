@@ -1266,17 +1266,17 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
     let (tx, events) = mpsc::channel();
     let load = args.load;
     let launch = desktop.as_ref().map(desktop::Link::launcher);
-    let switch_frame = desktop.as_ref().map(desktop::Link::frame_switcher);
+    let controls = desktop.as_ref().map(|link| (link.frame_selector(), link.interceptor()));
     let setup = move |rt: &mut techne_editor::runtime::Runtime| {
         if let Some(send) = &launch
             && let Err(e) = rt.install_desktop_launcher(send.clone())
         {
             eprintln!("techne: desktop launcher: {e}");
         }
-        if let Some(send) = &switch_frame
-            && let Err(e) = rt.install_desktop_frame_switcher(send.clone())
+        if let Some((select, intercept)) = &controls
+            && let Err(e) = rt.install_desktop_controls(select.clone(), intercept.clone())
         {
-            eprintln!("techne: desktop frame switcher: {e}");
+            eprintln!("techne: desktop controls: {e}");
         }
         rt.setup_user_session();
         if load {

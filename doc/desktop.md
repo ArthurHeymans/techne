@@ -110,7 +110,9 @@ or a new instance when trying a browser on a private display.
 
 Click to focus. With the default keymap, `C-x o` selects the next pane.
 In addition to the launch keys, the nested backend reserves `C-x` and `M-x`
-for the editor. `C-x 2` splits below and `C-x 3` splits to the right.
+for the editor. The option `desktop-escape-keys` lists these; the first key
+of every binding in `desktop-map` escapes as well, so rebinding the
+launch keys moves the reservation with them. `C-x 2` splits below and `C-x 3` splits to the right.
 Both panes show the same live application. The largest pane determines
 its size. Other panes scale the image uniformly to fill the pane from
 the top left. The right or bottom edge can be clipped. Clicks follow
@@ -133,8 +135,8 @@ target/debug/techne desktop --outputs 3440x1440,1920x1080 --nested README.md -- 
 ```
 
 Each output has its own pane tree and minibuffer. Both frames share one
-editor runtime, so edits to a file appear on both. Click to switch outputs.
-New applications open on the active output. Run `M-x desktop-show-windows`
+editor runtime, so edits to a file appear on both. Click or press `C-x 5 o`
+to switch outputs. New applications open on the active output. Run `M-x desktop-show-windows`
 on another output to show the same applications there. `C-x 1` keeps just
 the selected pane on that output, leaving the other output alone.
 

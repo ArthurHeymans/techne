@@ -13,6 +13,14 @@ use techne_editor::{
 };
 use winit::event_loop::EventLoopProxy;
 
+fn send(socket: &UnixDatagram, request: &serde_json::Value) -> Result<(), String> {
+    let bytes = serde_json::to_vec(request).map_err(|e| e.to_string())?;
+    if bytes.len() > 65536 {
+        return Err("Desktop request is too long".into());
+    }
+    socket.send(&bytes).map(|_| ()).map_err(|e| format!("Desktop request: {e}"))
+}
+
 pub(super) struct Link {
     index: usize,
     socket: std::sync::Arc<UnixDatagram>,
@@ -46,19 +54,24 @@ impl Link {
         let socket = self.socket.clone();
         move |argv, directory| {
             let (program, args) = argv.split_first().ok_or("Missing program")?;
-            let bytes =
-                serde_json::to_vec(&serde_json::json!({"program":program,"args":args,"directory":directory})).map_err(|e| e.to_string())?;
-            if bytes.len() > 65536 {
-                return Err("Application command is too long".into());
-            }
-            socket.send(&bytes).map(|_| ()).map_err(|e| format!("Launch: {e}"))
+            send(&socket, &serde_json::json!({ "launch": { "program": program, "args": args, "directory": directory } }))
         }
     }
-    pub fn frame_switcher(&self) -> impl Fn(i64) -> Result<(), String> + Send + Sync + Clone + 'static {
+    pub fn frame_selector(&self) -> impl Fn(i64) -> Result<(), String> + Send + Sync + Clone + 'static {
         let socket = self.socket.clone();
-        move |delta| {
-            let bytes = serde_json::to_vec(&serde_json::json!({"other_frame": delta})).map_err(|e| e.to_string())?;
-            socket.send(&bytes).map(|_| ()).map_err(|e| format!("OtherFrame: {e}"))
+        move |frame| {
+            let frame = usize::try_from(frame).map_err(|_| "Invalid frame")?;
+            send(&socket, &serde_json::json!({ "frame": frame }))
+        }
+    }
+    /// Each key is a pair of modifier letters (C, M, s) and an XKB name.
+    pub fn interceptor(&self) -> impl Fn(Vec<Vec<String>>) -> Result<(), String> + Send + Sync + Clone + 'static {
+        let socket = self.socket.clone();
+        move |keys| {
+            if keys.len() > 64 || keys.iter().any(|key| key.len() != 2) {
+                return Err("Expected at most 64 (modifiers key) pairs".into());
+            }
+            send(&socket, &serde_json::json!({ "intercept": keys }))
         }
     }
     pub fn update(&mut self, state: String, host: &mut attach::Link) {

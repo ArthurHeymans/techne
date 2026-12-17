@@ -24,6 +24,7 @@
 (require "files.scm")
 (require "minibuffer.scm")
 (require "buffers.scm")
+(require "desktop.scm")
 (require "projects.scm")
 (require "views.scm")
 (require "windows.scm")
@@ -65,7 +66,7 @@
          node-at node-kind node-start node-end node-named? node-parent node-children syntax-captures syntax-highlights
          define-hook add-hook! remove-hook! run-hook!
          buffer? buffer-document buffer-name buffer-mode buffer-state document-buffer current-buffer
-         make-keymap keymap? keymap-name define-key! name-prefix! lookup-key keymap-sequences kbd emacs-map modal-map package-emacs-map package-modal-map minibuffer-map file-name-map
+         make-keymap keymap? keymap-name define-key! name-prefix! lookup-key keymap-sequences kbd emacs-map modal-map package-emacs-map package-modal-map minibuffer-map file-name-map desktop-map
          sget sset! session-view session-document session-panes current-session document=?
          doc ranges point move! check-editable! edit! insert-text! search! region-text replace-region! search-all goto-next!
          set-indent! indent-lines! line-starts indentation lisp-indent

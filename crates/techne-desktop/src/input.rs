@@ -6,7 +6,7 @@ use smithay::{
     backend::input::{Axis, AxisSource, ButtonState, KeyState},
     desktop::WindowSurfaceType,
     input::{
-        keyboard::{FilterResult, Keycode, xkb},
+        keyboard::{FilterResult, Keycode, ModifiersState, xkb},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
     utils::{Logical, Point, SERIAL_COUNTER},
@@ -29,6 +29,36 @@ fn resolve(map: &xkb::Keymap, name: &str) -> Result<(Keycode, bool)> {
         }
     }
     bail!("key {name} not on this keyboard")
+}
+
+/// A key that leaves a focused application for the editor. Scheme sends
+/// these from its keymaps; Shift is part of the resolved symbol.
+#[derive(Clone, Copy)]
+pub struct Escape {
+    ctrl: bool,
+    alt: bool,
+    logo: bool,
+    /// A character's symbol already says whether Shift was held. A named
+    /// key's (F1, Left, Return) does not, so it must match Shift too.
+    shift: Option<bool>,
+    symbol: xkb::Keysym,
+}
+impl Escape {
+    fn parse(mods: &str, name: &str) -> Option<Self> {
+        let (symbol, shift) = match name.chars().collect::<Vec<_>>()[..] {
+            [c] if !mods.contains('S') => (xkb::utf32_to_keysym(c as u32), None),
+            [_] => return None,
+            _ if !name.contains('\0') => (xkb::keysym_from_name(name, xkb::KEYSYM_NO_FLAGS), Some(mods.contains('S'))),
+            _ => return None,
+        };
+        let valid = symbol.raw() != 0 && mods.chars().all(|m| matches!(m, 'C' | 'M' | 's' | 'S'));
+        valid.then(|| Self { ctrl: mods.contains('C'), alt: mods.contains('M'), logo: mods.contains('s'), shift, symbol })
+    }
+    fn matches(&self, mods: &ModifiersState, symbol: xkb::Keysym) -> bool {
+        (self.ctrl, self.alt, self.logo) == (mods.ctrl, mods.alt, mods.logo)
+            && self.shift.is_none_or(|shift| shift == mods.shift)
+            && self.symbol == symbol
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -68,6 +98,12 @@ impl View {
 }
 
 impl Scene {
+    /// Replace the escape keys. Drop names this keyboard library cannot
+    /// resolve rather than the whole list.
+    pub fn set_intercept(&mut self, keys: &[(String, String)]) {
+        self.intercept = keys.iter().take(64).filter_map(|(mods, name)| Escape::parse(mods, name)).collect();
+        self.note("intercept", self.intercept.len() as u64);
+    }
     pub fn keys(&mut self, id: u64, keys: &[Vec<String>]) -> Result<()> {
         let keyboard = self.seat.get_keyboard().unwrap();
         let popup = self.popup_grab.as_ref().and_then(|g| g.current_grab());
@@ -141,14 +177,7 @@ impl Scene {
                 // SAFETY: the keysym is copied while the keymap is locked.
                 unsafe { guard.state() }.key_get_one_sym(key)
             });
-            // Shift is already reflected in the resolved symbol for M-&.
-            if matches!(
-                (mods.ctrl, mods.alt, mods.logo, symbol),
-                (true, _, _, xkb::Keysym::x)
-                    | (_, true, _, xkb::Keysym::x)
-                    | (false, true, false, xkb::Keysym::ampersand)
-                    | (false, false, true, xkb::Keysym::d)
-            ) {
+            if self.intercept.iter().any(|escape| escape.matches(&mods, symbol)) {
                 // The click goes over the policy socket and keys over
                 // Wayland. Don't let a shortcut overtake its selection.
                 if self.select.is_some() || self.applied_epoch.is_none() {
