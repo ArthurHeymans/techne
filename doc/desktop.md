@@ -93,7 +93,8 @@ keep the pictures.
 This is a development compositor for one unscaled output and shared-memory
 Wayland clients. Clients can query logical output dimensions and the
 preferred scale (currently 1), crop and scale buffers with `wp_viewporter`,
-and submit single-pixel buffers. The window shell supplies software Vulkan
+and submit single-pixel buffers. Clipboard and primary selection offers
+follow keyboard focus within this display. They are not shared with the host. The window shell supplies software Vulkan
 for the editor.
 It is not a login session: no DRM, session lock, hotplug, DMA-BUF, XWayland,
 external popup grabs, or screen sharing. The editor draws its own minibuffer;
