@@ -2,12 +2,12 @@
 ;;; tangling (C-c C-v t), result removal (C-c C-v k), and :eval no.
 (import (techne test))
 (test-file #:environment 'editor)
-(require "../main.scm")
-(require "../session.scm")
-(require "../dispatch.scm")
-(require "../modes.scm")
-(require "../api.scm")
-(require "../builtins.scm")
+(require "../../../lisp/editor/main.scm")
+(require "../../../lisp/editor/session.scm")
+(require "../../../lisp/editor/dispatch.scm")
+(require "../../../lisp/editor/modes.scm")
+(require "../../../lisp/editor/api.scm")
+(require "../../../lisp/editor/builtins.scm")
 
 (define-test "Org Babel execute, tangle, remove-result, and :eval no"
 (call-with-temporary-directory
