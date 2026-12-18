@@ -1,12 +1,12 @@
 ;;; Headless editor tests for org-mode and org-indent-mode.
 (import (techne test))
 (test-file #:script #t #:environment 'editor)
-(require "../main.scm")
-(require "../session.scm")
-(require "../dispatch.scm")
-(require "../modes.scm")
-(require "../api.scm")
-(require "../builtins.scm")
+(require "../../../lisp/editor/main.scm")
+(require "../../../lisp/editor/session.scm")
+(require "../../../lisp/editor/dispatch.scm")
+(require "../../../lisp/editor/modes.scm")
+(require "../../../lisp/editor/api.scm")
+(require "../../../lisp/editor/builtins.scm")
 
 (define (editing profile filename text)
   (let ((s (start-session (make-view (make-document text) "user") profile))
