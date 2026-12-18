@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797621425617,
+  "lastUpdate": 1797621427459,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -81440,6 +81440,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 434618805,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 116282,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4c8a340bcd543e563397411a73088ec998620bdc",
+          "message": "Merge pull request #509 from ArthurHeymans/garden/move-org-tests\n\norg: move org-*.scm tests into packages/org/tests",
+          "timestamp": "2026-12-18T20:12:39+01:00",
+          "tree_id": "f8722c24e50cefa4d6e0fe634eb3210af7bb59a4",
+          "url": "https://github.com/ArthurHeymans/techne/commit/4c8a340bcd543e563397411a73088ec998620bdc"
+        },
+        "date": 1797621427380,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 501470143,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 434619889,
             "unit": "instructions"
           },
           {
