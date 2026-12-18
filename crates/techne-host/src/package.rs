@@ -196,7 +196,7 @@ pub fn is_sha256_hex(s: &str) -> bool {
 
 /// Compute the canonical 64-hex `tree-sha256` digest of a clean file set.
 ///
-/// Matches `(directory-tree-sha256 ...)` in `lisp/techne/package.sld` 1:1:
+/// Matches `(directory-tree-sha256 ...)` in `lisp/techne/package.scm` 1:1:
 /// files are sorted ascending by relative POSIX path and hashed as
 /// `"F " <rel> "\0" <decimal-byte-len> "\0" <bytes> "\n"`.
 pub fn canonical_tree_sha256(files: &[(String, Vec<u8>)]) -> String {
