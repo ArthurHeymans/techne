@@ -200,11 +200,9 @@ arithmetic indiscriminately would be wrong: error/overflow side exits
 carry semantics the backend must preserve. The load-CSE gain is smaller
 than the lexical/allocation opportunities and carries alias/GC proof cost.
 
-See [`results/instructions.json`](results/instructions.json) and
-[`results/wall.json`](results/wall.json) for all **104 instruction** and
-**572 wall** samples, normalized from their recorded iteration/call counts.
-The runtime driver and kernels' hashes in both files match the checked-in
-sources; the binary hash identifies the measured executable.
+The **104 instruction** and **572 wall** samples (normalized from their
+recorded iteration/call counts) are in git history under
+`runtime/bench/ir/results/`.
 
 ## Which work is worth implementing?
 
@@ -317,11 +315,11 @@ TECHNE_JIT=1 TECHNE_GC_STRESS=1 target/release/examples/ir --check
 
 python3 runtime/bench/ir/run.py --revision e2ffd21c \
   --samples 11 --iterations 20000 --repeats 200 \
-  --out .local/ir-wall.json
+  --out /tmp/ir-wall.json
 nix shell nixpkgs#valgrind --command \
   python3 runtime/bench/ir/run.py --revision e2ffd21c \
     --metric instructions --samples 2 --iterations 20000 --repeats 20 \
-    --out .local/ir-instructions.json
+    --out /tmp/ir-instructions.json
 ```
 
 Use `--cases local-closure pair-scalar` and/or `--modes jit` for a short

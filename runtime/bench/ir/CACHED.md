@@ -101,9 +101,9 @@ threshold, as in the original instruction campaign. Its pause-work bound is
 `max_copied_words + max_slice_words`; the maxima need not be from one pause.
 Do not confuse it with measured pause duration or total allocation.
 
-Raw observations and binary hashes are in
-[`results/cached.json`](results/cached.json). These are machine-specific wall
-timings, not instruction-count results.
+Raw observations and binary hashes from this run were removed from the tree
+and remain in git history. These were machine-specific wall timings, not
+instruction-count results.
 
 ### Results
 
@@ -214,7 +214,7 @@ taskset -c 4 python3 runtime/bench/ir/cached.py \
   --binary target/release/examples/ir_cache \
   --startup target/release/examples/startup \
   --keys target/release/examples/keys --vm target/release/techne-vm \
-  --out .local/ir-cached.json
+  --out /tmp/ir-cached.json
 
 TECHNE_IR=all cargo test --release -p techne-vm \
   --features counting-allocator --lib --test ir_frames

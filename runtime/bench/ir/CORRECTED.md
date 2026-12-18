@@ -109,7 +109,7 @@ illustrate the timing noise floor. For `metric="instructions"` records, use
 `instructions`, not `elapsed_ns`: the latter is the instrumented timed-region
 elapsed time under Valgrind, not a native execution-latency sample.
 
-Raw: [2,288 kernel records](results/corrected-kernels.json).
+Raw data (2,288 kernel records) is in git history.
 
 ## 2. Existing steady-state programs
 
@@ -143,8 +143,7 @@ so it is not substituted for warmed timing:
 | qsort | +0.0108% | +0.0091% | +0.0022% | +0.0022% |
 | callbacks | −0.8482% | −0.8313% | −0.6119% | −0.6116% |
 
-Raw: [270 steady records](results/corrected-steady.json),
-[whole-process instruction counts](results/corrected-application-instructions.json).
+Raw data (270 steady records and whole-process instruction counts) is in git history.
 
 ## 3. Editor startup, keystrokes and GC
 
@@ -174,8 +173,7 @@ promotion is 862,864 or 862,867 words. No GC-pause-work regression returns.
 The independent whole-program HOF check likewise keeps its maximum pause
 unchanged at 1,579,649 words.
 
-Raw: [ordinary-policy wall measurements](results/corrected-applications-default-wall.json),
-[synchronous measurements, key instructions and GC](results/corrected-applications-sync.json).
+Raw data (ordinary-policy wall measurements, synchronous measurements, key instructions and GC) is in git history.
 
 ## 4. Existing cached SRFI workloads
 
@@ -195,50 +193,23 @@ still costs about **7.8/17.5/43.5 ms**; snapshot reuse does not cache native cod
 or demonstrate a persistent file cache. Interpreter hot times also remain
 close to baseline; full cold/warm breakdowns are retained in the raw data.
 
-Raw: [90 cached-world records](results/corrected-cached.json).
+Raw data (90 cached-world records) is in git history.
 
 ## Reproducing
 
-Build the current examples and freeze them in `.local/ir-corrected/bin`:
+Build the current examples and freeze them in a temporary directory:
 
 ```sh
 cargo build --release -p techne-vm -p techne-editor \
   --features techne-vm/counting-allocator --bin techne-vm \
   --example ir --example ir_cache --example startup --example keys
-mkdir -p .local/ir-corrected/bin .local/ir-corrected/results
-cp target/release/techne-vm .local/ir-corrected/bin/
-cp target/release/examples/{ir,ir_cache,startup,keys} .local/ir-corrected/bin/
+mkdir -p /tmp/ir-corrected/bin /tmp/ir-corrected/results
+cp target/release/techne-vm /tmp/ir-corrected/bin/
+cp target/release/examples/{ir,ir_cache,startup,keys} /tmp/ir-corrected/bin/
 ```
 
-Small reproduction drivers are archived with the data. They drive existing
-examples and Scheme benchmarks; they are not additional optimizers. The
-primary campaign archive reconstructs the synchronous application policy
-actually measured: the private working runner was subsequently edited while
-preparing asynchronous measurements. Its kernel, steady and cache phases are
-unchanged. The separate `default-wall.py` archive reproduces the later
-ordinary-policy wall measurements. These are protocol reproductions, not a
-byte-for-byte log of every transient orchestration edit.
-
-The recorded revision is deliberately fixed to the measured `03bcf78d`;
-update that provenance if measuring different runtime code.
-
-```sh
-cp runtime/bench/ir/results/corrected-campaign.py.txt \
-  .local/ir-corrected/campaign.py
-cp runtime/bench/ir/results/corrected-repeat-steady.py.txt \
-  .local/ir-corrected/repeat-steady.py
-cp runtime/bench/ir/results/corrected-default-wall.py.txt \
-  .local/ir-corrected/default-wall.py
-nix develop --command bash -c '
-  set -e
-  export PYTHONDONTWRITEBYTECODE=1
-  for phase in kernels steady applications cache; do
-    python3 .local/ir-corrected/campaign.py "$phase"
-  done
-  python3 .local/ir-corrected/repeat-steady.py
-  python3 .local/ir-corrected/default-wall.py
-'
-```
+The campaign driver scripts archived during the original run are in git
+history under `runtime/bench/ir/results/`.
 
 The standard instruction check was run separately, pinned to CPU 4, with
 `PROGS="tak hof qsort callbacks"`, the frozen `TECHNE_VM`, and each of
