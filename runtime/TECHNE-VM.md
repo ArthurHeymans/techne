@@ -1,11 +1,9 @@
 # techne-vm: Techne's runtime
 
-Location: `crates/techne-vm` in this repository (developed first as
-`experiments/techne-vm` in the Steel fork at `../techne-steel/readiness-integrated`).
-It began below Steel's parser; its reader (`reader.rs`, R7RS syntax) is now
-its own too, and Steel's parser is gone. How it stands to R7RS is in
-[R7RS.md](R7RS.md).
-Steel's macro expander was not reused: it is entangled with steel-core (~4,700
+Location: `crates/techne-vm` in this repository. It began as a replacement
+below Steel's parser; its reader (`reader.rs`, R7RS syntax) is now its own too,
+and Steel's parser is gone. How it stands to R7RS is in [R7RS.md](R7RS.md).
+Steel's macro expander was not reused: it was entangled with steel-core (~4,700
 lines across its AST visitors, module system and an engine-based kernel) and not
 fully hygienic.
 

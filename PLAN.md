@@ -347,8 +347,7 @@ terminal, Lisp, or Org libraries solely because they are written in Rust.
 ### Stage 0 — Runtime and process contracts (done)
 
 techne-vm replaced everything below Steel's parser; design, results and the
-gate status are in [runtime/TECHNE-VM.md](runtime/TECHNE-VM.md). The Steel
-modernization that preceded it is in `runtime/history/`. Two of the four
+gate status are in [runtime/TECHNE-VM.md](runtime/TECHNE-VM.md). Two of the four
 platform probes are done: the native process contract (`crates/techne-process`)
 and persistence through node sessions (`crates/techne-node`). The other two
 move on: the compositor boundary to Stage 4, the interaction contracts to
