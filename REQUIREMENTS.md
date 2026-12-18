@@ -353,8 +353,7 @@ declares its capabilities; presentations degrade gracefully rather than the
 design shrinking to the weakest frontend.
 
 The runtime is techne-vm, Techne's own language core
-([runtime/TECHNE-VM.md](runtime/TECHNE-VM.md); the Steel modernization that
-preceded it is in `runtime/history/`). It provides asynchronous Rust embedding,
+([runtime/TECHNE-VM.md](runtime/TECHNE-VM.md)). It provides asynchronous Rust embedding,
 NaN-boxed values, a low-pause generational collector and a JIT whose interpreter
 remains the semantic reference. Runtime changes keep that reference, are
 differentially tested and measured, and must respect live redefinition,
