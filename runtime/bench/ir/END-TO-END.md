@@ -84,8 +84,8 @@ with optimization enabled by default.
 
 All instruction work uses the repository's existing Cachegrind/Callgrind
 protocols. The machine is the Ryzen 9 8945HS used in the original study.
-Binaries were frozen into `.local/ir-prototype` and `.local/ir-final` so
-rebuilding/tests could not replace executables during a campaign.
+Binaries were frozen in a temporary directory so rebuilding/tests could not
+replace executables during a campaign.
 
 ### A. First complete pipeline: includes boot prelude
 
@@ -230,12 +230,12 @@ instruction results are the primary comparison. Kernel configurations
 were separate campaigns, not interleaved with each other.
 
 Raw observations, isolated-pass runs, workload counts and executable hashes
-are in [`results/end-to-end.json`](results/end-to-end.json). The initial
-prototype and final-policy data are separate in that artifact; do not mix
-their baseline/configuration labels. Compilation cap/default/root-policy
-changes and formatting occurred between prototype iterations. Binary hashes
-identify the frozen measured builds; no claim of bit-for-bit source/build
-reproducibility across those iterations is implied.
+are in git history. The initial prototype and final-policy data were stored
+separately in that artifact; do not mix their baseline/configuration labels.
+Compilation cap/default/root-policy changes and formatting occurred between
+prototype iterations. Binary hashes identified the frozen measured builds; no
+claim of bit-for-bit source/build reproducibility across those iterations is
+implied.
 
 ## Failures found and handled
 
@@ -310,7 +310,7 @@ TECHNE_FUZZ_SEEDS=100 cargo test --release -p techne-vm \
 nix develop --command python3 runtime/bench/ir/run.py \
   --passes all --metric instructions --samples 1 \
   --iterations 20000 --repeats 20 --revision YOUR-REVISION \
-  --out .local/ir-enabled.json
+  --out /tmp/ir-enabled.json
 
 # Whole-program and application work. Repeat with TECHNE_IR=0.
 TECHNE_IR=all \
@@ -318,7 +318,7 @@ TECHNE_COMPILE=$PWD/target/release/examples/compile \
 TECHNE_SERVE=$PWD/target/release/examples/serve \
 TECHNE_EDITOR_STARTUP=$PWD/target/release/examples/startup \
 TECHNE_EDITOR_KEYS=$PWD/target/release/examples/keys \
-  nix develop --command target/release/techne run runtime/bench/icount.scm .local/ir-application.json
+  nix develop --command target/release/techne run runtime/bench/icount.scm /tmp/ir-application.json
 ```
 
 For ablation use `--passes bindings`, `local`, `contify`, `scalar`, `cse`,

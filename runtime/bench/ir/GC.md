@@ -51,8 +51,7 @@ The callback campaign runs off, `bindings,dead`, the selected four passes and
 all passes in interpreter and synchronous ordinary-threshold JIT modes,
 three times each, before and after the fix. An independent Python calculation
 checks the result, **5,362,247,396**, on every run. Raw counters, binary/source
-hashes and the instruction campaign are in
-[`results/gc-retention.json`](results/gc-retention.json).
+hashes and the instruction campaign are in git history.
 
 | JIT callback GC work | Before | Fixed |
 |---|---:|---:|
@@ -88,10 +87,10 @@ the kernel oracles and snapshot-backed SRFI workload with first-call JIT and
 GC stress/verification, and the new weak-key test under full-GC stress.
 Release Clippy (VM library/examples/tests, warnings denied) and formatting pass.
 
-The original [cached-world artifact](results/cached.json) remains unchanged;
-it records the regression before this fix. GC work is an upper bound in
-words, not a wall-time guarantee. The collections' own wall times are recorded
-but are not used as a stable performance oracle.
+The original cached-world artifact in git history records the regression before
+this fix. GC work is an upper bound in words, not a wall-time guarantee. The
+collections' own wall times are recorded but are not used as a stable
+performance oracle.
 
 ## Reproduce
 
@@ -106,5 +105,5 @@ TECHNE_IR=all TECHNE_GC_STRESS=full TECHNE_GC_VERIFY=1 \
 
 # Existing benchmark protocol; repeat with TECHNE_IR=0 and a saved pre-fix VM.
 PROGS='callbacks numstr hof tasks' TECHNE_IR=all \
-  nix develop --command target/release/techne run runtime/bench/icount.scm .local/gc-fixed.json
+  nix develop --command target/release/techne run runtime/bench/icount.scm /tmp/gc-fixed.json
 ```
