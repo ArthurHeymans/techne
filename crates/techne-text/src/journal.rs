@@ -98,6 +98,13 @@ pub enum Record {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TrailingSaving {
+    revision: Revision,
+    hash: Hash,
+    synced: bool,
+}
+
 #[derive(Debug)]
 pub struct Journal {
     /// `None` while the document has no unsaved records on disk yet (lazy
@@ -110,6 +117,9 @@ pub struct Journal {
     base_revision: Revision,
     base_hash: Hash,
     meta: Option<Meta>,
+    /// Trailing `Record::Saving` marker known to sit at the end of the file,
+    /// used to coalesce repeated save attempts at the same revision and hash.
+    last_saving: Option<TrailingSaving>,
     // A separate inode: replacing or removing the journal must not release its lock.
     lock: Lock,
 }
@@ -426,6 +436,7 @@ impl Journal {
             base_revision,
             base_hash: *base_hash,
             meta,
+            last_saving: trailing_saving(base_revision, records),
             lock,
         })
     }
@@ -447,7 +458,17 @@ impl Journal {
         let fence = lock.fence.clone();
         let _held = fence.hold()?;
         let _ = remove_file_synced(path)?;
-        Ok(Journal { file: None, len: 0, poisoned: false, path: path.to_path_buf(), base_revision, base_hash: *base_hash, meta, lock })
+        Ok(Journal {
+            file: None,
+            len: 0,
+            poisoned: false,
+            path: path.to_path_buf(),
+            base_revision,
+            base_hash: *base_hash,
+            meta,
+            last_saving: None,
+            lock,
+        })
     }
 
     /// Move the journal from `from` to `to`, whose lock `to_lock` is, and
@@ -540,10 +561,7 @@ impl Journal {
             if self.file.is_some() {
                 // Recorded and synced first: a power loss after the write finds the
                 // file matching `Saving` instead of a JournalMismatch.
-                self.append_held(&Record::Saving { hash: *hash }, |file, bytes| file.write_all(bytes))?;
-                if let Some(f) = &self.file {
-                    f.sync_data()?;
-                }
+                self.record_saving_tail_held(base_revision, hash)?;
                 write()?;
                 self.clear_held(path, base_revision, hash, next_meta)?;
             } else {
@@ -581,19 +599,39 @@ impl Journal {
             return Err(io::Error::other("the journal is broken; further edits cannot be recorded"));
         }
         if !has_tail {
-            self.append_held(&Record::Saving { hash: *hash }, |file, bytes| file.write_all(bytes))?;
+            return self.record_saving_tail_held(base_revision, hash);
+        }
+        let found = read(path).map_err(|e| io::Error::other(e.to_string()))?.ok_or_else(|| io::Error::other("the journal is gone"))?;
+        let split = split_at_revision(&found, base_revision)?;
+        if !found.torn && matches!(found.records.get(split), Some(Record::Saving { hash: h }) if h == hash) {
             if let Some(f) = &self.file {
                 f.sync_data()?;
             }
             return Ok(());
         }
-        let found = read(path).map_err(|e| io::Error::other(e.to_string()))?.ok_or_else(|| io::Error::other("the journal is gone"))?;
-        let split = split_at_revision(&found, base_revision)?;
         let mut with_saving = Vec::with_capacity(found.records.len() + 1);
         with_saving.extend_from_slice(&found.records[..split]);
         with_saving.push(Record::Saving { hash: *hash });
         with_saving.extend_from_slice(&found.records[split..]);
         self.reset_with(path, found.base_revision, &found.base_hash, found.meta, &with_saving)
+    }
+
+    fn record_saving_tail_held(&mut self, base_revision: Revision, hash: &Hash) -> io::Result<()> {
+        let already_trailing = self.last_saving.is_some_and(|s| s.revision == base_revision && s.hash == *hash);
+        if !already_trailing {
+            let was_materialized = self.file.is_some();
+            self.append_held(&Record::Saving { hash: *hash }, |file, bytes| file.write_all(bytes))?;
+            self.last_saving = Some(TrailingSaving { revision: base_revision, hash: *hash, synced: !was_materialized });
+        }
+        if self.last_saving.is_some_and(|s| !s.synced)
+            && let Some(f) = &self.file
+        {
+            f.sync_data()?;
+            if let Some(s) = &mut self.last_saving {
+                s.synced = true;
+            }
+        }
+        Ok(())
     }
 
     /// The save of text of `hash`, recorded before, finished: start the
@@ -627,6 +665,7 @@ impl Journal {
         self.poisoned = true;
         self.file = None;
         self.len = 0;
+        self.last_saving = None;
         remove_file_synced(path)?;
         self.base_revision = base_revision;
         self.base_hash = *base_hash;
@@ -647,12 +686,14 @@ impl Journal {
         // A rename may succeed even if the directory sync fails. On any
         // failure, never append to a potentially replaced journal inode.
         self.poisoned = true;
+        self.last_saving = None;
         write_privately(path, &bytes)?;
         self.file = Some(OpenOptions::new().append(true).open(path)?);
         self.len = bytes.len() as u64;
         self.base_revision = base_revision;
         self.base_hash = *base_hash;
         self.meta = meta;
+        self.last_saving = trailing_saving(base_revision, records);
         self.poisoned = false;
         Ok(())
     }
@@ -665,6 +706,7 @@ impl Journal {
         write_privately(&self.path, &bytes)?;
         self.file = Some(OpenOptions::new().append(true).open(&self.path)?);
         self.len = bytes.len() as u64;
+        self.last_saving = trailing_saving(self.base_revision, records);
         Ok(())
     }
 
@@ -709,11 +751,25 @@ impl Journal {
             // A later successful record must not sit behind a torn one.
             if file.set_len(self.len).is_err() {
                 self.poisoned = true;
+                self.last_saving = None;
             }
             return Err(error);
         }
         self.len += bytes.len() as u64;
+        if !bytes.is_empty() {
+            self.last_saving = None;
+        }
         Ok(())
+    }
+}
+
+fn trailing_saving(base_revision: Revision, records: &[Record]) -> Option<TrailingSaving> {
+    match records.last()? {
+        Record::Saving { hash } => {
+            let tx_count = records.iter().filter(|r| matches!(r, Record::Tx { .. })).count() as u64;
+            Some(TrailingSaving { revision: base_revision + tx_count, hash: *hash, synced: true })
+        }
+        Record::Tx { .. } => None,
     }
 }
 

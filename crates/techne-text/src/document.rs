@@ -2730,6 +2730,50 @@ mod tests {
     }
 
     #[test]
+    fn repeated_failed_remote_saves_coalesce_saving_markers() {
+        let me = actor("me");
+        let dir = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("f.journal");
+        let (mut doc, _) = Document::open_remote("/m:h:/f", Some(b"a".to_vec()), &journal).unwrap();
+        edit(&mut doc, &me, 1..1, "b");
+
+        // Repeated failed saves at rev 1 keep one trailing Saving marker.
+        let _failed1 = doc.begin_save().unwrap();
+        let size_after_first = fs::metadata(&journal).unwrap().len();
+        let _failed2 = doc.begin_save().unwrap();
+        let _failed3 = doc.begin_save().unwrap();
+        assert_eq!(fs::metadata(&journal).unwrap().len(), size_after_first);
+        let info = journal::inspect(&journal).unwrap().unwrap();
+        assert_eq!(info.saving_hashes, vec![journal::hash(b"ab")]);
+
+        // Intervening edits back to the same text ("ab" -> "a" -> "ab", rev 3)
+        // must record a new Saving marker; retrying at rev 3 coalesces again.
+        edit(&mut doc, &me, 1..2, "");
+        let rev3 = edit(&mut doc, &me, 1..1, "b");
+        let _failed4 = doc.begin_save().unwrap();
+        let size_after_rev3 = fs::metadata(&journal).unwrap().len();
+        let _failed5 = doc.begin_save().unwrap();
+        assert_eq!(fs::metadata(&journal).unwrap().len(), size_after_rev3);
+        let info = journal::inspect(&journal).unwrap().unwrap();
+        assert_eq!(info.saving_hashes, vec![journal::hash(b"ab"), journal::hash(b"ab")]);
+
+        // Retrying an older revision with tail edits (has_tail = true) must not
+        // splice a duplicate Saving marker or rewrite the journal.
+        edit(&mut doc, &me, 2..2, "c");
+        let size_with_tail = fs::metadata(&journal).unwrap().len();
+        let _failed_tail = doc.begin_save_encoded(rev3, b"ab".to_vec()).unwrap();
+        assert_eq!(fs::metadata(&journal).unwrap().len(), size_with_tail);
+        let info = journal::inspect(&journal).unwrap().unwrap();
+        assert_eq!(info.saving_hashes, vec![journal::hash(b"ab"), journal::hash(b"ab")]);
+
+        // Recovery matches the rev 3 Saving marker, replaying only the tail edit.
+        drop(doc);
+        let (reopened, recovery) = Document::open_remote("/m:h:/f", Some(b"ab".to_vec()), &journal).unwrap();
+        assert_eq!(recovery, Recovery::Replayed { transactions: 1, torn: false });
+        assert_eq!(reopened.text().to_string(), "abc");
+    }
+
+    #[test]
     fn retention_none_never_creates_journal_and_checks_disk_hash() {
         let me = actor("me");
         let dir = tempfile::tempdir().unwrap();
