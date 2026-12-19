@@ -5826,17 +5826,8 @@ impl Vm {
                         }
 
                         Op::Add { dst, a, b } => arith!(dst, reg!(a), reg!(b), checked_add, +, num::add),
-                        Op::AddI { dst, a, i } => {
-                            let x = reg!(a);
-                            let v = if x.is_int()
-                                && let Some(v) = Value::fixnum(x.as_int() + i as i64)
-                            {
-                                v
-                            } else {
-                                tryv!(collecting!(num::add(self, x, Value::int_unchecked(i as i64))))
-                            };
-                            reg!(dst) = v;
-                        }
+                        Op::AddI { dst, a, i } => arith!(dst, reg!(a), Value::int_unchecked(i as i64), checked_add, +, num::add),
+                        Op::SubI { dst, a, i } => arith!(dst, reg!(a), Value::int_unchecked(i as i64), checked_sub, -, num::sub),
                         Op::Sub { dst, a, b } => arith!(dst, reg!(a), reg!(b), checked_sub, -, num::sub),
                         Op::Mul { dst, a, b } => arith!(dst, reg!(a), reg!(b), checked_mul, *, num::mul),
                         Op::Quo { dst, a, b } => {
@@ -6766,11 +6757,8 @@ impl Vm {
                     });
                 }
                 Op::Add { dst, a, b } => binary!(dst, a, b, num::add),
-                Op::AddI { dst, a, i } => {
-                    let a = reg!(a);
-                    let v = num::add(self, a, int(i))?;
-                    reg!(dst) = v;
-                }
+                Op::AddI { dst, a, i } => reg!(dst) = num::add(self, reg!(a), int(i))?,
+                Op::SubI { dst, a, i } => reg!(dst) = num::sub(self, reg!(a), int(i))?,
                 Op::Sub { dst, a, b } => binary!(dst, a, b, num::sub),
                 Op::Mul { dst, a, b } => binary!(dst, a, b, num::mul),
                 Op::Quo { dst, a, b } => binary!(dst, a, b, num::quotient),

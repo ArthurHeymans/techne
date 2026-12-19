@@ -227,7 +227,9 @@ impl Vm {
                     | Op::JNLe { a, b, .. }
                     | Op::JNNumEq { a, b, .. },
                 ) => [read(a), read(b)],
-                Some(Op::AddI { a, .. } | Op::JNLtI { a, .. } | Op::JNGtI { a, .. } | Op::JNEqI { a, .. }) => [read(a), "fixnum"],
+                Some(Op::AddI { a, .. } | Op::SubI { a, .. } | Op::JNLtI { a, .. } | Op::JNGtI { a, .. } | Op::JNEqI { a, .. }) => {
+                    [read(a), "fixnum"]
+                }
                 Some(Op::VRef { v, i, .. } | Op::VSet { v, i, .. }) => [read(v), read(i)],
                 Some(Op::Car { a, .. } | Op::Cdr { a, .. }) => [read(a), "-"],
                 _ => ["-", "-"],

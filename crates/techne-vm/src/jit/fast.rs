@@ -50,7 +50,7 @@ pub(super) fn plan(job: &Job) -> Option<Plan> {
     for op in ops {
         match *op {
             Op::LoadI { .. } | Op::Mov { .. } | Op::Jmp { .. } | Op::Loop { .. } | Op::Ret { .. } => {}
-            Op::AddI { a, .. } | Op::JNLtI { a, .. } | Op::JNGtI { a, .. } | Op::JNEqI { a, .. } => {
+            Op::AddI { a, .. } | Op::SubI { a, .. } | Op::JNLtI { a, .. } | Op::JNGtI { a, .. } | Op::JNEqI { a, .. } => {
                 num_used.insert(a);
             }
             Op::Add { a, b, .. }
@@ -146,7 +146,7 @@ pub(super) fn plan(job: &Job) -> Option<Plan> {
     // fixnum operands; overflow and type-check failures exit cleanly.
     for (pc, op) in ops.iter().enumerate() {
         match *op {
-            Op::AddI { a, .. } | Op::JNLtI { a, .. } | Op::JNGtI { a, .. } | Op::JNEqI { a, .. } => {
+            Op::AddI { a, .. } | Op::SubI { a, .. } | Op::JNLtI { a, .. } | Op::JNGtI { a, .. } | Op::JNEqI { a, .. } => {
                 if !fix[pc].contains(a) {
                     return None;
                 }
@@ -410,26 +410,35 @@ impl Kernel<'_> {
                     self.set(b, dst, v);
                 }
             }
-            Op::AddI { dst, a, i } => {
+            Op::AddI { dst, a, i: _ }
+            | Op::SubI { dst, a, i: _ }
+            | Op::Add { dst, a, b: _ }
+            | Op::Sub { dst, a, b: _ }
+            | Op::Mul { dst, a, b: _ } => {
                 let x = self.get(b, a);
-                let y = b.ins().iconst(I64, (i as i64) << 16);
-                let (v, ov) = b.ins().sadd_overflow(x, y);
-                let fail = self.exit(b, pc, STEP);
-                let ok = b.create_block();
-                b.ins().brif(ov, fail, &[], ok, &[]);
-                b.switch_to_block(ok);
-                self.set_fix(b, pc, dst, v);
-            }
-            Op::Add { dst, a, b: r } | Op::Sub { dst, a, b: r } | Op::Mul { dst, a, b: r } => {
-                let x = self.get(b, a);
-                let y = self.get(b, r);
                 let (v, ov) = match op {
-                    Op::Add { .. } => b.ins().sadd_overflow(x, y),
-                    Op::Sub { .. } => b.ins().ssub_overflow(x, y),
-                    _ => {
+                    Op::AddI { i, .. } => {
+                        let y = b.ins().iconst(I64, (i as i64) << 16);
+                        b.ins().sadd_overflow(x, y)
+                    }
+                    Op::SubI { i, .. } => {
+                        let y = b.ins().iconst(I64, (i as i64) << 16);
+                        b.ins().ssub_overflow(x, y)
+                    }
+                    Op::Add { b: r, .. } => {
+                        let y = self.get(b, r);
+                        b.ins().sadd_overflow(x, y)
+                    }
+                    Op::Sub { b: r, .. } => {
+                        let y = self.get(b, r);
+                        b.ins().ssub_overflow(x, y)
+                    }
+                    Op::Mul { b: r, .. } => {
+                        let y = self.get(b, r);
                         let y = b.ins().sshr_imm_s(y, 16);
                         b.ins().smul_overflow(x, y)
                     }
+                    _ => unreachable!(),
                 };
                 let fail = self.exit(b, pc, STEP);
                 let ok = b.create_block();

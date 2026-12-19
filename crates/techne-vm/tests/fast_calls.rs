@@ -41,6 +41,7 @@ fn recursive_fast_calls_preserve_values_exits_and_source_frames() {
         "(define (tak x y z) (if (not (< y x)) z (tak (tak (- x 1) y z) (tak (- y 1) z x) (tak (- z 1) x y)))) (display (tak 18 12 6))",
         "(define (depth n) (if (= n 0) 0 (+ 1 (depth (- n 1))))) (display (depth 4000))",
         "(define (sum n x) (if (= n 0) x (+ 1 (sum (- n 1) (+ x 1))))) (display (sum 20 140737488355322))",
+        "(define (dec n x) (if (= n 0) x (+ 1 (dec (- n 1) (- x 1))))) (display (dec 20 -140737488355322))",
         "(define (prod n x) (if (= n 0) x (* 2 (prod (- n 1) x)))) (display (prod 8 35184372088832))",
         "(define (inc n x) (if (= n 0) x (+ 1 (inc (- n 1) x)))) (display (list (inc 10 1/2) (inc 10 0.5) (inc 10 2) (inc 10 140737488355327)))",
         "(define (f n) (if (= n 0) 0 (+ 1 (f (- n 1))))) (f 16) (define old f) (set! f (lambda (n) (+ n 7))) (display (old 3))",

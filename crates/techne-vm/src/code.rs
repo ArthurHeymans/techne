@@ -151,6 +151,11 @@ pub enum Op {
         a: Reg,
         i: i16,
     },
+    SubI {
+        dst: Reg,
+        a: Reg,
+        i: i16,
+    },
     Sub {
         dst: Reg,
         a: Reg,

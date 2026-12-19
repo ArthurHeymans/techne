@@ -15,4 +15,24 @@
       (map number->string (list hi lo hi lo) '(16 16 36 36)))
 (test-error (number->string 1 37))
 
+;; Immediate subtraction must match dynamic subtraction on signed zero,
+;; i16 boundaries, i64::MIN, fixnum promotion, and type errors.
+(define (sub0 x) (- x 0))
+(define (sub-min16 x) (- x -32768))
+(define (sub-max16 x) (- x 32767))
+(define (sub-i64-min x) (- x -9223372036854775808))
+(define (sub-dyn x y) (- x y))
+(define (neg-zero? x) (and (inexact? x) (zero? x) (= (/ 1.0 x) -inf.0)))
+(test #t (neg-zero? (sub0 -0.0)))
+(test #t (neg-zero? (sub-dyn -0.0 0)))
+(test 32768 (sub-min16 0))
+(test -32767 (sub-max16 0))
+(test 9223372036854775808 (sub-i64-min 0))
+(test -140737488355329 ((lambda (x) (- x 1)) lo))
+(test 140737488355328 ((lambda (x) (- x -1)) hi))
+(test "-: expected number, got #f"
+      (guard (e (#t (error-object-message e)))
+        ((lambda (x) (- x 1)) #f)
+        #f))
+
 (test-end)
