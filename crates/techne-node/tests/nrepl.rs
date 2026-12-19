@@ -886,3 +886,26 @@ fn module_retired_mid_eval_keeps_session_stale_and_in_module_switches() {
 
     h.assert_healthy();
 }
+
+#[test]
+fn eval_reply_is_delivered_after_client_half_close() {
+    let s = server();
+    let mut stream = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut bytes = Vec::new();
+    dict(vec![("op", B::str("eval")), ("id", B::str("hc-1")), ("code", B::str("(begin (sleep 50) (+ 20 22))"))]).encode(&mut bytes);
+    stream.write_all(&bytes).unwrap();
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).unwrap();
+    let mut rest = raw.as_slice();
+    let mut msgs = Vec::new();
+    while let Some((msg, used)) = parse(rest).unwrap() {
+        msgs.push(msg);
+        rest = &rest[used..];
+    }
+    assert!(rest.is_empty(), "trailing unparsed bytes: {rest:?}");
+    assert_eq!(field(&msgs, "value"), ["42"], "{msgs:?}");
+    assert!(has_status(&msgs, "done"), "{msgs:?}");
+}
