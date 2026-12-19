@@ -51,7 +51,11 @@ struct Client {
 
 impl Client {
     fn connect(server: &Server) -> Client {
-        let stream = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
+        Self::connect_port(server.port)
+    }
+
+    fn connect_port(port: u16) -> Client {
+        let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         let mut c = Client { stream, buf: Vec::new(), pending: VecDeque::new(), next: 1, session: String::new() };
         let replies = c.request(vec![("op", B::str("clone"))]);
@@ -553,4 +557,332 @@ fn exit_does_not_end_the_server() {
     let r = c.eval("(exit 3)");
     assert!(field(&r, "err").iter().any(|e| e.contains("not granted")), "{r:?}");
     assert_eq!(field(&c.eval("(+ 1 2)"), "value"), ["3"]);
+}
+
+enum VmCmd {
+    StageAndPublish(std::path::PathBuf, std::sync::mpsc::Sender<(u32, u32, usize)>),
+    SetDefaultModule(u32, std::sync::mpsc::Sender<()>),
+    Retire(u32, std::sync::mpsc::Sender<usize>),
+    Collect(std::sync::mpsc::Sender<usize>),
+    PollPaused(bool, std::sync::mpsc::Sender<()>),
+    WaitWakeAndPoll(std::sync::mpsc::Sender<()>),
+    EvalIn(u32, String, std::sync::mpsc::Sender<()>),
+    CheckHealthy(std::sync::mpsc::Sender<Option<String>>),
+    Stop,
+}
+
+struct ModuleHarness {
+    port: u16,
+    cmd_tx: std::sync::mpsc::Sender<VmCmd>,
+    vm_thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ModuleHarness {
+    fn start() -> Self {
+        use techne_vm::vm::{Capability, Grants, Vm};
+
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+        let (port_tx, port_rx) = std::sync::mpsc::channel();
+        let vm_thread = std::thread::spawn(move || {
+            let mut vm = Vm::with_grants(Grants::ALL.without(Capability::HostControl));
+            techne_node::install(&mut vm).expect("node library");
+            let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+            let server = techne_node::nrepl::Server::install(&mut vm, move || {
+                let _ = wake_tx.send(());
+            })
+            .expect("nREPL helpers");
+            let remote = server.remote();
+            std::thread::spawn(move || {
+                let _ = remote.serve("127.0.0.1:0", |addr| {
+                    let _ = port_tx.send(addr.port());
+                });
+            });
+            let mut paused = false;
+            loop {
+                if !paused {
+                    while server.poll(&mut vm) {}
+                    let _ = vm.run_tasks_for(Duration::from_millis(10));
+                    server.reap(&mut vm);
+                }
+                match cmd_rx.recv_timeout(Duration::from_millis(5)) {
+                    Ok(VmCmd::StageAndPublish(path, reply)) => {
+                        let (module, generation) = vm.stage_package(&path).expect("stage package");
+                        vm.publish_staged();
+                        let _ = reply.send((module, generation, vm.live_modules()));
+                    }
+                    Ok(VmCmd::SetDefaultModule(module, reply)) => {
+                        let mref = vm.module_ref(module).expect("live default module");
+                        server.set_module(mref);
+                        let _ = reply.send(());
+                    }
+                    Ok(VmCmd::Retire(generation, reply)) => {
+                        vm.retire_generation(generation);
+                        let _ = reply.send(vm.live_modules());
+                    }
+                    Ok(VmCmd::Collect(reply)) => {
+                        vm.full_collect();
+                        let _ = reply.send(vm.live_modules());
+                    }
+                    Ok(VmCmd::PollPaused(value, reply)) => {
+                        paused = value;
+                        if value {
+                            while wake_rx.try_recv().is_ok() {}
+                        }
+                        let _ = reply.send(());
+                    }
+                    Ok(VmCmd::WaitWakeAndPoll(reply)) => {
+                        wake_rx.recv_timeout(Duration::from_secs(5)).expect("job wake");
+                        while server.poll(&mut vm) {}
+                        let _ = reply.send(());
+                    }
+                    Ok(VmCmd::EvalIn(module, code, reply)) => {
+                        vm.eval_in(module, "<test>", &code).expect("eval_in");
+                        let _ = reply.send(());
+                    }
+                    Ok(VmCmd::CheckHealthy(reply)) => {
+                        let _ = reply.send(vm.poisoned().map(str::to_string));
+                    }
+                    Ok(VmCmd::Stop) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                }
+            }
+        });
+        let port = port_rx.recv().unwrap();
+        Self { port, cmd_tx, vm_thread: Some(vm_thread) }
+    }
+
+    fn stage_and_publish(&self, path: &std::path::Path) -> (u32, u32, usize) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.cmd_tx.send(VmCmd::StageAndPublish(path.to_path_buf(), tx)).unwrap();
+        rx.recv().unwrap()
+    }
+
+    fn set_default_module(&self, module: u32) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.cmd_tx.send(VmCmd::SetDefaultModule(module, tx)).unwrap();
+        rx.recv().unwrap();
+    }
+
+    fn retire(&self, generation: u32) -> usize {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.cmd_tx.send(VmCmd::Retire(generation, tx)).unwrap();
+        rx.recv().unwrap()
+    }
+
+    fn collect(&self) -> usize {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.cmd_tx.send(VmCmd::Collect(tx)).unwrap();
+        rx.recv().unwrap()
+    }
+
+    fn set_paused(&self, paused: bool) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.cmd_tx.send(VmCmd::PollPaused(paused, tx)).unwrap();
+        rx.recv().unwrap();
+    }
+
+    fn wait_wake_and_poll(&self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.cmd_tx.send(VmCmd::WaitWakeAndPoll(tx)).unwrap();
+        rx.recv().unwrap();
+    }
+
+    fn eval_in(&self, module: u32, code: &str) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.cmd_tx.send(VmCmd::EvalIn(module, code.to_string(), tx)).unwrap();
+        rx.recv().unwrap();
+    }
+
+    fn assert_healthy(&self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.cmd_tx.send(VmCmd::CheckHealthy(tx)).unwrap();
+        assert_eq!(rx.recv().unwrap(), None, "world should remain healthy");
+    }
+}
+
+impl Drop for ModuleHarness {
+    fn drop(&mut self) {
+        let _ = self.cmd_tx.send(VmCmd::Stop);
+        if let Some(handle) = self.vm_thread.take() {
+            handle.join().unwrap();
+        }
+    }
+}
+
+fn assert_stale_module(c: &mut Client, phase: &str) {
+    for req in [
+        vec![("op", B::str("techne-inspect")), ("code", B::str("tag"))],
+        vec![("op", B::str("eval")), ("code", B::str("tag"))],
+        vec![("op", B::str("completions")), ("prefix", B::str("ta"))],
+        vec![("op", B::str("info")), ("sym", B::str("tag"))],
+    ] {
+        let op = req[0].1.as_str().unwrap().to_string();
+        let r = c.request(req);
+        assert!(has_status(&r, "error") && has_status(&r, "namespace-not-found"), "{phase} {op}: {r:?}");
+        assert!(field(&r, "err").concat().contains("no longer live"), "{phase} {op}: {r:?}");
+        assert!(field(&r, "value").is_empty(), "{phase} {op}: {r:?}");
+    }
+}
+
+fn write_pkg(dir: &std::path::Path, name: &str, body: &str) -> (std::path::PathBuf, String) {
+    let pkg = dir.join(name);
+    std::fs::create_dir_all(&pkg).unwrap();
+    let main = pkg.join("main.scm");
+    std::fs::write(&main, body).unwrap();
+    let canonical = main.canonicalize().unwrap().to_string_lossy().into_owned();
+    (main, canonical)
+}
+
+#[test]
+fn retired_collected_or_reused_session_module_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a_main, a_name) = write_pkg(dir.path(), "pkg-a", "(define tag \"pkg-a\")\n");
+    let (b_main, b_name) = write_pkg(dir.path(), "pkg-b", "(define tag \"pkg-b\")\n");
+
+    let h = ModuleHarness::start();
+    let mut c = Client::connect_port(h.port);
+
+    // Stage pkg-a and select it as the session's module.
+    let (slot_a, gen_a, live_with_a) = h.stage_and_publish(&a_main);
+
+    let r = c.request(vec![("op", B::str("eval")), ("code", B::str("tag")), ("ns", B::str(&a_name))]);
+    assert_eq!((field(&r, "value"), field(&r, "ns")), (vec!["\"pkg-a\"".to_string()], vec![a_name]));
+    let r = c.request(vec![("op", B::str("techne-inspect")), ("code", B::str("tag"))]);
+    assert_eq!(field(&r, "value"), ["\"pkg-a\""], "{r:?}");
+
+    // Retired, before GC.
+    h.retire(gen_a);
+    assert_stale_module(&mut c, "retired");
+
+    // Collected (slot freed).
+    let live_after_gc = h.collect();
+    assert!(live_after_gc < live_with_a, "expected retired module slot to be reclaimed: {live_after_gc} vs {live_with_a}");
+    assert_stale_module(&mut c, "collected");
+
+    // Reused by a brand-new module occupying the exact same slot.
+    let (slot_b, _gen_b, _live_with_b) = h.stage_and_publish(&b_main);
+    assert_eq!(slot_b, slot_a, "expected pkg-b to reuse freed slot {slot_a}");
+    assert_stale_module(&mut c, "slot-reused");
+
+    // Explicitly selecting pkg-b recovers cleanly and sees pkg-b.
+    let r = c.request(vec![("op", B::str("eval")), ("code", B::str("tag")), ("ns", B::str(&b_name))]);
+    assert_eq!((field(&r, "value"), field(&r, "ns")), (vec!["\"pkg-b\"".to_string()], vec![b_name]));
+    let r = c.request(vec![("op", B::str("techne-inspect")), ("code", B::str("tag"))]);
+    assert_eq!(field(&r, "value"), ["\"pkg-b\""], "{r:?}");
+
+    h.assert_healthy();
+}
+
+#[test]
+fn retired_collected_or_reused_default_module_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a_main, _a_name) = write_pkg(dir.path(), "pkg-a", "(define tag \"pkg-a\")\n");
+    let (b_main, _b_name) = write_pkg(dir.path(), "pkg-b", "(define tag \"pkg-b\")\n");
+
+    let h = ModuleHarness::start();
+    let (slot_a, gen_a, live_with_a) = h.stage_and_publish(&a_main);
+    h.set_default_module(slot_a);
+
+    let mut initial = Client::connect_port(h.port);
+    let r = initial.eval("tag");
+    assert_eq!(field(&r, "value"), ["\"pkg-a\""], "{r:?}");
+
+    h.retire(gen_a);
+    let mut retired = Client::connect_port(h.port);
+    assert_stale_module(&mut retired, "default-retired");
+
+    let live_after_gc = h.collect();
+    assert!(live_after_gc < live_with_a, "expected retired default module slot to be reclaimed: {live_after_gc} vs {live_with_a}");
+    let mut collected = Client::connect_port(h.port);
+    assert_stale_module(&mut collected, "default-collected");
+
+    let (slot_b, _gen_b, _live_with_b) = h.stage_and_publish(&b_main);
+    assert_eq!(slot_b, slot_a, "expected pkg-b to reuse freed slot {slot_a}");
+    let mut reused = Client::connect_port(h.port);
+    assert_stale_module(&mut reused, "default-reused");
+
+    h.assert_healthy();
+}
+
+#[test]
+fn module_retired_between_admission_and_start_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a_main, a_name) = write_pkg(dir.path(), "pkg-a", "(define tag \"pkg-a\")\n");
+    let (b_main, _b_name) = write_pkg(dir.path(), "pkg-b", "(define tag \"pkg-b\")\n");
+
+    let h = ModuleHarness::start();
+    let (slot_a, gen_a, live_with_a) = h.stage_and_publish(&a_main);
+    let mut c = Client::connect_port(h.port);
+
+    // Pause the VM loop after selecting pkg-a so the next eval is admitted by
+    // poll() without running its first task step yet.
+    let r = c.request(vec![("op", B::str("eval")), ("code", B::str("tag")), ("ns", B::str(&a_name))]);
+    assert_eq!(field(&r, "value"), ["\"pkg-a\""], "{r:?}");
+
+    h.set_paused(true);
+    let id = c.send(vec![("op", B::str("eval")), ("code", B::str("tag"))]);
+    h.wait_wake_and_poll();
+
+    // Retire, collect, and reuse pkg-a's slot before the admitted task runs.
+    h.retire(gen_a);
+    let live_after_gc = h.collect();
+    assert!(live_after_gc < live_with_a, "expected retired module slot to be reclaimed: {live_after_gc} vs {live_with_a}");
+    let (slot_b, _gen_b, _live_with_b) = h.stage_and_publish(&b_main);
+    assert_eq!(slot_b, slot_a, "expected pkg-b to reuse freed slot {slot_a}");
+
+    h.set_paused(false);
+    let r = c.until_done(&id);
+    assert!(has_status(&r, "error") && has_status(&r, "namespace-not-found"), "{r:?}");
+    assert!(field(&r, "err").concat().contains("no longer live"), "{r:?}");
+    assert!(field(&r, "value").is_empty(), "{r:?}");
+
+    h.assert_healthy();
+}
+
+#[test]
+fn module_retired_mid_eval_keeps_session_stale_and_in_module_switches() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a_main, a_name) = write_pkg(dir.path(), "pkg-a", "(define tag \"pkg-a-v1\")\n(define ch (make-channel 1))\n");
+    let (b_main, b_name) = write_pkg(dir.path(), "pkg-b", "(define tag \"pkg-b\")\n");
+
+    let h = ModuleHarness::start();
+    let (slot_a, gen_a, _live_with_a) = h.stage_and_publish(&a_main);
+    let (_slot_b, _gen_b, _live_with_b) = h.stage_and_publish(&b_main);
+    let mut c = Client::connect_port(h.port);
+
+    let r = c.request(vec![("op", B::str("eval")), ("code", B::str("tag")), ("ns", B::str(&a_name))]);
+    assert_eq!(field(&r, "value"), ["\"pkg-a-v1\""], "{r:?}");
+
+    // Start an eval that blocks in pkg-a v1.
+    let id = c.send(vec![("op", B::str("eval")), ("code", B::str("(begin (display \"ready\") (channel-recv ch) tag)"))]);
+    loop {
+        let msg = c.next_for(&id);
+        if msg.get("out").and_then(B::as_str) == Some("ready") {
+            break;
+        }
+    }
+
+    // Retire v1 and publish v2 under the exact same canonical path name while
+    // the eval is still running in v1.
+    h.retire(gen_a);
+    std::fs::write(&a_main, "(define tag \"pkg-a-v2\")\n").unwrap();
+    let (slot_a2, _gen_a2, _live_with_a2) = h.stage_and_publish(&a_main);
+    assert_ne!(slot_a2, slot_a, "v2 must occupy a different slot while v1 is pinned");
+
+    // Unblock v1 and verify the in-flight eval completes with v1's binding.
+    h.eval_in(slot_a, "(channel-send ch 'go)");
+    let r = c.until_done(&id);
+    assert_eq!(field(&r, "value"), ["\"pkg-a-v1\""], "{r:?}");
+
+    // The session must remain stale rather than silently switching to v2 or user.
+    assert_stale_module(&mut c, "mid-eval-retired");
+
+    // Explicitly switching with (in-module ...) inside an eval updates the session.
+    let switch_code = format!("(in-module \"{b_name}\")");
+    let r = c.request(vec![("op", B::str("eval")), ("code", B::str(&switch_code)), ("ns", B::str(&a_name))]);
+    assert!(has_status(&r, "done") && !has_status(&r, "error"), "{r:?}");
+    let r = c.eval("tag");
+    assert_eq!((field(&r, "value"), field(&r, "ns")), (vec!["\"pkg-b\"".to_string()], vec![b_name]), "{r:?}");
+
+    h.assert_healthy();
 }

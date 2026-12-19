@@ -78,7 +78,7 @@ use techne_vm::{
     complete,
     heap::Kind,
     tasks::{Progress, TaskId},
-    vm::{Capability, Error, ExecId, Grants, InterruptHandle, ROOT_MODULE, Stop, USER_MODULE, Vm},
+    vm::{Capability, Error, ExecId, Grants, InterruptHandle, ModuleRef, ROOT_MODULE, Stop, USER_MODULE, Vm},
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -107,27 +107,27 @@ const LISP: &str = r#"
   ;; for, 2 on every error. A `retry` restart evaluates the input again
   ;; (after a redefinition, say).
   (parameterize ((current-output-port port))
-    (%nrepl-in-module module)
-    (let* ((trace '())
-           (result
-            (let again ()
-              (guard (e (#t (set! *e e) (list 'error e)))
-                (restart-case
-                 (let* ((mine (car (compute-restarts)))
-                        (v (with-exception-handler
-                            (lambda (c)
-                              (set! trace (%nrepl-backtrace))
-                              (if (and (not (%nrepl-interrupt? c))
-                                       (or (= debug 2)
-                                           (and (= debug 1) (not (eq? (car (compute-restarts)) mine)))))
-                                  (%nrepl-debug key c mine trace)
-                                  (raise c)))
-                            (lambda () (%eval-forms (%read-forms source module name))))))
-                   (unless (eq? v (if #f #f))
-                     (set! *3 *2) (set! *2 *1) (set! *1 v))
-                   (list 'ok v))
-                 (retry () (again)))))))
-      (%nrepl-done key result trace (current-module)))))
+    (when (%nrepl-in-module key)
+      (let* ((trace '())
+             (result
+              (let again ()
+                (guard (e (#t (set! *e e) (list 'error e)))
+                  (restart-case
+                   (let* ((mine (car (compute-restarts)))
+                          (v (with-exception-handler
+                              (lambda (c)
+                                (set! trace (%nrepl-backtrace))
+                                (if (and (not (%nrepl-interrupt? c))
+                                         (or (= debug 2)
+                                             (and (= debug 1) (not (eq? (car (compute-restarts)) mine)))))
+                                    (%nrepl-debug key c mine trace)
+                                    (raise c)))
+                              (lambda () (%eval-forms (%read-forms source module name))))))
+                     (unless (eq? v (if #f #f))
+                       (set! *3 *2) (set! *2 *1) (set! *1 v))
+                     (list 'ok v))
+                   (retry () (again)))))))
+        (%nrepl-done key result trace (current-module))))))
 
 ;; The debugger: the evaluation's task waits for the client's choice, a
 ;; restart (index . arguments source) or `abort`, on a channel of its own.
@@ -336,6 +336,16 @@ struct External {
 struct Evaluation {
     reply: Reply,
     task: TaskId,
+    /// The exact module instance captured when the evaluation was admitted.
+    module: ModuleRef,
+}
+
+/// A session's saved module state.
+#[derive(Clone, Copy)]
+enum SessionModule {
+    Live(ModuleRef),
+    /// The module retired while an evaluation ran in it.
+    Retired,
 }
 
 use crate::lock;
@@ -366,22 +376,31 @@ struct State {
     /// The evaluation of each debugger, by id, from its id's making to its
     /// end: closed with it if its task ends without closing it (killed).
     debugger_evals: RefCell<HashMap<u64, u64>>,
-    /// Each session's current module.
-    modules: RefCell<HashMap<Option<String>, u32>>,
+    /// Each session's current module instance.
+    modules: RefCell<HashMap<Option<String>, SessionModule>>,
     /// The debuggers of tasks no evaluation waits for, by id: the
     /// subscription told, and the task, closed with it if it ends without
     /// closing it (killed).
     external: RefCell<HashMap<u64, External>>,
     /// A new session's module (`Server::set_module`).
-    default_module: std::cell::Cell<u32>,
+    default_module: std::cell::Cell<Option<ModuleRef>>,
     /// Why the world is retired (poisoned), once it is: what is asked
     /// from then on fails, and no Lisp runs.
     retired: RefCell<Option<String>>,
 }
 
 impl State {
-    fn session_module(&self, session: &Option<String>) -> u32 {
-        self.modules.borrow().get(session).copied().unwrap_or(self.default_module.get())
+    /// The session's current module slot, if that exact instance is still live.
+    fn session_module(&self, vm: &Vm, session: &Option<String>) -> Result<u32, Error> {
+        match self.modules.borrow().get(session).copied() {
+            Some(SessionModule::Live(saved)) => vm.resolve_module(saved).ok_or_else(|| Error::new("session module is no longer live")),
+            Some(SessionModule::Retired) => Err(Error::new("session module is no longer live")),
+            None => self
+                .default_module
+                .get()
+                .and_then(|default| vm.resolve_module(default))
+                .ok_or_else(|| Error::new("default module is no longer live")),
+        }
     }
 
     /// The module a request names with `ns` (loaded if needed), or else the
@@ -389,13 +408,16 @@ impl State {
     fn module(&self, vm: &mut Vm, ns: &Option<String>, session: &Option<String>) -> Result<u32, Error> {
         match ns {
             Some(ns) => vm.find_module(ns),
-            None => Ok(self.session_module(session)),
+            None => self.session_module(vm, session),
         }
     }
 
     /// Like `module`, for requests that must not load files.
-    fn loaded_module(&self, vm: &Vm, ns: &Option<String>, session: &Option<String>) -> u32 {
-        ns.as_deref().and_then(|ns| vm.loaded_module(ns)).unwrap_or_else(|| self.session_module(session))
+    fn loaded_module(&self, vm: &Vm, ns: &Option<String>, session: &Option<String>) -> Result<u32, Error> {
+        match ns.as_deref().and_then(|ns| vm.loaded_module(ns)) {
+            Some(m) => Ok(m),
+            None => self.session_module(vm, session),
+        }
     }
 }
 
@@ -426,6 +448,9 @@ fn start_eval(vm: &mut Vm, state: &Rc<State>, name: String, source: String, ns: 
         Ok(m) => m,
         Err(e) => return reply.error(&e.to_string(), &["namespace-not-found"]),
     };
+    let Some(module_ref) = vm.module_ref(module) else {
+        return reply.error("session module is no longer live", &["namespace-not-found"]);
+    };
     let key = state.shared.next.fetch_add(1, Ordering::Relaxed);
     let sink = reply.clone();
     let task = techne_vm::stdlib::make_output_port(vm, move |text| sink.send(vec![("out", B::str(text))])).and_then(|port| {
@@ -446,7 +471,7 @@ fn start_eval(vm: &mut Vm, state: &Rc<State>, name: String, source: String, ns: 
             let exec = vm.task_execution(&task).map(|e| (e, state.interrupt.clone()));
             let running = Running { session: reply.session.clone(), principal: reply.principal.clone(), id: reply.id.clone(), exec };
             lock(&state.shared.running).insert(key, running);
-            state.evals.borrow_mut().insert(key, Evaluation { reply, task });
+            state.evals.borrow_mut().insert(key, Evaluation { reply, task, module: module_ref });
         }
         Err(e) => reply.error(&e.to_string(), &[]),
     }
@@ -458,7 +483,7 @@ fn finish(vm: &mut Vm, state: &Rc<State>, key: u64, result: &Value, trace: &[Str
     let Some(eval) = state.evals.borrow_mut().remove(&key) else { return };
     lock(&state.shared.running).remove(&key);
     let reply = eval.reply;
-    let after = vm.loaded_module(module).unwrap_or(USER_MODULE);
+    let after = vm.module_ref(vm.current_module()).map_or(SessionModule::Retired, SessionModule::Live);
     state.modules.borrow_mut().insert(reply.session.clone(), after);
     let parts: Vec<Value> = vm.get(result).unwrap_or_default();
     match &parts[..] {
@@ -854,13 +879,19 @@ fn send_view(vm: &mut Vm, stack: &[Shown], reply: &Reply) {
 fn inspect(vm: &mut Vm, state: &Rc<State>, action: Inspect, reply: &Reply) {
     let key = reply.session.clone();
     match action {
-        Inspect::Code(code) => match vm.eval_in(state.session_module(&key), "<inspect>", &code) {
-            Ok(v) => {
-                let shown = show(vm, v);
-                state.inspectors.borrow_mut().insert(key.clone(), vec![shown]);
+        Inspect::Code(code) => {
+            let module = match state.session_module(vm, &key) {
+                Ok(m) => m,
+                Err(e) => return reply.error(&e.to_string(), &["namespace-not-found"]),
+            };
+            match vm.eval_in(module, "<inspect>", &code) {
+                Ok(v) => {
+                    let shown = show(vm, v);
+                    state.inspectors.borrow_mut().insert(key.clone(), vec![shown]);
+                }
+                Err(e) => return reply.error(&e.to_string(), &[]),
             }
-            Err(e) => return reply.error(&e.to_string(), &[]),
-        },
+        }
         Inspect::Condition(id) => match state.conditions.borrow().get(&id).cloned() {
             Some(c) => {
                 let shown = show(vm, c);
@@ -896,14 +927,14 @@ fn handle(vm: &mut Vm, state: &Rc<State>, job: Job) {
     match job {
         Job::Eval { name, source, ns, debug, reply } => start_eval(vm, state, name, source, ns, debug, reply),
         Job::Wake => {}
-        Job::Complete { prefix, ns, reply } => {
-            let module = state.loaded_module(vm, &ns, &reply.session);
-            complete(vm, module, &prefix, &reply)
-        }
-        Job::Info { sym, kind, ns, reply } => {
-            let module = state.loaded_module(vm, &ns, &reply.session);
-            info(vm, module, &sym, kind, &reply)
-        }
+        Job::Complete { prefix, ns, reply } => match state.loaded_module(vm, &ns, &reply.session) {
+            Ok(module) => complete(vm, module, &prefix, &reply),
+            Err(e) => reply.error(&e.to_string(), &["namespace-not-found"]),
+        },
+        Job::Info { sym, kind, ns, reply } => match state.loaded_module(vm, &ns, &reply.session) {
+            Ok(module) => info(vm, module, &sym, kind, &reply),
+            Err(e) => reply.error(&e.to_string(), &["namespace-not-found"]),
+        },
         Job::Inspect { action, reply } => inspect(vm, state, action, &reply),
         Job::CloseSession(s) => {
             let s = Some(s);
@@ -978,8 +1009,8 @@ impl Server {
     /// session has not changed module (`in-module`): `user` until then.
     /// A host serving a deployment gives the deployment's module, so that
     /// a definition sent from its file redefines what the file defined.
-    pub fn set_module(&self, module: u32) {
-        self.state.default_module.set(module);
+    pub fn set_module(&self, module: ModuleRef) {
+        self.state.default_module.set(Some(module));
     }
 
     /// The network side, to serve from another thread.
@@ -1059,7 +1090,7 @@ fn attach(vm: &mut Vm, shared: Arc<Shared>) -> Result<Rc<State>, Error> {
         conditions: RefCell::new(HashMap::new()),
         debugger_evals: RefCell::new(HashMap::new()),
         modules: RefCell::new(HashMap::new()),
-        default_module: std::cell::Cell::new(USER_MODULE),
+        default_module: std::cell::Cell::new(vm.module_ref(USER_MODULE)),
         external: RefCell::new(HashMap::new()),
         retired: RefCell::new(None),
     });
@@ -1102,6 +1133,9 @@ fn attach(vm: &mut Vm, shared: Arc<Shared>) -> Result<Rc<State>, Error> {
                     return Ok(Value::FALSE);
                 }
                 let (Some(reply), Some(task)) = (subscriber(&s.shared), vm.running_task()) else { return Ok(Value::FALSE) };
+                let Some(default) = s.default_module.get().and_then(|m| vm.resolve_module(m)) else {
+                    return Ok(Value::FALSE);
+                };
                 // Called from the handler: where the condition was raised.
                 let trace = user_backtrace(vm);
                 let exec = vm.task_execution(&task);
@@ -1109,22 +1143,37 @@ fn attach(vm: &mut Vm, shared: Arc<Shared>) -> Result<Rc<State>, Error> {
                 if !debug_open_for(vm, &s, &reply, id as u64, c, &restarts, &trace)? {
                     return Ok(Value::FALSE);
                 }
-                let module = vm.module_name(s.default_module.get());
+                let module = vm.module_name(default);
                 vm.make_string(&module)
             };
     }
     let s = state.clone();
+    let s_in = state.clone();
     techne_vm::procedures! { vm;
         #[vm]
         "(%nrepl-debug-close key id)" => move |_vm: &mut Vm, key: i64, id: i64| { debug_close(&s, key as u64, id as u64); };
         #[vm]
-        "(%nrepl-in-module name)" => |vm: &mut Vm, name: String| -> Result<(), Error> {
+        "(%nrepl-in-module key)" => move |vm: &mut Vm, key: i64| -> Result<bool, Error> {
             if vm.caller_source_name() != Some(INTERNAL) {
                 return Err(Error::new("%nrepl-in-module: restricted to nREPL"));
             }
-            let m = vm.find_module(&name)?;
-            vm.set_current_module(m);
-            Ok(())
+            let key = key as u64;
+            let Some(module_ref) = s_in.evals.borrow().get(&key).map(|e| e.module) else {
+                return Ok(false);
+            };
+            match vm.resolve_module(module_ref) {
+                Some(m) => {
+                    vm.set_current_module(m);
+                    Ok(true)
+                }
+                None => {
+                    if let Some(eval) = s_in.evals.borrow_mut().remove(&key) {
+                        lock(&s_in.shared.running).remove(&key);
+                        eval.reply.error("session module is no longer live", &["namespace-not-found"]);
+                    }
+                    Ok(false)
+                }
+            }
         };
         #[vm]
         "(%nrepl-eval-in module name source)" => |vm: &mut Vm, module: String, name: String, source: String| -> Result<Value, Error> {

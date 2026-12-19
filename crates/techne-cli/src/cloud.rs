@@ -1144,7 +1144,7 @@ impl techne_host::worker::Dev for DevWorker {
             let (installed, waker) = (server.clone(), host.waker());
             let id = host.attach_debug(name, move |vm| {
                 let server = Server::install(vm, waker)?;
-                if let Some(module) = vm.loaded_module(&entry) {
+                if let Some(module) = vm.loaded_module(&entry).and_then(|m| vm.module_ref(m)) {
                     server.set_module(module);
                 }
                 // A failing request routed there breaks into the
@@ -1220,7 +1220,7 @@ impl DevRepl {
                 return;
             }
         };
-        if let Some(module) = vm.loaded_module(&self.entry) {
+        if let Some(module) = vm.loaded_module(&self.entry).and_then(|m| vm.module_ref(m)) {
             server.set_module(module);
         }
         // A failing request breaks into the subscribed client's debugger.
