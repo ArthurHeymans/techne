@@ -80,13 +80,29 @@ impl Gen {
         let word_bytes = b.ins().band_imm_s(len, -8);
         let at = b.declare_var(I64);
         b.def_var(at, zero);
-        // Copy 8 bytes at a time while at least 8 bytes remain.
+        // Copy 8 bytes at a time while at least 8 bytes remain; for 4..=7
+        // bytes, use two overlapping unaligned 4-byte copies so short prefixes
+        // avoid the byte tail loop while preserving zero padding past `len`.
         let wtest = b.create_block();
         let wbody = b.create_block();
+        let short_check = b.create_block();
+        let short4 = b.create_block();
         let btest = b.create_block();
         let bbody = b.create_block();
         let done = b.create_block();
-        b.ins().jump(wtest, &[]);
+        b.ins().brif(word_bytes, wtest, &[], short_check, &[]);
+        b.switch_to_block(short_check);
+        let has4 = b.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, len, 4);
+        b.ins().brif(has4, short4, &[], btest, &[]);
+        b.switch_to_block(short4);
+        let lo = b.ins().load(I32, unaligned_flags(), src_base, 0);
+        b.ins().store(unaligned_flags(), lo, dst_base, 0);
+        let tail_off = b.ins().iadd_imm_s(len, -4);
+        let sp = b.ins().iadd(src_base, tail_off);
+        let dp = b.ins().iadd(dst_base, tail_off);
+        let hi = b.ins().load(I32, unaligned_flags(), sp, 0);
+        b.ins().store(unaligned_flags(), hi, dp, 0);
+        b.ins().jump(done, &[]);
         b.switch_to_block(wtest);
         let i = b.use_var(at);
         let more_w = b.ins().icmp(IntCC::UnsignedLessThan, i, word_bytes);
@@ -99,7 +115,7 @@ impl Gen {
         let next_w = b.ins().iadd_imm_s(i, 8);
         b.def_var(at, next_w);
         b.ins().jump(wtest, &[]);
-        // Copy remaining 0..7 bytes.
+        // Copy remaining 0..7 bytes (0..3 when entering from short_check).
         b.switch_to_block(btest);
         let i = b.use_var(at);
         let more_b = b.ins().icmp(IntCC::UnsignedLessThan, i, len);

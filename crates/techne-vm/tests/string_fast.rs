@@ -79,6 +79,30 @@ fn ranges_and_equalities_have_an_independent_ascii_oracle() {
 }
 
 #[test]
+fn short_substrings_match_oracle_at_every_alignment() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("substring-align.scm");
+    let src = "0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut source = PRELUDE.to_string();
+    let mut expected = String::new();
+    for a in 0..8 {
+        for len in 0..=17 {
+            let z = a + len;
+            let want = &src[a..z];
+            source.push_str(&format!("(let ((t (cut {src:?} {a} {z}))) (write (list t (same t {want:?}))) (newline))\n"));
+            expected.push_str(&format!("({want:?} #t)\n"));
+        }
+    }
+    fs::write(&path, source).unwrap();
+    for (jit, enabled, stress) in [("0", Some(false), false), ("20", Some(true), false), ("20", Some(true), true)] {
+        let out = run(&path, jit, enabled, stress, false);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.stdout, expected.as_bytes());
+        assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+#[test]
 fn strings_keep_unicode_redirects_fresh_identity_errors_and_gc() {
     let cases = [
         r#"(write (list (cut "aλ🦀z" 1 3) (same "λ🦀" "λ🦀") (same "λ🦀" "λx") (at "aλ🦀z" 2)))"#,
