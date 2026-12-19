@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797696807635,
+  "lastUpdate": 1797696809415,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -82832,6 +82832,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 434683247,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 116282,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "cac475c2a7deb21e899645076b9da7a664896739",
+          "message": "Merge pull request #522 from ArthurHeymans/lisp/bencode\n\nlisp: add (techne bencode) codec for Scheme-first nREPL",
+          "timestamp": "2026-12-19T16:56:16+01:00",
+          "tree_id": "cf1ec02c582240125084326c7a76d12373fb95b7",
+          "url": "https://github.com/ArthurHeymans/techne/commit/cac475c2a7deb21e899645076b9da7a664896739"
+        },
+        "date": 1797696809317,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 501502551,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 434684174,
             "unit": "instructions"
           },
           {
