@@ -47,6 +47,10 @@ use std::{
 
 use super::Budget;
 
+#[path = "spans.rs"]
+mod spans;
+use spans::{PAGE, START, SpanMap, Spans};
+
 /// Offset bits: 4 GiB of address space for each world, whose heap is in a
 /// cage of its own (`Cage::new`; V8's pointer compression cage is as
 /// large). Smaller where the cage is
@@ -67,9 +71,6 @@ pub(crate) const TAIL: usize = 1 << 20;
 pub(crate) const MASK: usize = SIZE - 1;
 /// The offset bits of a word's address: aligned whatever the value.
 const WORD: usize = MASK & !7;
-const PAGE: usize = 4096;
-/// Spans start here: no object is at the base.
-const START: usize = 64 << 10;
 
 /// The bytes of a cage its heap may use: `SIZE`, or less as
 /// `TECHNE_CAGE_MB` says (read once for the process), but no less than
@@ -120,16 +121,7 @@ thread_local! {
 /// its tail after it.
 pub(crate) struct Cage {
     base: NonNull<u8>,
-    spans: RefCell<Spans>,
-}
-
-trait SpanMap: Default {
-    fn first_fit(&self, len: usize) -> Option<(usize, usize)>;
-    fn prev_before(&self, off: usize) -> Option<(usize, usize)>;
-    fn insert_span(&mut self, off: usize, len: usize);
-    fn remove_span(&mut self, off: usize) -> Option<usize>;
-    fn max_len(&self) -> usize;
-    fn sum_len(&self) -> usize;
+    spans: RefCell<Spans<BTreeMap<usize, usize>>>,
 }
 
 impl SpanMap for BTreeMap<usize, usize> {
@@ -155,77 +147,6 @@ impl SpanMap for BTreeMap<usize, usize> {
 
     fn sum_len(&self) -> usize {
         self.values().sum()
-    }
-}
-
-struct Spans<M = BTreeMap<usize, usize>> {
-    /// Everything from here on is untouched.
-    top: usize,
-    /// Free spans below `top` by offset, none adjacent to another or to `top`.
-    free: M,
-    /// Their bytes.
-    free_bytes: usize,
-}
-
-impl<M: SpanMap> Spans<M> {
-    fn new() -> Self {
-        Spans { top: START, free: M::default(), free_bytes: 0 }
-    }
-
-    fn largest(&self, cap: usize) -> usize {
-        let rest = cap - self.top;
-        // No free span is larger than all of them together.
-        if rest >= self.free_bytes { rest } else { self.free.max_len().max(rest) }
-    }
-
-    fn used(&self) -> usize {
-        debug_assert_eq!(self.free_bytes, self.free.sum_len());
-        self.top - START - self.free_bytes
-    }
-
-    fn alloc_offset(&mut self, len: usize, cap: usize) -> Option<usize> {
-        let len = len.next_multiple_of(PAGE);
-        let fit = self.free.first_fit(len);
-        let off = match fit {
-            Some((o, l)) => {
-                self.free.remove_span(o);
-                if l > len {
-                    self.free.insert_span(o + len, l - len);
-                }
-                self.free_bytes -= len;
-                o
-            }
-            None => {
-                let o = self.top;
-                if cap - o < len {
-                    return None;
-                }
-                self.top = o + len;
-                o
-            }
-        };
-        Some(off)
-    }
-
-    fn free_offset(&mut self, mut off: usize, len: usize) {
-        let mut len = len.next_multiple_of(PAGE);
-        // Counted free again as it merges; what reaches `top` is not.
-        self.free_bytes += len;
-        if let Some(l) = self.free.remove_span(off + len) {
-            len += l;
-        }
-        if let Some((o, l)) = self.free.prev_before(off)
-            && o + l == off
-        {
-            self.free.remove_span(o);
-            (off, len) = (o, len + l);
-        }
-        if off + len == self.top {
-            self.top = off;
-            self.free_bytes -= len;
-        } else {
-            self.free.insert_span(off, len);
-        }
     }
 }
 

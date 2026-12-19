@@ -1,13 +1,16 @@
-//! Unbounded Verus verification of `Spans<M>` from `crates/techne-vm/src/alloc/cage.rs`.
+//! Unbounded Verus verification of `Spans<M>` from `crates/techne-vm/src/alloc/spans.rs`
+//! (used by `crates/techne-vm/src/alloc/cage.rs`).
 //!
-//! Why this file mirrors `Spans` instead of `#[path]`-including `cage.rs`:
-//! `cage.rs` mixes `Spans` with `thread_local!`, `OnceLock`, `Mutex`, `RefCell`, `Rc`,
-//! unstable `std::alloc::Allocator`, `BTreeMap`, Rust 2024 `if let ... &&` let-chains,
-//! `crate::reader::Symbols`, and `unsafe` mmap code, none of which Verus accepts directly.
-//! The exec code below mirrors `cage.rs`'s constants, `SpanMap` trait operations, and
-//! `Spans::{new, largest, used, alloc_offset, free_offset}` logic without modifying
-//! `cage.rs`. Follow-up: extract `SpanMap` + `Spans` into a pure module so Verus can
-//! verify the production file directly.
+//! Single source of truth: `next_multiple_of_page`, `plan_alloc`, and `plan_free`
+//! verify the exact production bodies from `crates/techne-vm/src/alloc/spans/*.rs`
+//! via `include!` inside `verus! { ... }` (Verus ignores module-level `include!`,
+//! so only function bodies can be included directly without adding `vstd` to Cargo).
+//! Outside `verus!`, `mod _prod_sync` checks that `PAGE`, `START`, `AllocPlan`, and
+//! `FreePlan` match `crates/techne-vm/src/alloc/spans.rs` at compile time.
+//!
+//! Still mirrored here: `SortedSpanMap` (unbounded sorted-`Vec` stand-in for
+//! `BTreeMap<usize, usize>` in `cage.rs`), plus the thin `Spans` wrapper methods
+//! (`new`, `largest`, `used`, `alloc_offset`, `free_offset`) carrying ghost `live` state.
 //!
 //! Precondition note: `free_offset`'s `len > 0`, `len <= usize::MAX - (PAGE - 1)`, and
 //! live-span membership (`old(self).live@.contains((off, round_up_page(len)))`)
@@ -170,7 +173,6 @@ proof fn lemma_disjoint_elem(s: Seq<(usize, usize)>, off: int, len: int, i: int)
 proof fn lemma_sum_nonneg(s: Seq<(usize, usize)>, i: int)
     requires
         0 <= i <= s.len(),
-        seq_wf(s),
     ensures
         seq_sum_from(s, i) >= 0,
     decreases s.len() - i
@@ -569,6 +571,18 @@ impl SortedSpanMap {
             assert(self.entries[pos as int] == (off, len));
             reveal(seq_wf);
             assert(seq_wf(self.entries@)) by {
+                assert forall|i: int| 0 <= i < self.entries.len() implies {
+                    let (oi, li) = (#[trigger] self.entries[i]);
+                    li > 0 && (oi as int) + (li as int) <= usize::MAX as int
+                } by {
+                    if i < pos as int {
+                        assert(self.entries[i] == old(self).entries[i]);
+                    } else if i == pos as int {
+                        assert(self.entries[i] == (off, len));
+                    } else {
+                        assert(self.entries[i] == old(self).entries[i - 1]);
+                    }
+                };
                 assert forall|i: int| 0 <= i < self.entries.len() - 1 implies {
                     let (oi, li) = (#[trigger] self.entries[i]);
                     let (oj, _lj) = self.entries[i + 1];
@@ -616,6 +630,21 @@ impl SortedSpanMap {
     }
 }
 
+pub struct AllocPlan {
+    pub off: usize,
+    pub top: usize,
+    pub free_bytes: usize,
+    pub remove: Option<usize>,
+    pub insert: Option<(usize, usize)>,
+}
+
+pub struct FreePlan {
+    pub top: usize,
+    pub free_bytes: usize,
+    pub remove_left: Option<usize>,
+    pub insert: Option<(usize, usize)>,
+}
+
 pub fn next_multiple_of_page(len: usize) -> (r: usize)
     requires
         len <= usize::MAX - (PAGE - 1),
@@ -625,12 +654,109 @@ pub fn next_multiple_of_page(len: usize) -> (r: usize)
         r >= len,
         r - len < PAGE,
 {
-    let rem = len % PAGE;
-    if rem == 0 {
-        len
-    } else {
-        len + (PAGE - rem)
-    }
+    include!("../../crates/techne-vm/src/alloc/spans/next_multiple_of_page.rs")
+}
+
+pub fn plan_alloc(fit: Option<(usize, usize)>, top: usize, free_bytes: usize, len: usize, cap: usize) -> (res: Option<AllocPlan>)
+    requires
+        top <= cap,
+        match fit {
+            Some((o, l)) => l >= len && (o as int) + (len as int) <= usize::MAX as int && len <= free_bytes,
+            None => true,
+        },
+    ensures
+        match fit {
+            Some((o, l)) => match res {
+                Some(plan) => {
+                    &&& plan.off == o
+                    &&& plan.top == top
+                    &&& plan.free_bytes == free_bytes - len
+                    &&& plan.remove == Some(o)
+                    &&& (l > len ==> plan.insert == Some(((o + len) as usize, (l - len) as usize)))
+                    &&& (l == len ==> plan.insert.is_none())
+                }
+                None => false,
+            },
+            None => {
+                if cap - top < len {
+                    res.is_none()
+                } else {
+                    match res {
+                        Some(plan) => {
+                            &&& plan.off == top
+                            &&& plan.top == top + len
+                            &&& plan.free_bytes == free_bytes
+                            &&& plan.remove.is_none()
+                            &&& plan.insert.is_none()
+                        }
+                        None => false,
+                    }
+                }
+            }
+        },
+{
+    include!("../../crates/techne-vm/src/alloc/spans/plan_alloc.rs")
+}
+
+pub fn plan_free(
+    top: usize,
+    free_bytes: usize,
+    mut off: usize,
+    mut len: usize,
+    right: Option<usize>,
+    prev: Option<(usize, usize)>,
+) -> (res: FreePlan)
+    requires
+        (free_bytes as int) + (len as int) <= usize::MAX as int,
+        (off as int) + (len as int) <= top as int,
+        match right {
+            Some(rl) => (off as int) + (len as int) + (rl as int) <= top as int,
+            None => true,
+        },
+        match prev {
+            Some((po, pl)) => (po as int) + (pl as int) <= usize::MAX as int,
+            None => true,
+        },
+        ({
+            let right_l: int = match right { Some(rl) => rl as int, None => 0 };
+            let left_l: int = match prev {
+                Some((po, pl)) if (po as int) + (pl as int) == off as int => pl as int,
+                _ => 0,
+            };
+            (len as int) + right_l + left_l <= (free_bytes as int) + (len as int)
+        }),
+    ensures
+        ({
+            let right_l: int = match right { Some(rl) => rl as int, None => 0 };
+            let merged_left = match prev {
+                Some((po, pl)) => (po as int) + (pl as int) == off as int,
+                None => false,
+            };
+            let left_o: int = match prev {
+                Some((po, pl)) if (po as int) + (pl as int) == off as int => po as int,
+                _ => off as int,
+            };
+            let left_l: int = match prev {
+                Some((po, pl)) if (po as int) + (pl as int) == off as int => pl as int,
+                _ => 0,
+            };
+            let merged_len: int = (len as int) + right_l + left_l;
+            let new_fb_pre: int = (free_bytes as int) + (len as int);
+            &&& (merged_left ==> res.remove_left == Some(left_o as usize))
+            &&& (!merged_left ==> res.remove_left.is_none())
+            &&& (left_o + merged_len == top as int ==> {
+                &&& res.top as int == left_o
+                &&& res.free_bytes as int == new_fb_pre - merged_len
+                &&& res.insert.is_none()
+            })
+            &&& (left_o + merged_len != top as int ==> {
+                &&& res.top == top
+                &&& res.free_bytes as int == new_fb_pre
+                &&& res.insert == Some((left_o as usize, merged_len as usize))
+            })
+        }),
+{
+    include!("../../crates/techne-vm/src/alloc/spans/plan_free.rs")
 }
 
 pub open spec fn in_span(span: (usize, usize), x: int) -> bool {
@@ -2126,97 +2252,110 @@ impl Spans {
     {
         let len = next_multiple_of_page(len);
         let fit = self.free.first_fit(len);
-        let off = match fit {
-            Some((o, l)) => {
-                let ghost old_s = self.free.entries@;
-                let ghost old_live = self.live@;
-                let ghost idx = choose|i: int| 0 <= i < old_s.len() && (#[trigger] old_s[i]) == (o, l);
-                proof {
+        let ghost old_s = self.free.entries@;
+        let ghost old_live = self.live@;
+        proof {
+            match fit {
+                Some((o, l)) => {
+                    let idx = choose|i: int| 0 <= i < old_s.len() && (#[trigger] old_s[i]) == (o, l);
                     lemma_largest_bounds_exact(self, cap);
                     lemma_max_ge_each(old_s, 0, idx);
                     lemma_bounded_elem(old_s, self.top as int, idx);
+                    lemma_sum_nonneg(old_s, 0);
                     lemma_alloc_split_proof(old_s, idx, o, l, len, self.top as int);
                 }
-                let removed = self.free.remove_span(o);
-                proof {
-                    match removed {
-                        Some(rl) => {
-                            let r_idx = choose|i: int|
-                                0 <= i < old_s.len()
-                                && (#[trigger] old_s[i]) == (o, rl)
-                                && self.free.entries@ == old_s.remove(i);
-                            lemma_wf_unique_off(old_s, r_idx, idx);
-                            assert(r_idx == idx);
-                            assert(rl == l);
-                        }
-                        None => {
-                            assert(old_s[idx].0 != o);
-                            assert(false);
-                        }
-                    }
-                    assert(removed == Some(l));
-                    assert(self.free.entries@ == old_s.remove(idx));
-                }
-                if l > len {
-                    let rem_off = o + len;
-                    let rem_len = l - len;
-                    let ghost pre_ins = self.free.entries@;
-                    self.free.insert_span(rem_off, rem_len);
-                    proof {
-                        let ins_idx = choose|m: int|
-                            0 <= m <= pre_ins.len()
-                            && self.free.entries.len() == pre_ins.len() + 1
-                            && (#[trigger] self.free.entries[m]) == (rem_off, rem_len)
-                            && self.free.entries@ == pre_ins.insert(m, (rem_off, rem_len));
-                        assert(pre_ins == old_s.remove(idx));
-                        lemma_insert_preserves_bounded(old_s.remove(idx), ins_idx, (rem_off, rem_len), self.top as int);
-                        lemma_alloc_split_disjoint_after_insert(old_s, idx, ins_idx, o, l, len);
-                        if len == 0 {
-                            lemma_alloc_zero_reinsert(old_s, self.free.entries@, idx, ins_idx, o, l);
-                        } else {
-                            lemma_alloc_split_partition(old_live, old_s, self.free.entries@, self.top as int, idx, ins_idx, o, l, len);
-                            lemma_live_sum_insert(old_live, (o, len));
-                            self.live = Ghost(old_live.insert((o, len)));
-                        }
-                    }
-                } else {
-                    proof {
-                        lemma_alloc_split_partition(old_live, old_s, self.free.entries@, self.top as int, idx, -1, o, l, len);
-                        lemma_live_sum_insert(old_live, (o, len));
-                        self.live = Ghost(old_live.insert((o, len)));
-                    }
-                }
-                self.free_bytes -= len;
-                o
-            }
-            None => {
-                proof {
+                None => {
                     if self.free.entries.len() > 0 {
                         lemma_max_witness(self.free.entries@, 0);
                     }
                 }
-                let o = self.top;
-                if cap - o < len {
-                    return None;
+            }
+        }
+        let plan = plan_alloc(fit, self.top, self.free_bytes, len, cap)?;
+        proof {
+            match fit {
+                Some((o, l)) => {
+                    let idx = choose|i: int| 0 <= i < old_s.len() && (#[trigger] old_s[i]) == (o, l);
+                    assert(plan.remove == Some(o));
                 }
-                let ghost old_live = self.live@;
-                proof {
-                    lemma_alloc_bump_post(self.free.entries@, o as int, len as int);
-                    if len > 0 {
-                        lemma_alloc_bump_partition(old_live, self.free.entries@, o, len);
-                        lemma_live_sum_insert(old_live, (o, len));
-                        self.live = Ghost(old_live.insert((o, len)));
+                None => {
+                    assert(plan.remove.is_none());
+                    assert(plan.insert.is_none());
+                }
+            }
+        }
+        if let Some(o) = plan.remove {
+            let removed = self.free.remove_span(o);
+            proof {
+                let (fit_off, fl) = fit.unwrap();
+                let idx = choose|i: int| 0 <= i < old_s.len() && (#[trigger] old_s[i]) == (fit_off, fl);
+                match removed {
+                    Some(rl) => {
+                        let r_idx = choose|i: int|
+                            0 <= i < old_s.len()
+                            && (#[trigger] old_s[i]) == (o, rl)
+                            && self.free.entries@ == old_s.remove(i);
+                        lemma_wf_unique_off(old_s, r_idx, idx);
+                        assert(r_idx == idx);
+                        assert(rl == fl);
+                    }
+                    None => {
+                        assert(old_s[idx].0 != o);
+                        assert(false);
                     }
                 }
-                self.top = o + len;
-                o
+                assert(self.free.entries@ == old_s.remove(idx));
             }
-        };
-        Some(off)
+        }
+        if let Some((rem_off, rem_len)) = plan.insert {
+            let ghost pre_ins = self.free.entries@;
+            self.free.insert_span(rem_off, rem_len);
+            proof {
+                let (fit_off, fl) = fit.unwrap();
+                let idx = choose|i: int| 0 <= i < old_s.len() && (#[trigger] old_s[i]) == (fit_off, fl);
+                let ins_idx = choose|m: int|
+                    0 <= m <= pre_ins.len()
+                    && self.free.entries.len() == pre_ins.len() + 1
+                    && (#[trigger] self.free.entries[m]) == (rem_off, rem_len)
+                    && self.free.entries@ == pre_ins.insert(m, (rem_off, rem_len));
+                assert(pre_ins == old_s.remove(idx));
+                lemma_insert_preserves_bounded(old_s.remove(idx), ins_idx, (rem_off, rem_len), self.top as int);
+                lemma_alloc_split_disjoint_after_insert(old_s, idx, ins_idx, fit_off, fl, len);
+                if len == 0 {
+                    lemma_alloc_zero_reinsert(old_s, self.free.entries@, idx, ins_idx, fit_off, fl);
+                } else {
+                    lemma_alloc_split_partition(old_live, old_s, self.free.entries@, self.top as int, idx, ins_idx, fit_off, fl, len);
+                    lemma_live_sum_insert(old_live, (fit_off, len));
+                    self.live = Ghost(old_live.insert((fit_off, len)));
+                }
+            }
+        } else {
+            proof {
+                match fit {
+                    Some((fit_off, fl)) => {
+                        let idx = choose|i: int| 0 <= i < old_s.len() && (#[trigger] old_s[i]) == (fit_off, fl);
+                        lemma_alloc_split_partition(old_live, old_s, self.free.entries@, self.top as int, idx, -1, fit_off, fl, len);
+                        lemma_live_sum_insert(old_live, (fit_off, len));
+                        self.live = Ghost(old_live.insert((fit_off, len)));
+                    }
+                    None => {
+                        lemma_alloc_bump_post(self.free.entries@, self.top as int, len as int);
+                        if len > 0 {
+                            lemma_alloc_bump_partition(old_live, self.free.entries@, self.top, len);
+                            lemma_live_sum_insert(old_live, (self.top, len));
+                            self.live = Ghost(old_live.insert((self.top, len)));
+                        }
+                    }
+                }
+            }
+        }
+        self.top = plan.top;
+        self.free_bytes = plan.free_bytes;
+        Some(plan.off)
     }
 
     #[verifier::rlimit(45)]
-    pub fn free_offset(&mut self, mut off: usize, len: usize, cap: usize)
+    pub fn free_offset(&mut self, off: usize, len: usize, cap: usize)
         requires
             old(self).inv(cap),
             len > 0,
@@ -2229,7 +2368,7 @@ impl Spans {
             (final(self).top as int) - (final(self).free_bytes as int)
                 == (old(self).top as int) - (old(self).free_bytes as int) - round_up_page(len as int),
     {
-        let mut len = next_multiple_of_page(len);
+        let len = next_multiple_of_page(len);
         let ghost orig_off = off;
         let ghost orig_len = len;
         let ghost orig_top = self.top as int;
@@ -2246,20 +2385,17 @@ impl Spans {
                 orig_len as int,
             );
         }
-        // Counted free again as it merges; what reaches `top` is not.
-        self.free_bytes += len;
 
         let right = self.free.remove_span(off + len);
         let ghost after_right = self.free.entries@;
         let ghost mut right_idx: int = -1;
-        if let Some(l) = right {
-            proof {
+        proof {
+            if let Some(l) = right {
                 right_idx = lemma_extract_removed(orig_s, after_right, (orig_off + orig_len) as usize, l);
                 lemma_bounded_elem(orig_s, self.top as int, right_idx);
                 assert((orig_off as int + orig_len as int) + (l as int) < self.top as int);
                 lemma_remove_preserves_bounded(orig_s, right_idx, self.top as int);
             }
-            len += l;
         }
 
         let prev = self.free.prev_before(off);
@@ -2271,35 +2407,47 @@ impl Spans {
             prev,
         );
         let ghost mut left_orig_idx: int = -1;
-
-        if let Some((o, l)) = prev {
-            proof {
+        proof {
+            lemma_sum_nonneg(after_right, 0);
+            if let Some((o, l)) = prev {
                 lemma_wf_elem(after_right, prev_ar_idx);
-            }
-            if o + l == off {
-                proof {
+                if (o as int) + (l as int) == off as int {
                     left_orig_idx = prev_orig_idx;
                     lemma_bounded_elem(after_right, self.top as int, prev_ar_idx);
                     lemma_remove_preserves_bounded(after_right, prev_ar_idx, self.top as int);
+                    lemma_sum_remove(after_right, prev_ar_idx);
+                    lemma_sum_nonneg(after_right.remove(prev_ar_idx), 0);
                 }
-                let removed_l = self.free.remove_span(o);
-                proof {
-                    match removed_l {
-                        Some(ll) => {
-                            lemma_extract_unique_removed(after_right, self.free.entries@, o, ll, prev_ar_idx, l);
-                        }
-                        None => {
-                            assert(after_right[prev_ar_idx].0 != o);
-                            assert(false);
-                        }
+            }
+        }
+
+        let plan = plan_free(self.top, self.free_bytes, off, len, right, prev);
+
+        if let Some(o) = plan.remove_left {
+            let removed_l = self.free.remove_span(o);
+            proof {
+                let (_, l) = prev.unwrap();
+                match removed_l {
+                    Some(ll) => {
+                        lemma_extract_unique_removed(after_right, self.free.entries@, o, ll, prev_ar_idx, l);
+                    }
+                    None => {
+                        assert(after_right[prev_ar_idx].0 != o);
+                        assert(false);
                     }
                 }
-                off = o;
-                len = len + l;
             }
         }
 
         let ghost trimmed_s = self.free.entries@;
+        let ghost merged_off: usize = match plan.insert {
+            Some((ins_off, _)) => ins_off,
+            None => plan.top,
+        };
+        let ghost merged_len: usize = match plan.insert {
+            Some((_, ins_len)) => ins_len,
+            None => (orig_top - (plan.top as int)) as usize,
+        };
         proof {
             lemma_free_map_back(orig_s, after_right, trimmed_s, right_idx, left_orig_idx, prev_ar_idx);
             lemma_free_nonadj_helper(
@@ -2307,8 +2455,8 @@ impl Spans {
                 orig_off as int,
                 orig_len as int,
                 trimmed_s,
-                off as int,
-                len as int,
+                merged_off as int,
+                merged_len as int,
                 right_idx,
                 left_orig_idx,
                 prev_orig_idx,
@@ -2317,9 +2465,31 @@ impl Spans {
             lemma_free_map_fwd_from_removes(orig_s, after_right, trimmed_s, right_idx, left_orig_idx, prev_ar_idx);
         }
 
-        if off + len == self.top {
+        if let Some((ins_off, ins_len)) = plan.insert {
+            self.free.insert_span(ins_off, ins_len);
             proof {
-                lemma_free_check_shrink(trimmed_s, off as int, len as int, self.top as int);
+                lemma_extract_inserted_bounded(trimmed_s, self.free.entries@, ins_off, ins_len, self.top as int);
+                lemma_free_partition(
+                    orig_live,
+                    orig_s,
+                    trimmed_s,
+                    self.free.entries@,
+                    orig_top,
+                    orig_off,
+                    orig_len,
+                    merged_off,
+                    merged_len,
+                    right_idx,
+                    left_orig_idx,
+                    prev_ar_idx,
+                    false,
+                );
+                lemma_live_sum_remove(orig_live, (orig_off, orig_len));
+                self.live = Ghost(orig_live.remove((orig_off, orig_len)));
+            }
+        } else {
+            proof {
+                lemma_free_check_shrink(trimmed_s, merged_off as int, merged_len as int, self.top as int);
                 lemma_sum_nonneg(trimmed_s, 0);
                 lemma_free_partition(
                     orig_live,
@@ -2329,8 +2499,8 @@ impl Spans {
                     orig_top,
                     orig_off,
                     orig_len,
-                    off,
-                    len,
+                    merged_off,
+                    merged_len,
                     right_idx,
                     left_orig_idx,
                     prev_ar_idx,
@@ -2339,31 +2509,9 @@ impl Spans {
                 lemma_live_sum_remove(orig_live, (orig_off, orig_len));
                 self.live = Ghost(orig_live.remove((orig_off, orig_len)));
             }
-            self.top = off;
-            self.free_bytes -= len;
-        } else {
-            self.free.insert_span(off, len);
-            proof {
-                lemma_extract_inserted_bounded(trimmed_s, self.free.entries@, off, len, self.top as int);
-                lemma_free_partition(
-                    orig_live,
-                    orig_s,
-                    trimmed_s,
-                    self.free.entries@,
-                    orig_top,
-                    orig_off,
-                    orig_len,
-                    off,
-                    len,
-                    right_idx,
-                    left_orig_idx,
-                    prev_ar_idx,
-                    false,
-                );
-                lemma_live_sum_remove(orig_live, (orig_off, orig_len));
-                self.live = Ghost(orig_live.remove((orig_off, orig_len)));
-            }
         }
+        self.top = plan.top;
+        self.free_bytes = plan.free_bytes;
     }
 }
 
@@ -2386,5 +2534,25 @@ pub proof fn lemma_largest_bounds_exact(s: &Spans, cap: usize)
 }
 
 } // verus!
+
+#[allow(dead_code)]
+#[path = "../../crates/techne-vm/src/alloc/spans.rs"]
+mod _prod_spans;
+
+#[allow(dead_code)]
+mod _prod_sync {
+    use super::_prod_spans as prod;
+
+    const _: () = assert!(prod::PAGE == super::PAGE);
+    const _: () = assert!(prod::START == super::START);
+
+    fn _alloc_plan(p: prod::AllocPlan) -> super::AllocPlan {
+        super::AllocPlan { off: p.off, top: p.top, free_bytes: p.free_bytes, remove: p.remove, insert: p.insert }
+    }
+
+    fn _free_plan(p: prod::FreePlan) -> super::FreePlan {
+        super::FreePlan { top: p.top, free_bytes: p.free_bytes, remove_left: p.remove_left, insert: p.insert }
+    }
+}
 
 fn main() {}
