@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797696203652,
+  "lastUpdate": 1797696205435,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -82484,6 +82484,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 434693418,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 116282,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4eb292837195458a0f4d9f4830c1d3108ee7057a",
+          "message": "Merge pull request #519 from ArthurHeymans/node/nrepl-module-ref\n\ntechne-node: reject stale or reused nREPL session modules",
+          "timestamp": "2026-12-19T16:46:00+01:00",
+          "tree_id": "50d907444afb85763b4d39e1a3e7bbcb67f9e8ab",
+          "url": "https://github.com/ArthurHeymans/techne/commit/4eb292837195458a0f4d9f4830c1d3108ee7057a"
+        },
+        "date": 1797696205350,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 501500795,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 434683247,
             "unit": "instructions"
           },
           {
