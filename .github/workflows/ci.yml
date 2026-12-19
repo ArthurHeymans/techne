@@ -123,6 +123,50 @@ jobs:
             done
           '
 
+  # Bounded TLC model checks of the journal and module-retirement specs.
+  tlc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v32
+      - uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-tlc-${{ hashFiles('flake.nix', 'flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-tlc-
+      - run: |
+          nix shell --inputs-from . nixpkgs#tlaplus --command bash -euo pipefail -c '
+            metadir=$(mktemp -d)
+            trap '\''rm -rf "$metadir"'\'' EXIT
+            cd verify/models
+            for spec in "journal.cfg journal.tla" "journal_extended.cfg journal.tla" "retire_gen.cfg retire_gen.tla"; do
+              read -r cfg model <<< "$spec"
+              echo "=== $cfg ($model) ==="
+              tlc -cleanup -metadir "$metadir" -workers auto -config "$cfg" "$model"
+            done
+            echo "=== retire_gen_bug.cfg (retire_gen.tla, expect exit 12 + NoOrphanedGlobalForFreeModule) ==="
+            set +e
+            out=$(tlc -cleanup -metadir "$metadir" -workers auto -config retire_gen_bug.cfg retire_gen.tla 2>&1)
+            rc=$?
+            set -e
+            printf "%s\n" "$out"
+            if [ "$rc" -ne 12 ]; then
+              echo "expected exit code 12, got $rc" >&2
+              exit 1
+            fi
+            if ! grep -q "Invariant NoOrphanedGlobalForFreeModule is violated" <<< "$out"; then
+              echo "expected NoOrphanedGlobalForFreeModule violation" >&2
+              exit 1
+            fi
+          '
+
   # The flake's package: the binary finds its Lisp where it is installed.
   package:
     runs-on: ubuntu-24.04
