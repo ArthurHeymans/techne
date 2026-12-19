@@ -35,13 +35,74 @@ use techne_vm::{
 
 use crate::service::{Service, Snapshot};
 
+/// Identifier of a document grant; never reused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct GrantId(u64);
+
+impl GrantId {
+    fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+impl FromValue for GrantId {
+    fn from_arg(arg: Arg<'_>) -> Result<Self, Error> {
+        usize::from_arg(arg).map(|id| GrantId(id as u64))
+    }
+}
+
+impl IntoValue for GrantId {
+    fn into_value(self, vm: &mut Vm) -> Result<Value, Error> {
+        (self.0 as i64).into_value(vm)
+    }
+}
+
+/// Identifier of a proposal; never reused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ProposalId(u64);
+
+impl std::fmt::Display for ProposalId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl FromValue for ProposalId {
+    fn from_arg(arg: Arg<'_>) -> Result<Self, Error> {
+        usize::from_arg(arg).map(|id| ProposalId(id as u64))
+    }
+}
+
+impl IntoValue for ProposalId {
+    fn into_value(self, vm: &mut Vm) -> Result<Value, Error> {
+        (self.0 as i64).into_value(vm)
+    }
+}
+
 /// What a grant allows.
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Right {
     /// Snapshots of the text.
     Read,
-    /// Snapshots, and proposing changes.
-    Stage,
+    /// Snapshots, and proposing changes as `actor`.
+    Stage { actor: Actor },
+}
+
+/// How a decided proposal ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Applied,
+    Rejected,
+    Superseded,
+}
+
+impl Outcome {
+    fn as_str(self) -> &'static str {
+        match self {
+            Outcome::Applied => "applied",
+            Outcome::Rejected => "rejected",
+            Outcome::Superseded => "superseded",
+        }
+    }
 }
 
 struct Grant {
@@ -54,13 +115,12 @@ struct Grant {
     world: Arc<AtomicU64>,
     generation: u64,
     right: Right,
-    actor: Actor,
     revoked: bool,
 }
 
 impl Grant {
-    /// Whether it holds: not revoked, and its service runs the world it
-    /// was made to.
+    /// Whether this grant still has authority: not revoked, and its service
+    /// runs the world generation it was made to (does not check [`Right`]).
     fn holds(&self) -> bool {
         !self.revoked && self.world.load(Ordering::SeqCst) == self.generation
     }
@@ -71,7 +131,7 @@ impl Grant {
 enum Origin {
     /// A service, through its grant: the grant revoked, or its service's
     /// world ended, leaves the proposal revoked.
-    Grant(u64),
+    Grant(GrantId),
     /// A staged operation: there is no grant to revoke; the proposal is
     /// decided, or rejected when its operation's record is forgotten.
     Operation(OperationId),
@@ -81,7 +141,7 @@ impl Origin {
     /// Whether what made the proposal still stands.
     fn holds(&self, access: &Access) -> bool {
         match self {
-            Origin::Grant(id) => access.holds(*id),
+            Origin::Grant(id) => access.grant_holds(*id),
             Origin::Operation(_) => true,
         }
     }
@@ -105,11 +165,11 @@ const DECIDED: usize = 1024;
 #[derive(Default)]
 pub(crate) struct Access {
     next: u64,
-    grants: HashMap<u64, Grant>,
+    grants: HashMap<GrantId, Grant>,
     /// Those waiting; decided, a proposal goes, but for its state in
     /// `decided`, until later ones push it out.
-    proposals: BTreeMap<u64, Proposal>,
-    decided: VecDeque<(u64, &'static str)>,
+    proposals: BTreeMap<ProposalId, Proposal>,
+    decided: VecDeque<(ProposalId, Outcome)>,
 }
 
 pub(crate) type Shared = Rc<RefCell<Access>>;
@@ -120,9 +180,13 @@ impl Access {
         self.next
     }
 
+    fn fresh_proposal(&mut self) -> ProposalId {
+        ProposalId(self.fresh())
+    }
+
     /// Grant `id` as `service`, the one it was made to, holds it now:
     /// neither revoked nor made to an earlier world of it.
-    fn held(&self, id: u64, service: &Service) -> Result<&Grant, String> {
+    fn held(&self, id: GrantId, service: &Service) -> Result<&Grant, String> {
         let g = self.grants.get(&id).filter(|g| g.service == service.id()).ok_or("no such grant")?;
         if g.holds() { Ok(g) } else { Err("the grant is revoked".into()) }
     }
@@ -133,26 +197,35 @@ impl Access {
     }
 
     /// Whether grant `id` holds.
-    fn holds(&self, id: u64) -> bool {
+    fn grant_holds(&self, id: GrantId) -> bool {
         self.grants.get(&id).is_some_and(Grant::holds)
     }
 
     /// The snapshot of the text of grant `id`, for `service` to read.
-    pub(crate) fn snapshot(&self, id: u64, service: &Service) -> Result<Snapshot, String> {
+    pub(crate) fn snapshot(&self, id: GrantId, service: &Service) -> Result<Snapshot, String> {
         let g = self.held(id, service)?;
         let doc = g.doc.upgrade().ok_or("the document is gone")?;
         let doc = doc.borrow();
-        Ok(Snapshot { id: doc.id(), revision: doc.revision(), text: doc.text().clone(), grant: Some(id) })
+        Ok(Snapshot { id: doc.id(), revision: doc.revision(), text: doc.text().clone(), grant: Some(id.raw()) })
     }
 
     /// File what `service` proposes through grant `id`: `edits` of the
     /// text at revision `base`.
-    fn file(&mut self, service: &Service, id: u64, base: Revision, edits: Vec<crate::EditArg>, note: String) -> Result<u64, String> {
+    fn file(
+        &mut self,
+        service: &Service,
+        id: GrantId,
+        base: Revision,
+        edits: Vec<crate::EditArg>,
+        note: String,
+    ) -> Result<ProposalId, String> {
         let g = self.held(id, service)?;
-        if g.right != Right::Stage {
-            return Err("the grant allows reading, not proposing".into());
-        }
-        let pending = self.proposals.values().filter(|p| p.origin == Origin::Grant(id)).count();
+        let actor = match &g.right {
+            Right::Stage { actor } => actor.clone(),
+            Right::Read => return Err("the grant allows reading, not proposing".into()),
+        };
+        let origin = Origin::Grant(id);
+        let pending = self.proposals.values().filter(|p| p.origin == origin).count();
         if pending >= PENDING {
             return Err(format!("{PENDING} proposals of this grant wait already"));
         }
@@ -167,9 +240,9 @@ impl Access {
             later.first().map_or(doc.len(), |e| e.changes.len_before())
         };
         let changes = ChangeSet::from_edits(len, crate::edit_args(edits)).map_err(|e| e.to_string())?;
-        let tx = Transaction { base, actor: g.actor.clone(), changes, group: Group::New, operation: None };
-        let p = Proposal { origin: Origin::Grant(id), doc: Rc::downgrade(&doc), tx, note };
-        let pid = self.fresh();
+        let tx = Transaction { base, actor, changes, group: Group::New, operation: None };
+        let p = Proposal { origin, doc: Rc::downgrade(&doc), tx, note };
+        let pid = self.fresh_proposal();
         // Those of documents gone are decided by nobody.
         self.proposals.retain(|_, p| p.doc.strong_count() > 0);
         self.proposals.insert(pid, p);
@@ -227,9 +300,9 @@ impl Access {
             // An identity names immutable proposal contents, not merely a
             // document revision: staging itself never advances that revision.
             // Retiring the old identity also invalidates direct native accepts.
-            let id = self.fresh();
+            let id = self.fresh_proposal();
             if let Some(old) = replacing {
-                self.decide(old, "superseded");
+                self.decide(old, Outcome::Superseded);
             }
             self.proposals.insert(id, p);
             op.proposed(id, replacing);
@@ -237,7 +310,7 @@ impl Access {
         Ok(revisions)
     }
 
-    fn proposal(&self, id: u64) -> Result<&Proposal, String> {
+    fn proposal(&self, id: ProposalId) -> Result<&Proposal, String> {
         match self.proposals.get(&id) {
             Some(p) => Ok(p),
             None if self.decided.iter().any(|&(d, _)| d == id) => Err("the proposal was decided".into()),
@@ -246,7 +319,7 @@ impl Access {
     }
 
     /// Proposal `id` decided, `how`: it goes, its state kept a while.
-    fn decide(&mut self, id: u64, how: &'static str) {
+    fn decide(&mut self, id: ProposalId, how: Outcome) {
         self.proposals.remove(&id);
         if self.decided.len() == DECIDED {
             self.decided.pop_front();
@@ -256,7 +329,7 @@ impl Access {
 
     /// Proposal `id` moved past what changed since: the document's head,
     /// and the transaction against it.
-    fn rebased(&self, id: u64) -> Result<(Rc<RefCell<Document>>, Transaction), String> {
+    fn rebased(&self, id: ProposalId) -> Result<(Rc<RefCell<Document>>, Transaction), String> {
         let p = self.proposal(id)?;
         let doc = p.doc.upgrade().ok_or("the document is gone")?;
         let tx = doc.borrow().rebase(p.tx.clone()).map_err(|e| format!("Refused: {e} since"))?;
@@ -267,15 +340,12 @@ impl Access {
 /// A text or a grant, as `service-call` is given them.
 pub(crate) enum Given {
     Text(crate::TextArg),
-    Grant(u64),
+    Grant(GrantId),
 }
 
 impl FromValue for Given {
     fn from_arg(v: Arg<'_>) -> Result<Self, Error> {
-        match usize::from_arg(v) {
-            Ok(id) => Ok(Given::Grant(id as u64)),
-            Err(_) => crate::TextArg::from_arg(v).map(Given::Text),
-        }
+        GrantId::from_arg(v).map(Given::Grant).or_else(|_| crate::TextArg::from_arg(v).map(Given::Text))
     }
 }
 
@@ -305,19 +375,19 @@ pub(crate) fn install(vm: &mut Vm, access: Shared, current: crate::operation::Cu
     techne_vm::procedures! { vm;
         /// A grant of DOCUMENT to SERVICE, RIGHT read or stage, its
         /// changes by ACTOR (`document-grant`).
-        "(%document-grant document right service actor)" => move |d: Foreign<RefCell<Document>>, right: String, service: Foreign<Service>, actor: String| -> Result<i64, String> {
+        "(%document-grant document right service actor)" => move |d: Foreign<RefCell<Document>>, right: String, service: Foreign<Service>, actor: String| -> Result<GrantId, String> {
             let right = match right.as_str() {
                 "read" => Right::Read,
-                "stage" => Right::Stage,
+                "stage" => Right::Stage { actor: actor.into() },
                 r => return Err(format!("document-grant: the right is read or stage, not {r}")),
             };
             let mut access = a.borrow_mut();
-            let id = access.fresh();
+            let id = GrantId(access.fresh());
             let world = service.0.generation();
             let generation = world.load(Ordering::SeqCst);
-            let grant = Grant { doc: Rc::downgrade(&d.0), service: service.0.id(), world, generation, right, actor: actor.into(), revoked: false };
+            let grant = Grant { doc: Rc::downgrade(&d.0), service: service.0.id(), world, generation, right, revoked: false };
             access.grants.insert(id, grant);
-            Ok(id as i64)
+            Ok(id)
         };
     }
     let a = access.clone();
@@ -325,8 +395,8 @@ pub(crate) fn install(vm: &mut Vm, access: Shared, current: crate::operation::Cu
         /// Revoke GRANT: its service has no more snapshots through it, nor
         /// proposes through it, and what it proposed is accepted only to
         /// adopt it.
-        "(grant-revoke! grant)" => move |id: usize| -> Result<(), String> {
-            a.borrow_mut().grants.get_mut(&(id as u64)).map(|g| g.revoked = true).ok_or_else(|| "grant-revoke!: no such grant".to_string())
+        "(grant-revoke! grant)" => move |id: GrantId| -> Result<(), String> {
+            a.borrow_mut().grants.get_mut(&id).map(|g| g.revoked = true).ok_or_else(|| "grant-revoke!: no such grant".to_string())
         };
     }
     let a = access.clone();
@@ -334,18 +404,18 @@ pub(crate) fn install(vm: &mut Vm, access: Shared, current: crate::operation::Cu
         /// File what SERVICE proposes through GRANT, held by it: EDITS, each
         /// (from to text), of the text at revision BASE, with a NOTE saying
         /// what for. Return the proposal, a number.
-        "(proposal-file! service grant base edits note)" => move |service: Foreign<Service>, grant: usize, base: usize, edits: Vec<crate::EditArg>, note: String| -> Result<i64, String> {
-            a.borrow_mut().file(&service.0, grant as u64, base as Revision, edits, note).map(|p| p as i64).map_err(|e| format!("proposal-file!: {e}"))
+        "(proposal-file! service grant base edits note)" => move |service: Foreign<Service>, grant: GrantId, base: usize, edits: Vec<crate::EditArg>, note: String| -> Result<ProposalId, String> {
+            a.borrow_mut().file(&service.0, grant, base as Revision, edits, note).map_err(|e| format!("proposal-file!: {e}"))
         };
     }
     let a = access.clone();
     techne_vm::procedures! { vm;
         /// Return the proposals for DOCUMENT waiting to be decided, oldest
         /// first.
-        "(proposals document)" => move |d: Foreign<RefCell<Document>>| -> Vec<i64> {
+        "(proposals document)" => move |d: Foreign<RefCell<Document>>| -> Vec<ProposalId> {
             let id = d.0.borrow().id();
             let access = a.borrow();
-            access.proposals.iter().filter(|(_, p)| p.doc.upgrade().is_some_and(|d| d.borrow().id() == id)).map(|(&k, _)| k as i64).collect()
+            access.proposals.iter().filter(|(_, p)| p.doc.upgrade().is_some_and(|d| d.borrow().id() == id)).map(|(&k, _)| k).collect()
         };
     }
     let a = access.clone();
@@ -353,11 +423,10 @@ pub(crate) fn install(vm: &mut Vm, access: Shared, current: crate::operation::Cu
         /// Return what PROPOSAL is: pending, revoked (its grant was, or its
         /// service's world ended), applied, rejected or superseded (merged
         /// into a new proposal identity); decided long ago, no longer known.
-        "(proposal-state proposal)" => move |id: usize| -> Result<&'static str, String> {
+        "(proposal-state proposal)" => move |id: ProposalId| -> Result<&'static str, String> {
             let access = a.borrow();
-            let id = id as u64;
             if let Some(&(_, how)) = access.decided.iter().find(|&&(d, _)| d == id) {
-                return Ok(how);
+                return Ok(how.as_str());
             }
             let p = access.proposal(id)?;
             Ok(if p.origin.holds(&access) { "pending" } else { "revoked" })
@@ -366,7 +435,7 @@ pub(crate) fn install(vm: &mut Vm, access: Shared, current: crate::operation::Cu
     let a = access.clone();
     techne_vm::procedures! { vm;
         /// Return PROPOSAL's note.
-        "(proposal-note proposal)" => move |id: usize| -> Result<String, String> { Ok(a.borrow().proposal(id as u64)?.note.clone()) };
+        "(proposal-note proposal)" => move |id: ProposalId| -> Result<String, String> { Ok(a.borrow().proposal(id)?.note.clone()) };
     }
     let a = access.clone();
     techne_vm::procedures! { vm;
@@ -375,8 +444,8 @@ pub(crate) fn install(vm: &mut Vm, access: Shared, current: crate::operation::Cu
         /// each change of the text at it. Refused, saying by whom, if what
         /// changed since touched the same text.
         #[vm]
-        "(proposal-preview proposal)" => move |vm: &mut Vm, id: usize| -> Result<Value, Error> {
-            let (_, tx) = a.borrow().rebased(id as u64).map_err(Error::new)?;
+        "(proposal-preview proposal)" => move |vm: &mut Vm, id: ProposalId| -> Result<Value, Error> {
+            let (_, tx) = a.borrow().rebased(id).map_err(Error::new)?;
             let edits = tx
                 .changes
                 .edits()
@@ -395,8 +464,7 @@ pub(crate) fn install(vm: &mut Vm, access: Shared, current: crate::operation::Cu
     techne_vm::procedures! { vm;
         /// Accept PROPOSAL (`proposal-accept!`).
         #[vm]
-        "(%proposal-accept! proposal seen adopt)" => move |vm: &mut Vm, id: usize, seen: Option<usize>, adopt: bool| -> Result<i64, String> {
-            let id = id as u64;
+        "(%proposal-accept! proposal seen adopt)" => move |vm: &mut Vm, id: ProposalId, seen: Option<usize>, adopt: bool| -> Result<i64, String> {
             let (doc, mut tx) = {
                 let access = a.borrow();
                 let p = access.proposal(id)?;
@@ -422,15 +490,15 @@ pub(crate) fn install(vm: &mut Vm, access: Shared, current: crate::operation::Cu
                     Err(e) => (Err(format!("proposal-accept!: {e}")), false),
                 }
             })?;
-            a.borrow_mut().decide(id, "applied");
+            a.borrow_mut().decide(id, Outcome::Applied);
             Ok(rev as i64)
         };
     }
     let a = access.clone();
     techne_vm::procedures! { vm;
         /// Return the document PROPOSAL would change, or refuse if closed.
-        "(proposal-document proposal)" => move |id: usize| -> Result<Foreign<RefCell<Document>>, String> {
-            a.borrow().proposal(id as u64)?.doc.upgrade().map(Foreign).ok_or("the document is gone".into())
+        "(proposal-document proposal)" => move |id: ProposalId| -> Result<Foreign<RefCell<Document>>, String> {
+            a.borrow().proposal(id)?.doc.upgrade().map(Foreign).ok_or("the document is gone".into())
         };
     }
     let a = access.clone();
@@ -442,7 +510,7 @@ pub(crate) fn install(vm: &mut Vm, access: Shared, current: crate::operation::Cu
         /// a partial result: the error says how many were applied, recorded
         /// in the current operation; the others stay pending.
         #[vm]
-        "(proposals-accept! proposals seen)" => move |vm: &mut Vm, ids: Vec<usize>, seen: Vec<usize>| -> Result<Vec<i64>, String> {
+        "(proposals-accept! proposals seen)" => move |vm: &mut Vm, ids: Vec<ProposalId>, seen: Vec<usize>| -> Result<Vec<i64>, String> {
             if ids.len() != seen.len() || ids.is_empty() {
                 return Err("proposals-accept!: give a preview revision for each proposal".into());
             }
@@ -450,11 +518,11 @@ pub(crate) fn install(vm: &mut Vm, access: Shared, current: crate::operation::Cu
             {
                 let access = a.borrow();
                 for (&id, &seen) in ids.iter().zip(&seen) {
-                    let p = access.proposal(id as u64)?;
+                    let p = access.proposal(id)?;
                     if !p.origin.holds(&access) {
                         return Err("proposals-accept!: a grant is revoked".into());
                     }
-                    let (doc, tx) = access.rebased(id as u64)?;
+                    let (doc, tx) = access.rebased(id)?;
                     if doc.borrow().revision() != seen as Revision {
                         return Err(format!("proposals-accept!: proposal {id}: the text changed since the preview"));
                     }
@@ -472,7 +540,7 @@ pub(crate) fn install(vm: &mut Vm, access: Shared, current: crate::operation::Cu
                     match result {
                         Ok(rev) => {
                             if let Some(op) = op { op.changed(&doc, rev); }
-                            a.borrow_mut().decide(id as u64, "applied");
+                            a.borrow_mut().decide(id, Outcome::Applied);
                             revisions.push(rev as i64);
                         }
                         Err(e) => return (Err(format!("proposals-accept!: applied {} of {}; proposal {id} failed: {e}", revisions.len(), ids.len())), !revisions.is_empty()),
@@ -485,10 +553,10 @@ pub(crate) fn install(vm: &mut Vm, access: Shared, current: crate::operation::Cu
     let a = access.clone();
     techne_vm::procedures! { vm;
         /// Reject PROPOSAL: it is not made, nor offered any more.
-        "(proposal-reject! proposal)" => move |id: usize| -> Result<(), String> {
+        "(proposal-reject! proposal)" => move |id: ProposalId| -> Result<(), String> {
             let mut access = a.borrow_mut();
-            access.proposal(id as u64).map_err(|e| format!("proposal-reject!: {e}"))?;
-            access.decide(id as u64, "rejected");
+            access.proposal(id).map_err(|e| format!("proposal-reject!: {e}"))?;
+            access.decide(id, Outcome::Rejected);
             Ok(())
         };
     }
