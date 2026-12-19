@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797694493204,
+  "lastUpdate": 1797694495044,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -82136,6 +82136,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 434673658,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 116282,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "364a110b95714dc476e6f89e4e653a41e57f038f",
+          "message": "Merge pull request #517 from ArthurHeymans/verify/verus-direct-spans\n\nverify: share pure core modules between runtime and Verus",
+          "timestamp": "2026-12-19T15:50:29+01:00",
+          "tree_id": "d33e273a6a86f997a58d798193cd375c906e32b9",
+          "url": "https://github.com/ArthurHeymans/techne/commit/364a110b95714dc476e6f89e4e653a41e57f038f"
+        },
+        "date": 1797694494939,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 501518133,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 434693418,
             "unit": "instructions"
           },
           {
