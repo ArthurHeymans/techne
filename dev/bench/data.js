@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797698604961,
+  "lastUpdate": 1797698606659,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -83180,6 +83180,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 434684174,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 116282,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "769a5e84e51462229390eb4cfeeca47969bc81b0",
+          "message": "Merge pull request #523 from ArthurHeymans/node/nrepl-scheme\n\ntechne-node: move nREPL protocol, sessions, and inspector into Scheme",
+          "timestamp": "2026-12-19T17:39:00+01:00",
+          "tree_id": "ae975f484cf1ff5be2f201d9fbb62f6b318cf7a5",
+          "url": "https://github.com/ArthurHeymans/techne/commit/769a5e84e51462229390eb4cfeeca47969bc81b0"
+        },
+        "date": 1797698606572,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 501502017,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 434686288,
             "unit": "instructions"
           },
           {
