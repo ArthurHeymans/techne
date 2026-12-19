@@ -596,6 +596,22 @@ pub(crate) enum CallerPackage {
     HostDir(PathBuf),
 }
 
+/// Lifecycle state of a module slot.
+#[derive(Clone)]
+pub(crate) enum ModuleState {
+    Live,
+    /// Its package generation was retired or its library load aborted:
+    /// it is freed once nothing live uses it. Holds the module's globals
+    /// (unrooted; kept alive only while something live uses it).
+    Retired {
+        globals: Vec<u32>,
+    },
+    /// Found dead by the last collection; its globals' values are already cleared.
+    Dead {
+        globals: Vec<u32>,
+    },
+}
+
 #[derive(Clone)]
 pub(crate) struct Module {
     pub name: Rc<str>,
@@ -627,19 +643,30 @@ pub(crate) struct Module {
     /// world's): a package's are the files in its directory and the
     /// libraries they define, not what it loads from elsewhere.
     pub generation: u32,
-    /// Its package generation was retired or its library load aborted:
-    /// it is freed once nothing live uses it.
-    retired: bool,
+    /// Retirement lifecycle state and, when retired or dead, its globals.
+    state: ModuleState,
     /// What its tables took when last counted (`Vm::recharge_module`).
     pub(crate) charged: usize,
 }
 
 impl Module {
+    pub(crate) fn is_live(&self) -> bool {
+        matches!(self.state, ModuleState::Live)
+    }
+
+    pub(crate) fn is_retired(&self) -> bool {
+        matches!(self.state, ModuleState::Retired { .. })
+    }
+
     /// What its tables take, its name and path.
     pub(crate) fn table_bytes(&self) -> usize {
         self.imports.capacity() * (size_of::<(u32, GlobalBinding)>() + 1)
             + self.defined.capacity() * size_of::<u32>()
             + self.exports.as_ref().map_or(0, |e| e.capacity() * size_of::<(u32, u32)>())
+            + match &self.state {
+                ModuleState::Live => 0,
+                ModuleState::Retired { globals } | ModuleState::Dead { globals } => globals.capacity() * size_of::<u32>(),
+            }
             + self.name.len()
             + self
                 .library_parts
@@ -941,10 +968,8 @@ pub struct Vm {
     pub(crate) record_types: FxHashMap<u32, usize>,
     pub(crate) modules: Vec<Module>,
     free_modules: Vec<u32>,
-    /// Retired modules not freed yet, with their globals.
-    retired: Vec<(u32, Vec<u32>)>,
-    /// Retired modules found dead in the last collection, to free.
-    dead_modules: Vec<(u32, Vec<u32>)>,
+    /// IDs of retired modules not freed yet (their globals live in `Module::state`).
+    retired: Vec<u32>,
     /// Modules evaluations are running in (`pinning`).
     pinned_modules: Vec<u32>,
     /// The last package generation staged.
@@ -1182,9 +1207,9 @@ struct VmRoots<'a> {
     globals: &'a mut [Value],
     global_rooted: &'a [bool],
     global_module: &'a [u32],
-    modules: &'a [Module],
-    retired: &'a mut Vec<(u32, Vec<u32>)>,
-    dead_modules: &'a mut Vec<(u32, Vec<u32>)>,
+    modules: &'a mut [Module],
+    retired: &'a mut Vec<u32>,
+    dead_modules: &'a mut Vec<u32>,
     /// Modules evaluations run in, which stay.
     pinned_modules: Vec<u32>,
     /// Retired modules found used in the marking in progress (a full
@@ -1302,8 +1327,10 @@ impl Roots for VmRoots<'_> {
     }
 
     fn visit_unrooted(&mut self, f: &mut dyn FnMut(&mut Value)) {
-        for (_, globals) in self.retired.iter() {
-            globals.iter().for_each(|&g| f(&mut self.globals[g as usize]));
+        for &m in self.retired.iter() {
+            if let ModuleState::Retired { globals } = &self.modules[m as usize].state {
+                globals.iter().for_each(|&g| f(&mut self.globals[g as usize]));
+            }
         }
         for &code in self.jit_callers {
             // Live codes; nothing else refers to the slots meanwhile.
@@ -1369,7 +1396,7 @@ impl Roots for VmRoots<'_> {
             imported.chain(defined.get(&i).into_iter().flatten().copied()).collect()
         };
         let mut found: Vec<u32> = self.pinned_modules.clone();
-        found.extend((0..self.modules.len() as u32).filter(|&m| !self.modules[m as usize].retired).flat_map(&uses));
+        found.extend((0..self.modules.len() as u32).filter(|&m| self.modules[m as usize].is_live()).flat_map(&uses));
         found.extend(
             (self.code_ptrs.iter().filter(|p| !p.is_null()))
                 // SAFETY: live codes' addresses.
@@ -1379,9 +1406,9 @@ impl Roots for VmRoots<'_> {
         );
         while !found.is_empty() {
             let new: Vec<u32> =
-                found.drain(..).filter(|&m| self.modules.get(m as usize).is_some_and(|m| m.retired) && self.used.insert(m)).collect();
+                found.drain(..).filter(|&m| self.modules.get(m as usize).is_some_and(Module::is_retired) && self.used.insert(m)).collect();
             for &m in &new {
-                if let Some((_, globals)) = self.retired.iter().find(|(r, _)| *r == m) {
+                if let ModuleState::Retired { globals } = &self.modules[m as usize].state {
                     globals.iter().for_each(|&g| shade(self.globals[g as usize]));
                 }
                 found.extend(uses(m));
@@ -1390,15 +1417,19 @@ impl Roots for VmRoots<'_> {
     }
 
     fn reclaim(&mut self, marked: &dyn Fn(Value) -> bool) {
-        for (m, globals) in std::mem::take(self.retired) {
+        self.retired.retain(|&m| {
             if self.used.contains(&m) {
-                self.retired.push((m, globals));
-            } else {
-                // Their values are about to be freed.
-                globals.iter().for_each(|&g| self.globals[g as usize] = Value::UNDEFINED);
-                self.dead_modules.push((m, globals));
+                return true;
             }
-        }
+            let state = &mut self.modules[m as usize].state;
+            if let ModuleState::Retired { globals } = state {
+                globals.iter().for_each(|&g| self.globals[g as usize] = Value::UNDEFINED);
+                let globals = std::mem::take(globals);
+                *state = ModuleState::Dead { globals };
+                self.dead_modules.push(m);
+            }
+            false
+        });
         for (i, slot) in self.codes.iter_mut().enumerate() {
             let p = self.code_ptrs[i];
             // SAFETY: a live code's address.
@@ -1595,7 +1626,6 @@ impl Vm {
             modules: Vec::new(),
             free_modules: Vec::new(),
             retired: Vec::new(),
-            dead_modules: Vec::new(),
             pinned_modules: Vec::new(),
             generations: 0,
             module_paths: FxHashMap::default(),
@@ -1743,7 +1773,7 @@ impl Vm {
             loader: None,
             isolated: false,
             generation,
-            retired: false,
+            state: ModuleState::Live,
             charged: 0,
         };
         let m = match self.free_modules.pop() {
@@ -1772,6 +1802,7 @@ impl Vm {
     /// What the module and global tables take but each module's.
     pub(crate) fn global_table_bytes(&self) -> usize {
         self.modules.capacity() * size_of::<Module>()
+            + self.retired.capacity() * size_of::<u32>()
             + self.bindings.capacity() * (size_of::<((u32, u32), GlobalBinding)>() + 1)
             + self.global_names.capacity() * size_of::<u32>()
             + self.global_module.capacity() * size_of::<u32>()
@@ -1826,12 +1857,12 @@ impl Vm {
     }
 
     fn new_global(&mut self, module: u32, sym: u32) -> u32 {
-        let retired = self.modules[module as usize].retired;
+        let rooted = self.modules[module as usize].is_live();
         let g = match self.free_globals.pop() {
             Some(g) => {
                 let i = g as usize;
                 (self.globals[i], self.global_names[i], self.global_module[i]) = (Value::UNDEFINED, sym, module);
-                (self.user_defined[i], self.global_rooted[i]) = (false, !retired);
+                (self.user_defined[i], self.global_rooted[i]) = (false, rooted);
                 g
             }
             None => {
@@ -1839,16 +1870,22 @@ impl Vm {
                 self.global_names.push(sym);
                 self.global_module.push(module);
                 self.user_defined.push(false);
-                self.global_rooted.push(!retired);
+                self.global_rooted.push(rooted);
                 self.globals.len() as u32 - 1
             }
         };
-        if retired {
-            // Keep retired globals tracked with their module so GC releases them together;
-            // `dead_modules` is only filled and drained inside `collect_with`.
-            self.retired.iter_mut().find(|(m, _)| *m == module).expect("retired module must be in retired").1.push(g);
-        }
+        let grew_retired = match &mut self.modules[module as usize].state {
+            ModuleState::Live => false,
+            ModuleState::Retired { globals } => {
+                globals.push(g);
+                true
+            }
+            ModuleState::Dead { .. } => unreachable!("dead modules only exist during collection"),
+        };
         self.bindings.insert((module, sym), GlobalBinding::Var(g));
+        if grew_retired {
+            self.recharge_module(module);
+        }
         self.recharge_globals();
         g
     }
@@ -2265,7 +2302,7 @@ impl Vm {
         self.modules
             .iter()
             .find(|m| {
-                !m.retired
+                m.is_live()
                     && m.library_parts.as_deref().is_some_and(|p| p.len() >= 2 && &*p[0] == owner && &*p[1] == pkg)
                     && !m.path.as_deref().is_some_and(|p| p.starts_with(dir))
             })
@@ -2284,7 +2321,7 @@ impl Vm {
             .iter()
             .enumerate()
             .filter(|(_, m)| {
-                !m.retired
+                m.is_live()
                     && m.library_parts
                         .as_deref()
                         .is_some_and(|p| p.len() == parts.len() && p.iter().zip(parts).all(|(a, b)| &**a == b.as_str()))
@@ -2314,7 +2351,7 @@ impl Vm {
         self.modules
             .iter()
             .enumerate()
-            .filter(|(_, m)| &*m.name == name && !m.retired)
+            .filter(|(_, m)| &*m.name == name && m.is_live())
             .filter(|(_, m)| match staging {
                 Some(s) if m.generation == s.generation => true,
                 Some(s) => !m.path.as_deref().is_some_and(|p| self.staging_owns(s, p)),
@@ -3099,7 +3136,7 @@ impl Vm {
     /// then.
     pub fn retire_generation(&mut self, generation: u32) {
         let modules: Vec<u32> = (0..self.modules.len() as u32)
-            .filter(|&m| generation != 0 && self.modules[m as usize].generation == generation && !self.modules[m as usize].retired)
+            .filter(|&m| generation != 0 && self.modules[m as usize].generation == generation && self.modules[m as usize].is_live())
             .collect();
         for m in modules {
             self.retire_module(m);
@@ -3109,19 +3146,21 @@ impl Vm {
     /// Unregister a module while keeping its code and values alive for any
     /// remaining users, as for a retired package generation.
     fn retire_module(&mut self, m: u32) {
-        if self.modules[m as usize].retired {
+        if !self.modules[m as usize].is_live() {
             return;
         }
-        self.modules[m as usize].retired = true;
         let globals: Vec<u32> = (0..self.globals.len() as u32).filter(|&g| self.global_module[g as usize] == m).collect();
         for &g in &globals {
             self.global_rooted[g as usize] = false;
         }
-        self.retired.push((m, globals));
+        self.modules[m as usize].state = ModuleState::Retired { globals };
+        self.retired.push(m);
         self.module_paths.retain(|_, module| *module != m);
         if let Some(staging) = &mut self.staging {
             staging.modules.retain(|_, module| *module != m);
         }
+        self.recharge_module(m);
+        self.recharge_globals();
     }
 
     /// Arenas of JIT machine code not freed yet.
@@ -3141,8 +3180,12 @@ impl Vm {
 
     /// Free the retired modules the last collection found
     /// unused (their globals' values are already cleared).
-    fn release_dead_modules(&mut self) {
-        for (m, globals) in std::mem::take(&mut self.dead_modules) {
+    fn release_dead_modules(&mut self, dead_modules: Vec<u32>) {
+        for m in dead_modules {
+            let globals = match std::mem::replace(&mut self.modules[m as usize].state, ModuleState::Live) {
+                ModuleState::Dead { globals } => globals,
+                _ => continue,
+            };
             for g in globals {
                 self.record_types.remove(&g);
                 self.variable_docs.remove(&g);
@@ -3767,6 +3810,7 @@ impl Vm {
             )
             .chain(self.held_modules.keys().copied())
             .collect();
+        let mut dead_modules = Vec::new();
         let Vm {
             heap,
             regs,
@@ -3775,7 +3819,6 @@ impl Vm {
             global_module,
             modules,
             retired,
-            dead_modules,
             codes,
             code_ptrs,
             free_codes,
@@ -3796,7 +3839,7 @@ impl Vm {
             global_module,
             modules,
             retired,
-            dead_modules,
+            dead_modules: &mut dead_modules,
             pinned_modules,
             used: Default::default(),
             code_ptrs: &code_ptrs[..codes.len()],
@@ -3837,7 +3880,7 @@ impl Vm {
             let live = self.codes.len() - self.free_codes.len();
             self.code_trigger = (2 * live).clamp(CODE_SLOTS / 16, CODE_SLOTS / 2);
         }
-        self.release_dead_modules();
+        self.release_dead_modules(dead_modules);
         // Only now: the codes dropped above were looked at until then.
         self.heap.release_empty();
         // The nursery, empty, resizes to what the policy asks: growth needs

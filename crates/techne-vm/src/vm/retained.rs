@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{Code, Vm};
+use super::{Code, ModuleState, Vm};
 use crate::{
     heap::{Kind, field, kind_of, len_of},
     value::Value,
@@ -140,12 +140,20 @@ impl Vm {
                 }
                 // The globals of the retired modules it uses, which live as
                 // long as it.
-                for (m, globals) in self.retired.iter().filter(|(m, _)| code.uses.contains(m)) {
-                    refs.extend(globals.iter().map(|&g| {
-                        let how =
-                            format!("the global {} of {} (retired), which {} uses", self.global_name(g), self.module_name(*m), code.name);
-                        (self.globals[g as usize], how)
-                    }));
+                for &m in &code.uses {
+                    if let Some(module) = self.modules.get(m as usize)
+                        && let ModuleState::Retired { globals } = &module.state
+                    {
+                        refs.extend(globals.iter().map(|&g| {
+                            let how = format!(
+                                "the global {} of {} (retired), which {} uses",
+                                self.global_name(g),
+                                self.module_name(m),
+                                code.name
+                            );
+                            (self.globals[g as usize], how)
+                        }));
+                    }
                 }
                 refs
             }
