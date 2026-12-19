@@ -513,3 +513,26 @@ fn global_defined_in_pinned_retired_module_is_reclaimed_with_it() {
     assert_eq!(m2, m, "new module should reuse freed slot");
     assert!(vm.lookup_global(m2, sym).is_none(), "reused module slot must not inherit retired binding");
 }
+
+#[test]
+fn module_ref_does_not_resolve_in_another_world() {
+    let a = Vm::bare();
+    let b = Vm::bare();
+    let ref_a = a.module_ref(USER_MODULE).expect("user module in a");
+    let ref_b = b.module_ref(USER_MODULE).expect("user module in b");
+    assert_eq!(a.resolve_module(ref_a), Some(USER_MODULE));
+    assert_eq!(b.resolve_module(ref_a), None);
+    assert_eq!(a.resolve_module(ref_b), None);
+
+    let src = Vm::bare();
+    let ref_src = src.module_ref(USER_MODULE).expect("user module in src");
+    let snap = src.snapshot().expect("snapshot");
+    let clone1 = snap.world();
+    let clone2 = snap.world();
+    let ref_clone1 = clone1.module_ref(USER_MODULE).expect("user module in clone1");
+    let ref_clone2 = clone2.module_ref(USER_MODULE).expect("user module in clone2");
+    assert_eq!(clone1.resolve_module(ref_src), None);
+    assert_eq!(clone1.resolve_module(ref_clone2), None);
+    assert_eq!(clone2.resolve_module(ref_clone1), None);
+    assert_eq!(clone1.resolve_module(ref_clone1), Some(USER_MODULE));
+}

@@ -612,8 +612,21 @@ pub(crate) enum ModuleState {
     },
 }
 
+/// Identity token for a specific module instance: its world, slot, and the
+/// unique serial assigned when that instance was created. Unlike a bare `u32`
+/// slot, a `ModuleRef` stops resolving in another world or once the module is
+/// retired, collected, or its slot is reused by a newer module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ModuleRef {
+    world: crate::api::WorldId,
+    slot: u32,
+    serial: std::num::NonZeroU64,
+}
+
 #[derive(Clone)]
 pub(crate) struct Module {
+    /// Unique non-zero identity of this module instance (`None` once freed).
+    serial: Option<std::num::NonZeroU64>,
     pub name: Rc<str>,
     /// Structured R7RS library identity (its name components), when this module
     /// is a library. Used for collision-free lookup and ownership checks.
@@ -1759,7 +1772,10 @@ impl Vm {
         // keep a copy a later import no longer finds.
         let generation =
             self.staging_here().filter(|s| path.as_deref().is_none_or(|p| self.staging_owns(s, p))).map_or(0, |s| s.generation);
+        let serial =
+            std::num::NonZeroU64::new(u64::try_from(self.fresh_id()).expect("positive module serial")).expect("non-zero module serial");
         let module = Module {
+            serial: Some(serial),
             name: name.into(),
             library_parts: None,
             path,
@@ -2065,6 +2081,24 @@ impl Vm {
     /// A module's name: `root`, `user`, or the canonical path of its file.
     pub fn module_name(&self, module: u32) -> Rc<str> {
         self.modules[module as usize].name.clone()
+    }
+
+    /// Identity token for `module` if that slot currently holds a live module.
+    pub fn module_ref(&self, module: u32) -> Option<ModuleRef> {
+        let m = self.modules.get(module as usize)?;
+        let serial = m.is_live().then_some(m.serial)??;
+        Some(ModuleRef { world: self.world, slot: module, serial })
+    }
+
+    /// Resolve `module` to its slot if that exact module instance is still live
+    /// in this world. Returns `None` if it belongs to another world (including
+    /// a snapshot clone), or was retired, collected, or its slot was reused.
+    pub fn resolve_module(&self, module: ModuleRef) -> Option<u32> {
+        if module.world != self.world {
+            return None;
+        }
+        let m = self.modules.get(module.slot as usize)?;
+        (m.is_live() && m.serial == Some(module.serial)).then_some(module.slot)
     }
 
     /// What `module` provides or exports, as importers see the names;
@@ -3195,6 +3229,7 @@ impl Vm {
             }
             self.bindings.retain(|&(module, _), _| module != m);
             let module = &mut self.modules[m as usize];
+            module.serial = None;
             (module.imports, module.exports, module.defined) = (FxHashMap::default(), None, Vec::new());
             (module.name, module.library_parts, module.path) = ("".into(), None, None);
             self.recharge_module(m);
