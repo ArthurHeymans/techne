@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797704976213,
+  "lastUpdate": 1797704977946,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -83876,6 +83876,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 434679255,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 116282,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "b382bf8310f942a7b3ce81c59c9abc35c9f98386",
+          "message": "Merge pull request #525 from ArthurHeymans/perf/short-substring-copy\n\njit: copy 4 to 7 byte substrings with two unaligned 4-byte ops",
+          "timestamp": "2026-12-19T19:25:34+01:00",
+          "tree_id": "550e7ae2124db1876159ff41cf28ff9eb6868f40",
+          "url": "https://github.com/ArthurHeymans/techne/commit/b382bf8310f942a7b3ce81c59c9abc35c9f98386"
+        },
+        "date": 1797704977884,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 501507382,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 434686231,
             "unit": "instructions"
           },
           {
