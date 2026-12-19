@@ -14,6 +14,8 @@ nix shell nixpkgs#tlaplus --command tlc -cleanup -workers auto -config retire_ge
 nix shell nixpkgs#tlaplus --command tlc -cleanup -workers auto -config retire_gen_bug.cfg retire_gen.tla
 ```
 
+The `tlc` job in `.github/workflows/ci.yml` runs all four configs, asserting exit 12 and the `NoOrphanedGlobalForFreeModule` violation for `retire_gen_bug.cfg`.
+
 ## Results
 
 | Config | Bounds | Result | States (generated / distinct) | Depth | Time |
