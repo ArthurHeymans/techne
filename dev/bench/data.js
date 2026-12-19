@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797703781643,
+  "lastUpdate": 1797703783401,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -83528,6 +83528,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 434686288,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 116282,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "1501d1803f7ca854484d7bb756c6a0e4a6c7cd8e",
+          "message": "Merge pull request #524 from ArthurHeymans/fix/sub-immediate\n\nvm: keep immediate subtraction as Op::SubI",
+          "timestamp": "2026-12-19T19:05:13+01:00",
+          "tree_id": "885b296c3e834706a0b80d4b07bb5b1c8135693f",
+          "url": "https://github.com/ArthurHeymans/techne/commit/1501d1803f7ca854484d7bb756c6a0e4a6c7cd8e"
+        },
+        "date": 1797703783315,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 501504510,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 434679255,
             "unit": "instructions"
           },
           {
