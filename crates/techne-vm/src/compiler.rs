@@ -2072,17 +2072,26 @@ impl<'v> Compiler<'v> {
 
     fn prim(&mut self, g: &mut Gen, p: Prim, args: &[Expr], dest: Dest) -> R<()> {
         // (+ x k) / (- x k) / (+ k x) with a small constant.
-        let add_const = match (p, args) {
-            (Prim::Add | Prim::Sub, [a, Expr::Const(Sexp::Int(k))]) => Some((a, if p == Prim::Sub { -*k } else { *k })),
-            (Prim::Add, [Expr::Const(Sexp::Int(k)), a]) => Some((a, *k)),
+        // Keep subtraction distinct so (- x i64::MIN) never overflows negation,
+        // (- -0.0 0) preserves -0.0, and type errors name `-`.
+        enum ImmOp {
+            Add,
+            Sub,
+        }
+        let imm_op = match (p, args) {
+            (Prim::Add, [a, Expr::Const(Sexp::Int(k))]) | (Prim::Add, [Expr::Const(Sexp::Int(k)), a]) => {
+                i16::try_from(*k).ok().map(|i| (a, ImmOp::Add, i))
+            }
+            (Prim::Sub, [a, Expr::Const(Sexp::Int(k))]) => i16::try_from(*k).ok().map(|i| (a, ImmOp::Sub, i)),
             _ => None,
         };
-        if let Some((a, k)) = add_const
-            && let Ok(i) = i16::try_from(k)
-        {
+        if let Some((a, op, i)) = imm_op {
             let a = self.operand(g, a)?;
             let d = g.target(dest);
-            g.emit(Op::AddI { dst: d, a, i });
+            g.emit(match op {
+                ImmOp::Add => Op::AddI { dst: d, a, i },
+                ImmOp::Sub => Op::SubI { dst: d, a, i },
+            });
             g.finish(d, dest);
             return Ok(());
         }

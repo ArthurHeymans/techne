@@ -548,6 +548,7 @@ fn relocated(op: Op, off: Reg, at: &[usize]) -> Op {
         JNPair { a, t: x } => JNPair { a: r(a), t: t(x) },
         Add { dst, a, b } => Add { dst: r(dst), a: r(a), b: r(b) },
         AddI { dst, a, i } => AddI { dst: r(dst), a: r(a), i },
+        SubI { dst, a, i } => SubI { dst: r(dst), a: r(a), i },
         Sub { dst, a, b } => Sub { dst: r(dst), a: r(a), b: r(b) },
         Mul { dst, a, b } => Mul { dst: r(dst), a: r(a), b: r(b) },
         Quo { dst, a, b } => Quo { dst: r(dst), a: r(a), b: r(b) },
@@ -833,6 +834,7 @@ fn direct_effect(op: &Op) -> DirectEffect {
         | JNPair { .. }
         | Add { .. }
         | AddI { .. }
+        | SubI { .. }
         | Sub { .. }
         | Mul { .. }
         | Quo { .. }
@@ -1588,9 +1590,13 @@ fn uses_defs(op: &Op, captures: &HashMap<u32, Vec<Reg>>) -> (Vec<Reg>, Vec<Reg>)
         | NumEq { dst, a, b }
         | Cons { dst, a, b }
         | EqP { dst, a, b } => (vec![a, b], vec![dst]),
-        AddI { dst, a, .. } | Car { dst, a } | Cdr { dst, a } | NullP { dst, a } | PairP { dst, a } | Not { dst, a } => {
-            (vec![a], vec![dst])
-        }
+        AddI { dst, a, .. }
+        | SubI { dst, a, .. }
+        | Car { dst, a }
+        | Cdr { dst, a }
+        | NullP { dst, a }
+        | PairP { dst, a }
+        | Not { dst, a } => (vec![a], vec![dst]),
         VRef { dst, v, i } => (vec![v, i], vec![dst]),
         VSet { v, i, x } => (vec![v, i, x], vec![]),
         Call { base, n } => ((base..=base + n).collect(), vec![base]),
@@ -1875,7 +1881,7 @@ fn fixnums(
             Op::LoadK { dst, k } => Some((dst, konst(pc, k).is_int())),
             Op::Mov { dst, src } => Some((dst, has(src))),
             Op::Add { dst, a, b } | Op::Sub { dst, a, b } | Op::Mul { dst, a, b } => Some((dst, has(a) && has(b))),
-            Op::AddI { dst, a, .. } => Some((dst, has(a))),
+            Op::AddI { dst, a, .. } | Op::SubI { dst, a, .. } => Some((dst, has(a))),
             Op::Quo { dst, .. } | Op::Rem { dst, .. } | Op::Mod { dst, .. } => Some((dst, true)),
             Op::VRef { dst, v, .. } if fix_vecs[pc].contains(v) => Some((dst, true)),
             // An inlined call returns a fixnum if each of its callee's
@@ -1912,7 +1918,7 @@ fn flonums(
             Op::LoadK { dst, k } => Some((dst, konst(pc, k).is_float())),
             Op::Mov { dst, src } => Some((dst, has(src))),
             Op::Add { dst, a, b } | Op::Sub { dst, a, b } | Op::Mul { dst, a, b } => Some((dst, has(a) || has(b))),
-            Op::AddI { dst, a, .. } => Some((dst, has(a))),
+            Op::AddI { dst, a, .. } | Op::SubI { dst, a, .. } => Some((dst, has(a))),
             Op::Call { base, .. } | Op::CallG { base, .. } => {
                 let by_inline = match inline_at(pc) {
                     Some(Inline::Inexact) => true,
@@ -2164,7 +2170,7 @@ fn kind_used(ops: &[Op], n: usize, inline_at: impl Fn(usize) -> Option<Inline>, 
             | Op::JNLt { a, b, .. }
             | Op::JNLe { a, b, .. }
             | Op::JNNumEq { a, b, .. } => [a, b].into_iter().for_each(|r| used.insert(r)),
-            Op::AddI { a, .. } | Op::JNLtI { a, .. } | Op::JNGtI { a, .. } | Op::JNEqI { a, .. } => used.insert(a),
+            Op::AddI { a, .. } | Op::SubI { a, .. } | Op::JNLtI { a, .. } | Op::JNGtI { a, .. } | Op::JNEqI { a, .. } => used.insert(a),
             Op::VRef { i, .. } | Op::VSet { i, .. } => used.insert(i),
             Op::Call { base, .. } | Op::CallG { base, .. } => match inline_at(pc) {
                 Some(Inline::IntegerAdd) if for_float => {
@@ -2944,6 +2950,7 @@ impl Jit {
                 | Op::SetBox { .. }
                 | Op::Add { .. }
                 | Op::AddI { .. }
+                | Op::SubI { .. }
                 | Op::Sub { .. }
                 | Op::Mul { .. }
                 | Op::Quo { .. }
@@ -5644,11 +5651,12 @@ impl Gen {
                 };
                 self.arith(b, pc, dst, x, y, kf, kind);
             }
-            Op::AddI { dst, a, i } => {
+            Op::AddI { dst, a, i } | Op::SubI { dst, a, i } => {
                 let kf = (self.fval(b, pc, a), None);
                 let x = self.num(b, pc, a);
                 let y = Self::fixnum(b, i as i64);
-                self.arith(b, pc, dst, x, y, kf, '+');
+                let kind = if matches!(op, Op::SubI { .. }) { '-' } else { '+' };
+                self.arith(b, pc, dst, x, y, kf, kind);
             }
             Op::Car { dst, a } | Op::Cdr { dst, a } => {
                 let slow = self.step(b, pc);
