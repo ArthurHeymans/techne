@@ -460,3 +460,49 @@ fn only_an_exhausted_window_is_a_survivor_sized_nursery_signal() {
     assert!(vm.heap.forced_collection(), "GC stress is forced");
     vm.heap.stress = false;
 }
+
+#[test]
+fn global_defined_in_pinned_retired_module_is_reclaimed_with_it() {
+    let mut vm = Vm::bare();
+    let _world = vm.enter_account();
+    let m = vm.new_module("retired-test", None);
+    vm.pinned_modules.push(m);
+    vm.retire_module(m);
+
+    // Define a global after retirement (e.g. from code running in the pinned module)
+    // and store a young heap object in it.
+    let sym = reader::intern("after-retire");
+    let g = vm.define_var(m, sym);
+    let val = vm.make_string_raw("after-retire-value");
+    assert!(val.is_ptr() && vm.heap.in_nursery(val.as_ptr()), "value should start in the nursery");
+    vm.globals[g as usize] = val;
+    assert!(!vm.global_rooted[g as usize], "retired module global must not be rooted");
+    assert_eq!(vm.global_module[g as usize], m);
+
+    // Minor GC must evacuate the young object via `visit_unrooted`.
+    // TECHNE_GC_STRESS=full would finish a whole cycle in collect().
+    vm.heap.stress_full = false;
+    let minors = vm.heap.stats.minor;
+    let fulls = vm.heap.stats.full;
+    vm.collect();
+    assert!(vm.heap.stats.minor > minors, "expected a minor collection");
+    assert_eq!(vm.heap.stats.full, fulls, "expected minor collection only");
+    assert!(!vm.heap.in_nursery(vm.globals[g as usize].as_ptr()), "value should be evacuated from nursery");
+    assert_eq!(repr(vm.globals[g as usize]), "\"after-retire-value\"");
+
+    // Full GC while pinned must retain the global's value via `retained`.
+    vm.full_collect_raw();
+    assert!(vm.heap.stats.full > fulls, "expected a full collection");
+    assert_eq!(repr(vm.globals[g as usize]), "\"after-retire-value\"");
+
+    vm.pinned_modules.retain(|&id| id != m);
+    vm.full_collect_raw();
+
+    assert!(vm.free_modules.contains(&m), "unpinned retired module should be reclaimed");
+    assert!(vm.free_globals.contains(&g), "global defined after retirement must be reclaimed with its module");
+    assert_eq!(vm.global_module[g as usize], NO_MODULE);
+
+    let m2 = vm.new_module("reused-test", None);
+    assert_eq!(m2, m, "new module should reuse freed slot");
+    assert!(vm.lookup_global(m2, sym).is_none(), "reused module slot must not inherit retired binding");
+}
