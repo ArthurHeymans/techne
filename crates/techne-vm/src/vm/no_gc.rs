@@ -88,11 +88,53 @@ impl<'gc> HeapAccess<'gc> {
     /// last use. Copy the text when work must cross that borrow boundary.
     #[inline(always)]
     pub fn as_str(&self, value: HeapValue<'gc>) -> Option<&str> {
-        value.is(Kind::String).then(|| heap::utf8(unsafe { heap::str_bytes(value.ptr()) }))
+        value.str_bytes().map(heap::utf8)
+    }
+
+    /// Read-only string bytes. The reference borrows this access context, so
+    /// it also excludes mutation and allocation through the context until its
+    /// last use.
+    #[inline(always)]
+    pub fn string_bytes(&self, value: HeapValue<'gc>) -> Option<&[u8]> {
+        value.str_bytes()
+    }
+
+    /// Cached character count; no allocation, mutation, or full UTF-8 scan.
+    #[inline(always)]
+    pub fn string_length(&self, value: HeapValue<'gc>) -> Option<usize> {
+        value.str_len()
+    }
+
+    /// Indexed character access with a bounded UTF-8 decode.
+    #[inline]
+    pub fn string_character(&self, value: HeapValue<'gc>, index: usize) -> Option<char> {
+        value.str_char(index)
+    }
+
+    /// Indexed character-to-byte conversion, also accepting the end index.
+    #[inline]
+    pub fn string_offset(&self, value: HeapValue<'gc>, index: usize) -> Option<usize> {
+        value.str_offset(index)
+    }
+
+    /// Read-only bytevector bytes. The reference borrows this access context,
+    /// so it also excludes mutation and allocation through the context until
+    /// its last use.
+    #[inline(always)]
+    pub fn bytevector_bytes(&self, value: HeapValue<'gc>) -> Option<&[u8]> {
+        value.bv_bytes()
+    }
+
+    /// Mutable bytevector bytes. The slice borrows this access context
+    /// exclusively, preventing aliasing reads, mutation, or allocation until
+    /// its last use.
+    #[inline(always)]
+    pub fn bytevector_bytes_mut(&mut self, value: HeapValue<'gc>) -> Option<&mut [u8]> {
+        value.is(Kind::Bytevector).then(|| unsafe { heap::bytes_mut(value.ptr()) })
     }
 
     #[inline(always)]
-    pub(super) fn register(&self, index: usize) -> HeapValue<'gc> {
+    pub(crate) fn register(&self, index: usize) -> HeapValue<'gc> {
         self.value(self.vm.regs[index])
     }
 
@@ -162,35 +204,74 @@ impl<'gc> HeapValue<'gc> {
     pub fn as_box(self) -> Option<Self> {
         self.is(Kind::Box).then(|| unsafe { Self { value: field(self.ptr(), 0), ..self } })
     }
+
+    #[inline(always)]
+    fn str_bytes(self) -> Option<&'gc [u8]> {
+        self.is(Kind::String).then(|| unsafe { heap::str_bytes(self.ptr()) })
+    }
+
+    #[inline(always)]
+    fn str_len(self) -> Option<usize> {
+        self.is(Kind::String).then(|| unsafe { heap::str_len(self.ptr()) })
+    }
+
+    #[inline]
+    fn str_char(self, index: usize) -> Option<char> {
+        self.is(Kind::String).then(|| unsafe { heap::str_ref(self.ptr(), index) }).flatten()
+    }
+
+    #[inline]
+    fn str_offset(self, index: usize) -> Option<usize> {
+        self.is(Kind::String).then(|| unsafe { heap::str_offset(self.ptr(), index) }).flatten()
+    }
+
+    #[inline(always)]
+    fn bv_bytes(self) -> Option<&'gc [u8]> {
+        self.is(Kind::Bytevector).then(|| unsafe { heap::str_bytes(self.ptr()) })
+    }
+}
+
+/// Read-only scoped heap access for internal `&Vm` callers that cannot take
+/// `&mut Vm`. Holding `&'gc Vm` excludes collection, allocation, and mutation
+/// until this context and any slice borrowed from it end.
+pub(crate) struct HeapRead<'gc> {
+    vm: &'gc Vm,
+    _brand: Brand<'gc>,
+}
+
+impl<'gc> HeapRead<'gc> {
+    #[inline(always)]
+    pub(crate) fn register(&self, index: usize) -> HeapValue<'gc> {
+        self.value(self.vm.regs[index])
+    }
+
+    /// Wrap a raw value already known to be live in this VM's current scope.
+    /// Crate-internal bridge for `&Vm` helpers that still accept `Value`.
+    #[inline(always)]
+    pub(crate) fn value(&self, value: Value) -> HeapValue<'gc> {
+        HeapValue { value, cage: self.vm.heap.cage_base().cast(), brand: PhantomData }
+    }
+
+    #[inline]
+    pub(crate) fn string_offset(&self, value: HeapValue<'gc>, index: usize) -> Option<usize> {
+        value.str_offset(index)
+    }
+
+    #[inline(always)]
+    pub(crate) fn into_string_bytes(self, value: HeapValue<'gc>) -> Option<&'gc [u8]> {
+        value.str_bytes()
+    }
+
+    #[inline(always)]
+    pub(crate) fn into_bytevector_bytes(self, value: HeapValue<'gc>) -> Option<&'gc [u8]> {
+        value.bv_bytes()
+    }
 }
 
 impl Vm {
-    /// A legacy raw value's bytes, borrowed until the next mutable VM access.
-    pub(crate) fn string_bytes(&self, value: Value) -> Option<&[u8]> {
-        heap::is_kind(value, Kind::String).then(|| unsafe { heap::str_bytes(value.as_ptr()) })
-    }
-
-    /// Cached character count; no allocation, mutation, or full UTF-8 scan.
-    pub(crate) fn string_length(&self, value: Value) -> Option<usize> {
-        heap::is_kind(value, Kind::String).then(|| unsafe { heap::str_len(value.as_ptr()) })
-    }
-
-    /// Indexed character access with a bounded UTF-8 decode.
-    #[inline]
-    pub(crate) fn string_character(&self, value: Value, index: usize) -> Option<char> {
-        heap::is_kind(value, Kind::String).then(|| unsafe { heap::str_ref(value.as_ptr(), index) }).flatten()
-    }
-
-    /// Indexed character-to-byte conversion, also accepting the end index.
-    pub(crate) fn string_offset(&self, value: Value, index: usize) -> Option<usize> {
-        heap::is_kind(value, Kind::String).then(|| unsafe { heap::str_offset(value.as_ptr(), index) }).flatten()
-    }
-
-    pub(crate) fn bytevector_bytes(&self, value: Value) -> Option<&[u8]> {
-        heap::is_kind(value, Kind::Bytevector).then(|| unsafe { heap::str_bytes(value.as_ptr()) })
-    }
-
-    pub(crate) fn bytevector_bytes_mut(&mut self, value: Value) -> Option<&mut [u8]> {
-        heap::is_kind(value, Kind::Bytevector).then(|| unsafe { heap::bytes_mut(value.as_ptr()) })
+    /// Read-only scoped heap access for internal `&Vm` callers.
+    #[inline(always)]
+    pub(crate) fn read_heap(&self) -> HeapRead<'_> {
+        HeapRead { vm: self, _brand: PhantomData }
     }
 }

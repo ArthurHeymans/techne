@@ -18,17 +18,19 @@ fn arg(vm: &Vm, args: usize, i: usize) -> Value {
 /// The bytes of bytevector `v`, borrowing the VM so nothing can collect
 /// or mutate it: for natives, not the embedding API (`api::Bytes`).
 pub(crate) fn bytes_arg<'a>(vm: &'a Vm, v: Value, who: &str) -> Result<&'a [u8], Error> {
-    vm.bytevector_bytes(v).ok_or_else(|| type_error(who, "bytevector", v))
+    let heap = vm.read_heap();
+    let val = heap.value(v);
+    heap.into_bytevector_bytes(val).ok_or_else(|| type_error(who, "bytevector", v))
 }
 
-/// The bytes of bytevector `v`, to change: literals are refused.
-fn mutable_bytes<'a>(vm: &'a mut Vm, v: Value, who: &str) -> Result<&'a mut [u8], Error> {
+/// Ensure bytevector `v` can be changed: literals are refused.
+fn check_mutable_bytevector(vm: &Vm, v: Value, who: &str) -> Result<(), Error> {
     bytes_arg(vm, v, who)?;
     let p = v.as_ptr();
     if unsafe { *p } & heap::IMMUTABLE != 0 {
         return Err(Error::new(format!("{who}: bytevector literals cannot be changed")));
     }
-    Ok(vm.bytevector_bytes_mut(v).expect("checked bytevector"))
+    Ok(())
 }
 
 pub fn byte_arg(v: Value, who: &str) -> Result<u8, Error> {
@@ -76,15 +78,24 @@ fn u8_set(vm: &mut Vm, args: usize, _: usize) -> R {
     let (v, k) = (arg(vm, args, 0), arg(vm, args, 1));
     let i = index_arg(k, "bytevector-u8-set!")?;
     let b = byte_arg(arg(vm, args, 2), "bytevector-u8-set!")?;
-    let bytes = mutable_bytes(vm, v, "bytevector-u8-set!")?;
-    *bytes.get_mut(i).ok_or_else(|| crate::builtins::index_error("bytevector-u8-set!", v, k))? = b;
-    Ok(Value::VOID)
+    check_mutable_bytevector(vm, v, "bytevector-u8-set!")?;
+    let written = vm.heap_access(|mut heap| {
+        let bytes = heap.bytevector_bytes_mut(heap.register(args)).expect("checked bytevector");
+        match bytes.get_mut(i) {
+            Some(slot) => {
+                *slot = b;
+                true
+            }
+            None => false,
+        }
+    });
+    if written { Ok(Value::VOID) } else { Err(crate::builtins::index_error("bytevector-u8-set!", v, k)) }
 }
 
 /// `(bytevector-copy! to at from [start end])`, overlapping ranges included.
 fn copy_into(vm: &mut Vm, args: usize, n: usize) -> R {
     let to = arg(vm, args, 0);
-    mutable_bytes(vm, to, "bytevector-copy!")?;
+    check_mutable_bytevector(vm, to, "bytevector-copy!")?;
     let at = index_arg(arg(vm, args, 1), "bytevector-copy!")?;
     let from = bytes_arg(vm, arg(vm, args, 2), "bytevector-copy!")?;
     let (a, b) = range_args(vm, args, n, 3, from.len(), "bytevector-copy!")?;
@@ -150,19 +161,21 @@ fn latin1_to_string(vm: &mut Vm, args: usize, n: usize) -> R {
 fn string_to_latin1(vm: &mut Vm, args: usize, n: usize) -> R {
     // Fallible collection can retain spare Vec capacity as well as the VM copy.
     vm.admit_items(str_arg(vm, arg(vm, args, 0), "string->latin1")?.len(), 3, 64)?;
-    let value = arg(vm, args, 0);
-    let len = vm.string_length(value).expect("checked string");
+    let len = vm.heap_access(|heap| heap.string_length(heap.register(args))).expect("checked string");
     let (start, end) = range_args(vm, args, n, 1, len, "string->latin1")?;
-    let from = vm.string_offset(value, start).expect("checked character range");
-    let to = vm.string_offset(value, end).expect("checked character range");
-    let text = &str_arg(vm, value, "string->latin1")?[from..to];
-    let bytes = if text.is_ascii() {
-        text.as_bytes().to_vec()
-    } else {
-        text.chars()
-            .map(|c| u8::try_from(u32::from(c)).map_err(|_| Error::new("string->latin1: character outside Latin-1")))
-            .collect::<Result<Vec<_>, _>>()?
-    };
+    let bytes = vm.heap_access(|heap| {
+        let value = heap.register(args);
+        let from = heap.string_offset(value, start).expect("checked character range");
+        let to = heap.string_offset(value, end).expect("checked character range");
+        let text = &heap.as_str(value).expect("checked string")[from..to];
+        if text.is_ascii() {
+            Ok(text.as_bytes().to_vec())
+        } else {
+            text.chars()
+                .map(|c| u8::try_from(u32::from(c)).map_err(|_| Error::new("string->latin1: character outside Latin-1")))
+                .collect::<Result<Vec<_>, _>>()
+        }
+    })?;
     Ok(vm.make_bytevector_raw(&bytes))
 }
 

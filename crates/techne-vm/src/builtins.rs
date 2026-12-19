@@ -214,7 +214,9 @@ pub fn list_values(l: Value) -> Option<Vec<Value>> {
 /// many irritants refer to would make far more text than it holds).
 pub fn condition_message(vm: &Vm, v: Value) -> String {
     if let Some((msg, irritants)) = error_object_parts(vm, v) {
-        let msg = vm.string_bytes(msg).unwrap_or_default();
+        let heap = vm.read_heap();
+        let val = heap.value(msg);
+        let msg = heap.into_string_bytes(val).unwrap_or_default();
         let mut s = String::from_utf8_lossy(&msg[..msg.len().min(BRIEF)]).into_owned();
         if msg.len() > BRIEF {
             s.push_str("...");
@@ -255,7 +257,9 @@ fn list_items(mut l: Value) -> impl Iterator<Item = Value> {
 
 /// Borrow a string while the VM cannot collect or mutate its heap.
 pub(crate) fn string_arg<'a>(vm: &'a Vm, v: Value, who: &str) -> Result<&'a [u8], Error> {
-    vm.string_bytes(v).ok_or_else(|| type_error(who, "string", v))
+    let heap = vm.read_heap();
+    let val = heap.value(v);
+    heap.into_string_bytes(val).ok_or_else(|| type_error(who, "string", v))
 }
 
 pub(crate) fn str_arg<'a>(vm: &'a Vm, v: Value, who: &str) -> Result<&'a str, Error> {
@@ -1867,8 +1871,8 @@ fn char_arg(v: Value, who: &str) -> Result<char, Error> {
 }
 
 fn string_length(vm: &mut Vm, args: usize, _: usize) -> R {
-    let v = arg(vm, args, 0);
-    let len = vm.string_length(v).ok_or_else(|| type_error("string-length", "string", v))?;
+    let len = vm.heap_access(|heap| heap.string_length(heap.register(args)));
+    let len = len.ok_or_else(|| type_error("string-length", "string", arg(vm, args, 0)))?;
     Ok(Value::int_unchecked(len as i64))
 }
 
@@ -1878,7 +1882,7 @@ fn string_ref(vm: &mut Vm, args: usize, _: usize) -> R {
         return Err(type_error("string-ref", "string", v));
     }
     let i = index_arg(k, "string-ref")?;
-    let c = vm.string_character(v, i);
+    let c = vm.heap_access(|heap| heap.string_character(heap.register(args), i));
     c.map(Value::char).ok_or_else(|| index_error("string-ref", v, k))
 }
 
@@ -1941,8 +1945,10 @@ fn char_range(vm: &Vm, v: Value, start: usize, end: usize, who: &str) -> Result<
         }
         return Ok((start, end));
     }
-    let a = vm.string_offset(v, start);
-    let b = vm.string_offset(v, end);
+    let heap = vm.read_heap();
+    let s = heap.value(v);
+    let a = heap.string_offset(s, start);
+    let b = heap.string_offset(s, end);
     match (a, b) {
         (Some(a), Some(b)) if start <= end => Ok((a, b)),
         _ => Err(Error::new(format!("{who}: range {start}..{end} out of bounds"))),

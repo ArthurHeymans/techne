@@ -102,7 +102,8 @@ pub(crate) fn offset(vm: &Vm, args: usize, s: usize, c: Value, who: &str) -> Res
         return Err(type_error(who, "string cursor or index", c));
     }
     let i = index_arg(c, who)?;
-    let at = vm.string_offset(arg(vm, args, s), i);
+    let heap = vm.read_heap();
+    let at = heap.string_offset(heap.register(args + s), i);
     at.ok_or_else(|| Error::new(format!("{who}: index {i} is not in the string")))
 }
 

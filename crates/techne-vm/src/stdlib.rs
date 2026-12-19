@@ -711,22 +711,22 @@ fn string_join(vm: &mut Vm, args: usize, n: usize) -> R {
 
 fn string_contains(vm: &mut Vm, args: usize, n: usize) -> R {
     let v = arg(vm, args, 0);
-    let s = str_arg(vm, v, "string-contains")?;
-    let sub = str_arg(vm, arg(vm, args, 1), "string-contains")?;
-    let len = vm.string_length(v).expect("checked string");
+    str_arg(vm, v, "string-contains")?;
+    str_arg(vm, arg(vm, args, 1), "string-contains")?;
+    let len = vm.heap_access(|heap| heap.string_length(heap.register(args))).expect("checked string");
     let (start, end) = range_args(vm, args, n, 2, len, "string-contains")?;
-    let from = vm.string_offset(v, start).expect("checked character range");
-    let to = vm.string_offset(v, end).expect("checked character range");
     // A bounded search avoids Scheme allocating/scanning a suffix at every
     // delimiter in multi-megabyte input. Parsing policy remains in Scheme.
-    let slice = &s[from..to];
-    Ok(match slice.find(sub) {
-        Some(i) => {
-            let relative = if heap::is_ascii_string(v) { i } else { slice[..i].chars().count() };
-            Value::int_unchecked((start + relative) as i64)
-        }
-        None => Value::FALSE,
-    })
+    let found = vm.heap_access(|heap| {
+        let val = heap.register(args);
+        let s = heap.as_str(val).expect("checked string");
+        let sub = heap.as_str(heap.register(args + 1)).expect("checked string");
+        let from = heap.string_offset(val, start).expect("checked character range");
+        let to = heap.string_offset(val, end).expect("checked character range");
+        let slice = &s[from..to];
+        slice.find(sub).map(|i| if heap::is_ascii_string(v) { i } else { slice[..i].chars().count() })
+    });
+    Ok(found.map_or(Value::FALSE, |relative| Value::int_unchecked((start + relative) as i64)))
 }
 
 fn string_index(vm: &mut Vm, args: usize, _: usize) -> R {
