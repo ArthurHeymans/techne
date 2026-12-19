@@ -881,7 +881,7 @@
       "is_macro": false
     },
     "grant-revoke!": {
-      "description": "(grant-revoke! grant)  built-in procedure, @source@/crates/techne-editor/src/access.rs:328\n\nRevoke GRANT: its service has no more snapshots through it, nor\nproposes through it, and what it proposed is accepted only to\nadopt it.",
+      "description": "(grant-revoke! grant)  built-in procedure, @source@/crates/techne-editor/src/access.rs:398\n\nRevoke GRANT: its service has no more snapshots through it, nor\nproposes through it, and what it proposed is accepted only to\nadopt it.",
       "is_macro": false
     },
     "hop-host": {
@@ -1837,35 +1837,35 @@
       "is_macro": false
     },
     "proposal-document": {
-      "description": "(proposal-document proposal)  built-in procedure, @source@/crates/techne-editor/src/access.rs:432\n\nReturn the document PROPOSAL would change, or refuse if closed.",
+      "description": "(proposal-document proposal)  built-in procedure, @source@/crates/techne-editor/src/access.rs:500\n\nReturn the document PROPOSAL would change, or refuse if closed.",
       "is_macro": false
     },
     "proposal-file!": {
-      "description": "(proposal-file! service grant base edits note)  built-in procedure, @source@/crates/techne-editor/src/access.rs:337\n\nFile what SERVICE proposes through GRANT, held by it: EDITS, each\n(from to text), of the text at revision BASE, with a NOTE saying\nwhat for. Return the proposal, a number.",
+      "description": "(proposal-file! service grant base edits note)  built-in procedure, @source@/crates/techne-editor/src/access.rs:407\n\nFile what SERVICE proposes through GRANT, held by it: EDITS, each\n(from to text), of the text at revision BASE, with a NOTE saying\nwhat for. Return the proposal, a number.",
       "is_macro": false
     },
     "proposal-note": {
-      "description": "(proposal-note proposal)  built-in procedure, @source@/crates/techne-editor/src/access.rs:369\n\nReturn PROPOSAL's note.",
+      "description": "(proposal-note proposal)  built-in procedure, @source@/crates/techne-editor/src/access.rs:438\n\nReturn PROPOSAL's note.",
       "is_macro": false
     },
     "proposal-preview": {
-      "description": "(proposal-preview proposal)  built-in procedure, @source@/crates/techne-editor/src/access.rs:378\n\nReturn PROPOSAL's changes as they would be made now, as\n(revision ((from to text) ...)): the revision they are of, and\neach change of the text at it. Refused, saying by whom, if what\nchanged since touched the same text.",
+      "description": "(proposal-preview proposal)  built-in procedure, @source@/crates/techne-editor/src/access.rs:447\n\nReturn PROPOSAL's changes as they would be made now, as\n(revision ((from to text) ...)): the revision they are of, and\neach change of the text at it. Refused, saying by whom, if what\nchanged since touched the same text.",
       "is_macro": false
     },
     "proposal-reject!": {
-      "description": "(proposal-reject! proposal)  built-in procedure, @source@/crates/techne-editor/src/access.rs:488\n\nReject PROPOSAL: it is not made, nor offered any more.",
+      "description": "(proposal-reject! proposal)  built-in procedure, @source@/crates/techne-editor/src/access.rs:556\n\nReject PROPOSAL: it is not made, nor offered any more.",
       "is_macro": false
     },
     "proposal-state": {
-      "description": "(proposal-state proposal)  built-in procedure, @source@/crates/techne-editor/src/access.rs:356\n\nReturn what PROPOSAL is: pending, revoked (its grant was, or its\nservice's world ended), applied, rejected or superseded (merged\ninto a new proposal identity); decided long ago, no longer known.",
+      "description": "(proposal-state proposal)  built-in procedure, @source@/crates/techne-editor/src/access.rs:426\n\nReturn what PROPOSAL is: pending, revoked (its grant was, or its\nservice's world ended), applied, rejected or superseded (merged\ninto a new proposal identity); decided long ago, no longer known.",
       "is_macro": false
     },
     "proposals": {
-      "description": "(proposals document)  built-in procedure, @source@/crates/techne-editor/src/access.rs:345\n\nReturn the proposals for DOCUMENT waiting to be decided, oldest\nfirst.",
+      "description": "(proposals document)  built-in procedure, @source@/crates/techne-editor/src/access.rs:415\n\nReturn the proposals for DOCUMENT waiting to be decided, oldest\nfirst.",
       "is_macro": false
     },
     "proposals-accept!": {
-      "description": "(proposals-accept! proposals seen)  built-in procedure, @source@/crates/techne-editor/src/access.rs:445\n\nAccept PROPOSALS as previewed at SEEN, a revision per proposal.\nEvery proposal is checked before any document changes, without a\ntask running between. Refused for duplicates, revoked grants,\nconflicts or a stale preview. A journal failure can still leave\na partial result: the error says how many were applied, recorded\nin the current operation; the others stay pending.",
+      "description": "(proposals-accept! proposals seen)  built-in procedure, @source@/crates/techne-editor/src/access.rs:513\n\nAccept PROPOSALS as previewed at SEEN, a revision per proposal.\nEvery proposal is checked before any document changes, without a\ntask running between. Refused for duplicates, revoked grants,\nconflicts or a stale preview. A journal failure can still leave\na partial result: the error says how many were applied, recorded\nin the current operation; the others stay pending.",
       "is_macro": false
     },
     "ranges": {

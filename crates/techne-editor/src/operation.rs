@@ -71,7 +71,7 @@ struct Effects {
     saved: Vec<String>,
     saved_bytes: usize,
     saved_omitted: usize,
-    proposals: Vec<u64>,
+    proposals: Vec<crate::access::ProposalId>,
 }
 
 /// This runtime's id: operations are numbered within it, so together they
@@ -137,7 +137,7 @@ impl Operation {
         self.effects.borrow().proposals.len()
     }
 
-    pub(crate) fn proposed(&self, id: u64, replacing: Option<u64>) {
+    pub(crate) fn proposed(&self, id: crate::access::ProposalId, replacing: Option<crate::access::ProposalId>) {
         let mut effects = self.effects.borrow_mut();
         if let Some(at) = replacing.and_then(|old| effects.proposals.iter().position(|&p| p == old)) {
             effects.proposals[at] = id;
@@ -284,7 +284,7 @@ pub(crate) fn install(vm: &mut Vm, current: Current) {
         /// Return OPERATION's current proposal identities, in document order.
         /// Merging more edits replaces an identity, invalidating old previews.
         /// Applied/rejected proposals stay named; `proposal-state` says which.
-        "(operation-proposals operation)" => |op: Op| op.effects.borrow().proposals.iter().map(|&id| id as i64).collect::<Vec<_>>();
+        "(operation-proposals operation)" => |op: Op| op.effects.borrow().proposals.clone();
     }
     techne_vm::procedures! { vm;
         /// Return the number of OPERATION, never reused in this runtime.
