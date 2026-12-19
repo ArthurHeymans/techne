@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797692557718,
+  "lastUpdate": 1797692559327,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -81788,6 +81788,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 434619889,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 116282,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "701693a4a1711a68c084b76fd2acd26f14bfd909",
+          "message": "Merge pull request #511 from ArthurHeymans/fix/retired-module-globals\n\ntechne-vm: track globals defined in retired modules so GC reclaims them",
+          "timestamp": "2026-12-19T15:49:43+01:00",
+          "tree_id": "fb410153ae5de334f018abed517cdf3e004cb67d",
+          "url": "https://github.com/ArthurHeymans/techne/commit/701693a4a1711a68c084b76fd2acd26f14bfd909"
+        },
+        "date": 1797692559265,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 501518107,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 434673658,
             "unit": "instructions"
           },
           {
