@@ -1826,11 +1826,12 @@ impl Vm {
     }
 
     fn new_global(&mut self, module: u32, sym: u32) -> u32 {
+        let retired = self.modules[module as usize].retired;
         let g = match self.free_globals.pop() {
             Some(g) => {
                 let i = g as usize;
                 (self.globals[i], self.global_names[i], self.global_module[i]) = (Value::UNDEFINED, sym, module);
-                (self.user_defined[i], self.global_rooted[i]) = (false, true);
+                (self.user_defined[i], self.global_rooted[i]) = (false, !retired);
                 g
             }
             None => {
@@ -1838,10 +1839,15 @@ impl Vm {
                 self.global_names.push(sym);
                 self.global_module.push(module);
                 self.user_defined.push(false);
-                self.global_rooted.push(true);
+                self.global_rooted.push(!retired);
                 self.globals.len() as u32 - 1
             }
         };
+        if retired {
+            // Keep retired globals tracked with their module so GC releases them together;
+            // `dead_modules` is only filled and drained inside `collect_with`.
+            self.retired.iter_mut().find(|(m, _)| *m == module).expect("retired module must be in retired").1.push(g);
+        }
         self.bindings.insert((module, sym), GlobalBinding::Var(g));
         self.recharge_globals();
         g
