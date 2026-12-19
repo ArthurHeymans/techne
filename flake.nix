@@ -136,6 +136,50 @@
             '';
           };
 
+          # Verus (unbounded deductive verification) on its own
+          # pinned Rust 1.100.1 toolchain, keeping `default` on rust-toolchain.toml.
+          verus = let
+            verusVersion = "0.2026.12.13.c2ee748";
+            verusRust = pkgs.rust-bin.stable."1.100.1".minimal.override {
+              extensions = [ "rustc-dev" ];
+            };
+            verusSrc = {
+              x86_64-linux = pkgs.fetchzip {
+                url = "https://github.com/verus-lang/verus/releases/download/release/${verusVersion}/verus-${verusVersion}-x86-linux.zip";
+                hash = "sha256-omtfw/x1kzRUwiTkFeX+03YXXDQ90w8cmpnWN8cvfmM=";
+              };
+              aarch64-linux = pkgs.fetchzip {
+                url = "https://github.com/verus-lang/verus/releases/download/release/${verusVersion}/verus-${verusVersion}-arm64-linux.zip";
+                hash = "sha256-W/a+9zPOXwUjsjdQVvfrZqvQsf+34m5Xfinj/FLQ3Pg=";
+              };
+            }.${pkgs.stdenv.hostPlatform.system};
+            verusPkg = pkgs.stdenvNoCC.mkDerivation {
+              pname = "verus";
+              version = verusVersion;
+              src = verusSrc;
+              nativeBuildInputs = [ pkgs.autoPatchelfHook ];
+              buildInputs = [ pkgs.stdenv.cc.cc.lib verusRust ];
+              # rust_verify links librustc_driver from verusRust/lib.
+              autoPatchelfIgnoreMissingDeps = [ "librustc_driver-*.so" ];
+              dontStrip = true;
+              installPhase = ''
+                mkdir -p $out/libexec/verus $out/bin
+                cp -r . $out/libexec/verus/
+                chmod +x $out/libexec/verus/{verus,rust_verify,cargo-verus,z3}
+                ln -s $out/libexec/verus/verus $out/bin/verus
+                ln -s $out/libexec/verus/cargo-verus $out/bin/cargo-verus
+              '';
+              postFixup = ''
+                patchelf --add-rpath ${verusRust}/lib $out/libexec/verus/rust_verify
+              '';
+            };
+          in pkgs.mkShell {
+            packages = [ verusPkg verusRust ];
+            VERUS_Z3_PATH = "${verusPkg}/libexec/verus/z3";
+            # Use Nix's pinned verusRust even when rustup is on PATH (e.g. CI).
+            VERUS_USE_RUSTUP = "0";
+          };
+
         });
     };
 }
