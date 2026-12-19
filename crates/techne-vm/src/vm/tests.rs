@@ -478,6 +478,12 @@ fn global_defined_in_pinned_retired_module_is_reclaimed_with_it() {
     vm.globals[g as usize] = val;
     assert!(!vm.global_rooted[g as usize], "retired module global must not be rooted");
     assert_eq!(vm.global_module[g as usize], m);
+    let retired_cap = match &vm.modules[m as usize].state {
+        ModuleState::Retired { globals } => globals.capacity(),
+        _ => panic!("module should be retired"),
+    };
+    assert_eq!(vm.modules[m as usize].charged, vm.modules[m as usize].table_bytes());
+    assert!(vm.modules[m as usize].charged >= retired_cap * size_of::<u32>());
 
     // Minor GC must evacuate the young object via `visit_unrooted`.
     // TECHNE_GC_STRESS=full would finish a whole cycle in collect().
@@ -499,6 +505,7 @@ fn global_defined_in_pinned_retired_module_is_reclaimed_with_it() {
     vm.full_collect_raw();
 
     assert!(vm.free_modules.contains(&m), "unpinned retired module should be reclaimed");
+    assert_eq!(vm.modules[m as usize].charged, 0, "reclaimed module should release its charged table bytes");
     assert!(vm.free_globals.contains(&g), "global defined after retirement must be reclaimed with its module");
     assert_eq!(vm.global_module[g as usize], NO_MODULE);
 

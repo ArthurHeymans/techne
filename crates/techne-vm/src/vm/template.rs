@@ -270,7 +270,6 @@ impl Vm {
             modules,
             free_modules,
             retired,
-            dead_modules,
             pinned_modules,
             generations,
             module_paths,
@@ -372,7 +371,6 @@ impl Vm {
         vm.modules.clone_from(modules);
         vm.free_modules.clone_from(free_modules);
         vm.retired.clone_from(retired);
-        vm.dead_modules.clone_from(dead_modules);
         vm.pinned_modules.clone_from(pinned_modules);
         vm.generations = *generations;
         vm.module_paths.clone_from(module_paths);
