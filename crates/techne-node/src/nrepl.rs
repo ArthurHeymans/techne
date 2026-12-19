@@ -1,80 +1,35 @@
 //! An nREPL server for techne Lisp (`techne-node --nrepl PORT`).
 //!
-//! Standard operations, so generic nREPL clients work: `clone`, `close`,
-//! `ls-sessions`, `describe`, `eval` (output streamed as `out` messages
-//! while it runs, then a `value`), `load-file`, `interrupt`,
-//! `completions`, `lookup`, `info` and `eldoc` (from docstrings,
-//! parameter lists and definition sites). Unknown operations get
-//! `unknown-op`.
+//! Protocol framing (bencode over `(techne bencode)`), session bookkeeping,
+//! op dispatch, reply envelope formatting, inspector view formatting, and
+//! debugger message formatting live in Scheme (`lisp/techne/nrepl.{sld,scm}`),
+//! executed inside an isolated host-side protocol VM with no guest code and
+//! `Grants::NONE`.
 //!
-//! Extensions (prefixed `techne-`):
-//! - Debugger: an `eval` with `"techne-debug": 1` does not fail at once on
-//!   an error the code has restarts for, and with `"techne-debug": 2` (or
-//!   `"always"`) on any error: every evaluation has a `retry` restart,
-//!   which evaluates it again. The error's handler runs where it was
-//!   raised, so its restarts are live: the server sends a message with
-//!   status `techne-debug`, a `debug-id`, the `condition` (its message) and
-//!   `condition-type`, the `restarts` (name and parameters, innermost first,
-//!   this evaluation's only), the `frames` as text and as `frame-list`
-//!   (`text`, `name`, `file`, `line`, `column` where known), and the
-//!   evaluation waits. The client answers with `techne-debug-restart`
-//!   (`debug-id`, `restart` index, optional `args` source) or
-//!   `techne-debug-abort`; `techne-debug-inspect` (`debug-id`) opens the
-//!   inspector on the condition, and `interrupt` stops the evaluation
-//!   where it waits. However a debugger ends, the evaluation's request gets
-//!   a message with status `techne-debug-end` and its `debug-id`.
-//! - Debuggers for tasks no evaluation waits for (a request a host serves
-//!   in the world): such a task's handler calls `(%nrepl-debug-request
-//!   condition)`, which opens a debugger with every restart there is for
-//!   the client that last sent `techne-debug-subscribe` and is still
-//!   connected, and waits for its choice as above; its messages carry the
-//!   subscription's id; restart arguments are evaluated in the module
-//!   new sessions evaluate in. It returns #f, at once with no client
-//!   subscribed, or once the client aborts or the connection ends: the
-//!   handler raises the condition on. The server moving to another world
-//!   (`Server::replace`) stops the task where it waits. A subscription is
-//!   answered `techne-debug-subscribed`, never `done`: it lasts as long as
-//!   its connection; a connection has one.
-//! - Inspector, per session: `techne-inspect` (`code`) evaluates and shows
-//!   a value: a title, its printed form and labelled parts;
-//!   `techne-inspect-part` (`index`) descends into a part,
-//!   `techne-inspect-pop` goes back up.
-//!
-//! Modules: `eval`, `load-file`, `completions`, `lookup`, `info` and
-//! `eldoc` take an `ns`: a module name (`user`) or a file path, whose module
-//! is loaded first if needed (completion and lookup never load; they fall
-//! back to the session's module). Without one, a session uses its current
-//! module, `user` at first; `(in-module NAME)` switches it, and every `eval`
-//! reply's `ns` names the module after the evaluation.
-//!
-//! All sessions share one VM (`*1` `*2` `*3` `*e` are shared). Each
-//! evaluation runs in a task of its own, in its session's module (current
-//! for that task only): one that waits (in a debugger, for a process, a
-//! timer) holds up no other, and `interrupt` stops the one it names (or
-//! the session's latest) where it runs or waits. Other requests run on
-//! the VM thread between the tasks' slices. The server listens on
-//! localhost only.
-//!
-//! The service can also live in a world someone else drives ([`Server`]):
-//! a host installs it into its world, polls it between the world's slices
-//! and serves its network side from another thread. `serve` is that, with
-//! a world of its own on a thread of its own. `techne-inspect` evaluates
-//! its code at once, not in a task: in a host it holds up whatever else
-//! the host runs on its thread until it returns.
+//! This module is the thin Rust host boundary:
+//! - Tokio TCP/stream byte loop and `mpsc` transport;
+//! - `InterruptHandle` and stopping running/external executions (`ExecId`);
+//! - defense-in-depth principal ownership guards across sessions, running
+//!   evaluations, debuggers, and subscribers;
+//! - guest VM attachment (`Server::install`, `Server::replace`,
+//!   `Server::set_module`, `Server::poll`, `Server::reap`, `Server::retired`)
+//!   and `ModuleRef` / `SessionModule` safety;
+//! - closed host primitives exposed to the protocol VM and the minimal
+//!   guest-side eval/restart kernel (`LISP`).
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     rc::Rc,
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 
 use techne_vm::{
-    api::{Arg, Value},
+    api::{Arg, Bytes, Value},
     complete,
     heap::Kind,
     tasks::{Progress, TaskId},
@@ -82,14 +37,17 @@ use techne_vm::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    sync::mpsc,
+    sync::{mpsc, oneshot},
 };
 
-use crate::bencode::{B, dict, parse};
+use crate::lock;
 
 /// The file name of the server's own Lisp code (cut from backtraces).
 const INTERNAL: &str = "<nrepl-internal>";
 
+/// Minimal guest-side eval/restart kernel installed into the guest VM's root
+/// module. Protocol framing, sessions, op dispatch, and message formatting run
+/// in the isolated protocol VM (`lisp/techne/nrepl.scm`), never here.
 const LISP: &str = r#"
 (define *1 #f) (define *2 #f) (define *3 #f) (define *e #f)
 (define (%nrepl-interrupt? c)
@@ -187,41 +145,255 @@ const LISP: &str = r#"
       (let drain () (unless (eof-object? (channel-recv choices)) (drain))))))
 "#;
 
-/// Answers to one request: every message carries its id and session.
+/// The sessions a principal may have at once (mirrors Scheme `nrepl-max-sessions`).
+const SESSIONS: usize = 16;
+
+/// Most jobs `Server::poll` handles at once.
+const JOBS_PER_POLL: usize = 64;
+
+/// At most this many parts of a value are shown (and held).
+const MAX_PARTS: usize = 500;
+
+/// Maximum total queued TCP input bytes awaiting the protocol VM thread.
+const MAX_PENDING_INPUT_BYTES: usize = 4 * 1024 * 1024;
+
+/// Read buffer size per TCP `read` call.
+const READ_CHUNK_SIZE: usize = 64 * 1024;
+
+/// Maximum UTF-8 bytes sent for an inspector top-level value preview.
+const INSPECT_VALUE_LIMIT: usize = 2000;
+
+/// Maximum UTF-8 bytes sent for each inspector part preview.
+const INSPECT_PART_LIMIT: usize = 200;
+
+/// Answers to one request: every message carries its raw canonical bencode
+/// `id` bytes (never parsed in Rust) and `session`.
 #[derive(Clone)]
-struct Reply {
-    out: mpsc::UnboundedSender<B>,
-    id: Option<B>,
-    session: Option<String>,
+struct ReplyTarget {
     conn: u64,
-    /// Who asked, on a connection served for someone
-    /// (`Remote::serve_stream_as`).
+    id_wire: Option<Vec<u8>>,
+    session: Option<String>,
+    /// Authoritative principal captured from Rust's connection table
+    /// (`Remote::serve_stream_as`), never from Scheme input.
     principal: Option<String>,
 }
 
-impl Reply {
-    fn send(&self, fields: Vec<(&str, B)>) {
-        let mut d: Vec<(&str, B)> = fields;
-        if let Some(id) = &self.id {
-            d.push(("id", id.clone()));
-        }
-        if let Some(s) = &self.session {
-            d.push(("session", B::str(s)));
-        }
-        let _ = self.out.send(dict(d));
+impl ReplyTarget {
+    fn emit(&self, proto: &ProtoTx, event: ProtoEvent) {
+        proto.send_ctrl(ProtoCtrl::Event(Box::new(event)));
     }
 
-    fn status(&self, statuses: &[&str]) {
-        self.send(vec![("status", B::List(statuses.iter().map(B::str).collect()))]);
+    fn error(&self, proto: &ProtoTx, message: impl Into<String>, statuses: &[&'static str]) {
+        self.emit(proto, ProtoEvent::Error { target: self.clone(), message: message.into(), statuses: statuses.to_vec() });
+    }
+}
+
+enum ProtoEvent {
+    Output {
+        target: ReplyTarget,
+        text: String,
+    },
+    EvalValue {
+        target: ReplyTarget,
+        value: Option<String>,
+        ns: String,
+    },
+    EvalError {
+        target: ReplyTarget,
+        message: String,
+        trace: Vec<String>,
+        interrupted: bool,
+    },
+    Status {
+        target: ReplyTarget,
+        statuses: Vec<&'static str>,
+    },
+    Error {
+        target: ReplyTarget,
+        message: String,
+        statuses: Vec<&'static str>,
+    },
+    Complete {
+        target: ReplyTarget,
+        candidates: Vec<(String, &'static str, String)>,
+    },
+    Info {
+        target: ReplyTarget,
+        kind: &'static str,
+        sym: String,
+        ns: String,
+        found: bool,
+        arglists: Option<String>,
+        doc: String,
+        file: Option<String>,
+        line: i64,
+        column: i64,
+        params: Vec<String>,
+        type_name: &'static str,
+    },
+    InspectView {
+        target: ReplyTarget,
+        title: Option<String>,
+        value: String,
+        parts: Vec<(String, String)>,
+        depth: i64,
+    },
+    DebugOpen {
+        target: ReplyTarget,
+        debug_id: u64,
+        condition: String,
+        condition_type: String,
+        restarts: Vec<(String, String)>,
+        trace: Vec<String>,
+    },
+    DebugEnd {
+        target: ReplyTarget,
+        debug_id: u64,
+    },
+}
+
+impl ProtoEvent {
+    fn conn(&self) -> u64 {
+        match self {
+            ProtoEvent::Output { target, .. }
+            | ProtoEvent::EvalValue { target, .. }
+            | ProtoEvent::EvalError { target, .. }
+            | ProtoEvent::Status { target, .. }
+            | ProtoEvent::Error { target, .. }
+            | ProtoEvent::Complete { target, .. }
+            | ProtoEvent::Info { target, .. }
+            | ProtoEvent::InspectView { target, .. }
+            | ProtoEvent::DebugOpen { target, .. }
+            | ProtoEvent::DebugEnd { target, .. } => target.conn,
+        }
     }
 
-    fn error(&self, message: &str, statuses: &[&str]) {
-        self.send(vec![("err", B::str(format!("{message}\n")))]);
-        let mut s = vec!["error"];
-        s.extend_from_slice(statuses);
-        s.push("done");
-        self.status(&s);
+    fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            ProtoEvent::EvalValue { .. }
+                | ProtoEvent::EvalError { .. }
+                | ProtoEvent::Status { .. }
+                | ProtoEvent::Error { .. }
+                | ProtoEvent::Complete { .. }
+                | ProtoEvent::Info { .. }
+                | ProtoEvent::InspectView { .. }
+        )
     }
+}
+
+enum ProtoCtrl {
+    Connect { conn: u64, principal: Option<String>, out: mpsc::UnboundedSender<Vec<u8>>, close: oneshot::Sender<()> },
+    Disconnect { conn: u64 },
+    Event(Box<ProtoEvent>),
+}
+
+enum ProtoInput {
+    Bytes { conn: u64, data: Vec<u8>, _permit: tokio::sync::OwnedSemaphorePermit },
+    ReadEof { conn: u64 },
+}
+
+enum ProtoMsg {
+    Ctrl(ProtoCtrl),
+    Input(ProtoInput),
+}
+
+#[derive(Default)]
+struct ProtoQueueState {
+    ctrl: VecDeque<ProtoCtrl>,
+    input: VecDeque<ProtoInput>,
+    closed: bool,
+}
+
+struct ProtoQueue {
+    state: Mutex<ProtoQueueState>,
+    ready: Condvar,
+}
+
+impl ProtoQueue {
+    fn new() -> Self {
+        Self { state: Mutex::default(), ready: Condvar::new() }
+    }
+
+    fn send_ctrl(&self, msg: ProtoCtrl) {
+        let mut state = lock(&self.state);
+        if !state.closed {
+            state.ctrl.push_back(msg);
+            self.ready.notify_one();
+        }
+    }
+
+    fn send_input(&self, msg: ProtoInput) {
+        let mut state = lock(&self.state);
+        if !state.closed {
+            state.input.push_back(msg);
+            self.ready.notify_one();
+        }
+    }
+
+    fn close(&self) {
+        let mut state = lock(&self.state);
+        state.closed = true;
+        self.ready.notify_all();
+    }
+
+    /// Always pops control/disconnect/guest-reply events before TCP input
+    /// chunks, so control and replies never stall behind a full input queue.
+    fn recv(&self) -> Option<ProtoMsg> {
+        let mut state = lock(&self.state);
+        loop {
+            if let Some(msg) = state.ctrl.pop_front() {
+                return Some(ProtoMsg::Ctrl(msg));
+            }
+            if state.closed {
+                return None;
+            }
+            if let Some(msg) = state.input.pop_front() {
+                return Some(ProtoMsg::Input(msg));
+            }
+            state = self.ready.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+/// Sending handle to the protocol VM thread. Kept outside `Shared` so the
+/// protocol thread never retains its own sender and exits once `Server` and
+/// all `Remote`s are dropped.
+struct ProtoTx {
+    queue: Arc<ProtoQueue>,
+    input_budget: Arc<tokio::sync::Semaphore>,
+}
+
+impl ProtoTx {
+    fn new(queue: Arc<ProtoQueue>, budget: usize) -> Self {
+        Self { queue, input_budget: Arc::new(tokio::sync::Semaphore::new(budget)) }
+    }
+
+    fn send_ctrl(&self, msg: ProtoCtrl) {
+        self.queue.send_ctrl(msg);
+    }
+
+    fn send_input(&self, msg: ProtoInput) {
+        self.queue.send_input(msg);
+    }
+}
+
+impl Drop for ProtoTx {
+    fn drop(&mut self) {
+        self.queue.close();
+    }
+}
+
+struct ConnState {
+    principal: Option<String>,
+    out: mpsc::UnboundedSender<Vec<u8>>,
+    /// Set once the client half-closes its write side (TCP read EOF).
+    read_eof: bool,
+    /// Number of accepted async jobs whose terminal reply has not been sent.
+    pending: usize,
+    /// Dropped when the connection is closed from the protocol side so the
+    /// Tokio reader task exits promptly.
+    _close: oneshot::Sender<()>,
 }
 
 enum DebugCmd {
@@ -243,56 +415,71 @@ enum Job {
         source: String,
         ns: Option<String>,
         debug: u8,
-        reply: Reply,
+        reply: ReplyTarget,
     },
     /// Tasks may run again: a future they wait on is ready, or a stop.
     Wake,
     Complete {
         prefix: String,
         ns: Option<String>,
-        reply: Reply,
+        reply: ReplyTarget,
     },
     Info {
         sym: String,
         kind: &'static str,
         ns: Option<String>,
-        reply: Reply,
+        reply: ReplyTarget,
     },
     Inspect {
         action: Inspect,
-        reply: Reply,
+        reply: ReplyTarget,
     },
     CloseSession(String),
     Debug {
         id: u64,
         cmd: DebugCmd,
+        reply: Option<ReplyTarget>,
     },
 }
 
 impl Job {
     /// Where it is answered, if it is.
-    fn reply(&self) -> Option<&Reply> {
+    fn reply(&self) -> Option<&ReplyTarget> {
         match self {
             Job::Eval { reply, .. } | Job::Complete { reply, .. } | Job::Info { reply, .. } | Job::Inspect { reply, .. } => Some(reply),
-            Job::Wake | Job::CloseSession(_) | Job::Debug { .. } => None,
+            Job::Debug { reply, .. } => reply.as_ref(),
+            Job::Wake | Job::CloseSession(_) => None,
         }
     }
 }
 
-/// State shared with the network side.
+/// State shared across the network tasks, protocol VM thread, and guest VM thread.
 struct Shared {
     jobs: Mutex<std::sync::mpsc::Sender<Job>>,
     /// Called after a job is posted: the world's owner runs `Server::poll`.
     wake: Box<dyn Fn() + Send + Sync>,
-    /// The sessions, and whose each is: a session is found by its owner
-    /// alone.
+    /// Authoritative session ownership map (defense-in-depth alongside Scheme).
     sessions: Mutex<HashMap<String, Option<String>>>,
     /// The `techne-debug-subscribe` requests, in the order they came.
-    subscribers: Mutex<Vec<Reply>>,
+    subscribers: Mutex<Vec<ReplyTarget>>,
     /// Evaluations in progress, by key (in the order they started).
-    running: Mutex<std::collections::BTreeMap<u64, Running>>,
+    running: Mutex<BTreeMap<u64, Running>>,
     debuggers: Mutex<Debuggers>,
     next: AtomicU64,
+}
+
+impl Shared {
+    fn post(&self, job: Job) {
+        let _ = lock(&self.jobs).send(job);
+        (self.wake)();
+    }
+
+    fn session_allowed(&self, session: &Option<String>, principal: &Option<String>) -> bool {
+        match session {
+            Some(s) => lock(&self.sessions).get(s) == Some(principal),
+            None => principal.is_none(),
+        }
+    }
 }
 
 /// The debuggers waiting for a choice, and the connections gone.
@@ -316,8 +503,8 @@ struct Waiting {
 struct Running {
     session: Option<String>,
     principal: Option<String>,
-    /// Its request's id.
-    id: Option<B>,
+    /// Canonical bencode bytes of its request's `id`.
+    id_wire: Option<Vec<u8>>,
     /// The execution of its task, and the interrupt handle of its world:
     /// a world the server moved from keeps its own.
     exec: Option<(ExecId, InterruptHandle)>,
@@ -326,7 +513,7 @@ struct Running {
 /// A debugger of a task no evaluation waits for.
 struct External {
     /// The subscription told.
-    reply: Reply,
+    reply: ReplyTarget,
     task: TaskId,
     /// The task's execution, stopped if the server moves to another world.
     exec: Option<ExecId>,
@@ -334,7 +521,7 @@ struct External {
 
 /// An evaluation in progress, on the VM thread.
 struct Evaluation {
-    reply: Reply,
+    reply: ReplyTarget,
     task: TaskId,
     /// The exact module instance captured when the evaluation was admitted.
     module: ModuleRef,
@@ -348,26 +535,20 @@ enum SessionModule {
     Retired,
 }
 
-use crate::lock;
-
-impl Shared {
-    fn post(&self, job: Job) {
-        let _ = lock(&self.jobs).send(job);
-        (self.wake)();
-    }
-}
-
-/// An inspected value and its labelled parts.
+/// An inspected value and its labelled parts (guest VM roots).
 struct Shown {
     value: Value,
     parts: Vec<(String, Value)>,
 }
 
-/// State of the VM thread.
+/// State of the guest VM thread.
 struct State {
     /// The interrupt handle of the world.
     interrupt: InterruptHandle,
     shared: Arc<Shared>,
+    /// Weak handle to the protocol VM thread (`Server` and `Remote` hold
+    /// the strong `Arc`, so guest VM closures never keep the thread alive).
+    proto: std::sync::Weak<ProtoTx>,
     /// The evaluations in progress, by key.
     evals: RefCell<HashMap<u64, Evaluation>>,
     inspectors: RefCell<HashMap<Option<String>, Vec<Shown>>>,
@@ -390,6 +571,18 @@ struct State {
 }
 
 impl State {
+    fn emit(&self, reply: &ReplyTarget, event: ProtoEvent) {
+        if let Some(proto) = self.proto.upgrade() {
+            reply.emit(&proto, event);
+        }
+    }
+
+    fn error(&self, reply: &ReplyTarget, message: impl Into<String>, statuses: &[&'static str]) {
+        if let Some(proto) = self.proto.upgrade() {
+            reply.error(&proto, message, statuses);
+        }
+    }
+
     /// The session's current module slot, if that exact instance is still live.
     fn session_module(&self, vm: &Vm, session: &Option<String>) -> Result<u32, Error> {
         match self.modules.borrow().get(session).copied() {
@@ -421,18 +614,6 @@ impl State {
     }
 }
 
-fn truncate(mut s: String, max: usize) -> String {
-    if s.len() > max {
-        let mut cut = max;
-        while !s.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        s.truncate(cut);
-        s.push_str("...");
-    }
-    s
-}
-
 fn condition_text(vm: &mut Vm, c: &Value) -> String {
     vm.call_global("condition/report-string", std::slice::from_ref(c))
         .ok()
@@ -443,17 +624,23 @@ fn condition_text(vm: &mut Vm, c: &Value) -> String {
 /// Start an evaluation: a task of its own runs it (`%nrepl-run`), so it
 /// can wait (for a debugger's choice, a process, a timer) while others go
 /// on, and reports it (`finish`).
-fn start_eval(vm: &mut Vm, state: &Rc<State>, name: String, source: String, ns: Option<String>, debug: u8, reply: Reply) {
+fn start_eval(vm: &mut Vm, state: &Rc<State>, name: String, source: String, ns: Option<String>, debug: u8, reply: ReplyTarget) {
     let module = match state.module(vm, &ns, &reply.session) {
         Ok(m) => m,
-        Err(e) => return reply.error(&e.to_string(), &["namespace-not-found"]),
+        Err(e) => return state.error(&reply, e.to_string(), &["namespace-not-found"]),
     };
     let Some(module_ref) = vm.module_ref(module) else {
-        return reply.error("session module is no longer live", &["namespace-not-found"]);
+        return state.error(&reply, "session module is no longer live", &["namespace-not-found"]);
     };
     let key = state.shared.next.fetch_add(1, Ordering::Relaxed);
     let sink = reply.clone();
-    let task = techne_vm::stdlib::make_output_port(vm, move |text| sink.send(vec![("out", B::str(text))])).and_then(|port| {
+    let weak_proto = state.proto.clone();
+    let task = techne_vm::stdlib::make_output_port(vm, move |text| {
+        if let Some(proto) = weak_proto.upgrade() {
+            sink.emit(&proto, ProtoEvent::Output { target: sink.clone(), text: text.to_string() });
+        }
+    })
+    .and_then(|port| {
         let module = vm.module_name(module);
         let args = [
             Value::fixnum(key as i64).expect("a key"),
@@ -469,11 +656,12 @@ fn start_eval(vm: &mut Vm, state: &Rc<State>, name: String, source: String, ns: 
     match task {
         Ok(task) => {
             let exec = vm.task_execution(&task).map(|e| (e, state.interrupt.clone()));
-            let running = Running { session: reply.session.clone(), principal: reply.principal.clone(), id: reply.id.clone(), exec };
+            let running =
+                Running { session: reply.session.clone(), principal: reply.principal.clone(), id_wire: reply.id_wire.clone(), exec };
             lock(&state.shared.running).insert(key, running);
             state.evals.borrow_mut().insert(key, Evaluation { reply, task, module: module_ref });
         }
-        Err(e) => reply.error(&e.to_string(), &[]),
+        Err(e) => state.error(&reply, e.to_string(), &[]),
     }
 }
 
@@ -488,40 +676,25 @@ fn finish(vm: &mut Vm, state: &Rc<State>, key: u64, result: &Value, trace: &[Str
     let parts: Vec<Value> = vm.get(result).unwrap_or_default();
     match &parts[..] {
         [tag, v] if tag.symbol_name().as_deref() == Some("ok") => {
-            if !v.is_void() {
-                reply.send(vec![("value", B::str(vm.repr(v))), ("ns", B::str(module))]);
-            }
-            reply.status(&["done"]);
+            let value = (!v.is_void()).then(|| vm.repr(v));
+            state.emit(&reply, ProtoEvent::EvalValue { target: reply.clone(), value, ns: module.to_string() });
         }
         [_, condition] => {
             let message = condition_text(vm, condition);
-            report_error(&reply, &message, trace);
+            report_error(state, &reply, &message, trace);
         }
-        _ => reply.error("the evaluation reported nothing", &[]),
+        _ => state.error(&reply, "the evaluation reported nothing", &[]),
     }
 }
 
 /// Report an evaluation that failed with MESSAGE, raised at TRACE.
-fn report_error(reply: &Reply, message: &str, trace: &[String]) {
-    if message == techne_vm::vm::INTERRUPTED {
-        reply.status(&["interrupted"]);
-        reply.status(&["done"]);
-        return;
-    }
-    let mut err = format!("error: {message}\n");
-    for frame in trace {
-        err.push_str(&format!("  in {frame}\n"));
-    }
-    reply.send(vec![("err", B::str(err))]);
-    reply.send(vec![("ex", B::str("error")), ("root-ex", B::str("error")), ("status", B::List(vec![B::str("eval-error")]))]);
-    reply.status(&["done"]);
+fn report_error(state: &State, reply: &ReplyTarget, message: &str, trace: &[String]) {
+    let interrupted = message == techne_vm::vm::INTERRUPTED;
+    state.emit(reply, ProtoEvent::EvalError { target: reply.clone(), message: message.to_string(), trace: trace.to_vec(), interrupted });
 }
 
-/// Report the evaluations whose task ended without reporting (killed,
-/// say).
+/// Report the evaluations whose task ended without reporting (killed, say).
 fn report_ended(vm: &mut Vm, state: &Rc<State>) {
-    // The debuggers of tasks no evaluation waits for, if they ended
-    // without closing them.
     let tasks: Vec<(u64, TaskId)> = state.external.borrow().iter().map(|(id, e)| (*id, e.task.clone())).collect();
     for (id, task) in tasks {
         if vm.task_result(&task).is_some() {
@@ -534,7 +707,6 @@ fn report_ended(vm: &mut Vm, state: &Rc<State>) {
         evals.iter().filter_map(|(k, e)| vm.task_result(&e.task).map(|r| (*k, r))).collect()
     };
     for (key, result) in ended {
-        // Its debuggers, if it was killed waiting in one.
         let debuggers: Vec<u64> = state.debugger_evals.borrow().iter().filter(|(_, k)| **k == key).map(|(id, _)| *id).collect();
         for id in debuggers {
             let _ = vm.call_global("%nrepl-forget", &[Value::fixnum(id as i64).expect("an id")]);
@@ -543,15 +715,14 @@ fn report_ended(vm: &mut Vm, state: &Rc<State>) {
         let Some(eval) = state.evals.borrow_mut().remove(&key) else { continue };
         lock(&state.shared.running).remove(&key);
         match result {
-            Ok(_) => eval.reply.status(&["done"]),
-            Err(e) => report_error(&eval.reply, &e.msg, &[]),
+            Ok(_) => state.emit(&eval.reply, ProtoEvent::EvalValue { target: eval.reply.clone(), value: None, ns: String::new() }),
+            Err(e) => report_error(state, &eval.reply, &e.msg, &[]),
         }
     }
 }
 
-/// `%nrepl-debug-open`: debugger `id` (`%nrepl-debug-id`) for evaluation
-/// `key`, paused on `condition` with `restarts` (its own) and `trace`.
-/// Tells the client; false if the client has gone.
+/// `%nrepl-debug-open`: debugger `id` for evaluation `key`, paused on
+/// `condition` with `restarts` and `trace`. False if the client has gone.
 fn debug_open(
     vm: &mut Vm,
     state: &Rc<State>,
@@ -566,72 +737,73 @@ fn debug_open(
 }
 
 /// The client that last subscribed to debuggers, still connected.
-fn subscriber(shared: &Shared) -> Option<Reply> {
+fn subscriber(shared: &Shared) -> Option<ReplyTarget> {
     lock(&shared.subscribers).last().cloned()
 }
 
-/// Debugger `id` told to `reply`: see `debug_open`.
+/// Debugger `id` told to `reply`.
 fn debug_open_for(
     vm: &mut Vm,
     state: &Rc<State>,
-    reply: &Reply,
+    reply: &ReplyTarget,
     id: u64,
     condition: Value,
     restarts: &[Value],
     trace: &[String],
 ) -> Result<bool, Error> {
-    let mut described = Vec::new();
+    let mut described = Vec::with_capacity(restarts.len());
     for r in restarts {
         let name = vm.call_global("restart-name", std::slice::from_ref(r))?;
-        // The formals as written: (v) -> "v", (a . rest) -> "a . rest".
         let formals = vm.call_global("restart-formals", std::slice::from_ref(r))?;
-        let written = vm.repr(&formals);
-        let params = match written.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
-            Some(inner) => inner.to_string(),
-            None => format!(". {written}"),
-        };
-        described.push(dict([("name", B::str(vm.repr(&name))), ("params", B::str(params))]));
+        described.push((vm.repr(&name), vm.repr(&formals)));
     }
     {
         let mut debuggers = lock(&state.shared.debuggers);
-        // Its client has gone: no one would answer.
         if debuggers.gone.contains(&reply.conn) {
             return Ok(false);
         }
         debuggers.waiting.insert(id, Waiting { conn: reply.conn, principal: reply.principal.clone(), restarts: restarts.len() });
     }
     let message = condition_text(vm, &condition);
-    let kind = vm.call_global("%nrepl-condition-type", std::slice::from_ref(&condition)).ok().and_then(|t| vm.get::<String>(&t).ok());
+    let kind = vm
+        .call_global("%nrepl-condition-type", std::slice::from_ref(&condition))
+        .ok()
+        .and_then(|t| vm.get::<String>(&t).ok())
+        .unwrap_or_default();
     state.conditions.borrow_mut().insert(id, condition);
-    reply.send(vec![
-        ("status", B::List(vec![B::str("techne-debug")])),
-        ("debug-id", B::Int(id as i64)),
-        ("condition", B::str(message)),
-        ("condition-type", B::str(kind.unwrap_or_default())),
-        ("restarts", B::List(described)),
-        ("frames", B::List(trace.iter().map(B::str).collect())),
-        ("frame-list", B::List(trace.iter().map(|f| frame_fields(f)).collect())),
-    ]);
+    state.emit(
+        reply,
+        ProtoEvent::DebugOpen {
+            target: reply.clone(),
+            debug_id: id,
+            condition: message,
+            condition_type: kind,
+            restarts: described,
+            trace: trace.to_vec(),
+        },
+    );
     Ok(true)
 }
 
-/// `%nrepl-debug-close`: debugger `id` of evaluation `key` ended, however
-/// it did; the client closes what shows it.
+/// `%nrepl-debug-close`: debugger `id` of evaluation `key` ended.
 fn debug_close(state: &Rc<State>, key: u64, id: u64) {
     lock(&state.shared.debuggers).waiting.remove(&id);
     state.conditions.borrow_mut().remove(&id);
     state.debugger_evals.borrow_mut().remove(&id);
-    let end = vec![("status", B::List(vec![B::str("techne-debug-end")])), ("debug-id", B::Int(id as i64))];
     if let Some(external) = state.external.borrow_mut().remove(&id) {
-        external.reply.send(end);
+        state.emit(&external.reply, ProtoEvent::DebugEnd { target: external.reply.clone(), debug_id: id });
     } else if let Some(eval) = state.evals.borrow().get(&key) {
-        eval.reply.send(end);
+        state.emit(&eval.reply, ProtoEvent::DebugEnd { target: eval.reply.clone(), debug_id: id });
     }
 }
 
-/// Hand debugger `id` the client's choice; once only.
-fn choose(vm: &mut Vm, state: &Rc<State>, id: u64, cmd: DebugCmd) {
+/// Hand debugger `id` the client's choice; once only. Emits `done` (or
+/// `no-debugger` + `error` + `done`) to `reply` once the guest VM applies it.
+fn choose(vm: &mut Vm, state: &Rc<State>, id: u64, cmd: DebugCmd, reply: Option<ReplyTarget>) {
     if lock(&state.shared.debuggers).waiting.remove(&id).is_none() {
+        if let Some(reply) = reply {
+            state.error(&reply, format!("no debugger {id} is waiting"), &["no-debugger"]);
+        }
         return;
     }
     let choice = match cmd {
@@ -641,13 +813,19 @@ fn choose(vm: &mut Vm, state: &Rc<State>, id: u64, cmd: DebugCmd) {
             vm.make_string(&args).and_then(|args| vm.call_global("cons", &[i, args]))
         }
     };
-    // Registered before its debugger was announced, the channel is there
-    // unless the debugger ended meanwhile; it holds the one choice.
-    let _ = choice.and_then(|c| vm.call_global("%nrepl-choose", &[Value::fixnum(id as i64).expect("an id"), c]));
+    let applied = choice.and_then(|c| vm.call_global("%nrepl-choose", &[Value::fixnum(id as i64).expect("an id"), c]));
+    if let Some(reply) = reply {
+        match applied {
+            Ok(v) if v.is_truthy() => {
+                state.emit(&reply, ProtoEvent::Status { target: reply.clone(), statuses: vec!["done"] });
+            }
+            Ok(_) => state.error(&reply, format!("no debugger {id} is waiting"), &["no-debugger"]),
+            Err(e) => state.error(&reply, e.to_string(), &["no-debugger"]),
+        }
+    }
 }
 
-/// The user's frames where the condition a handler runs for was raised:
-/// down to the evaluation's own (the server's code, the prelude's loop).
+/// The user's frames where the condition a handler runs for was raised.
 fn user_backtrace(vm: &Vm) -> Vec<String> {
     let mut frames: Vec<String> =
         vm.raise_backtrace().iter().take_while(|f| !f.contains(INTERNAL) && !f.starts_with("%eval-forms ")).cloned().collect();
@@ -657,92 +835,89 @@ fn user_backtrace(vm: &Vm) -> Vec<String> {
     frames
 }
 
-/// A frame of a backtrace, "name (file:line:col)", as its parts: `text`,
-/// and `name`, `file`, `line` and `column` where it has them. Names have no
-/// " (" in them, file names may: the first one ends the name.
-fn frame_fields(frame: &str) -> B {
-    let mut fields = vec![("text", B::str(frame))];
-    if let Some((name, at)) = frame.split_once(" (")
-        && let Some(at) = at.strip_suffix(')')
-    {
-        fields.push(("name", B::str(name)));
-        let mut parts = at.rsplitn(3, ':');
-        match (parts.next().and_then(|c| c.parse().ok()), parts.next().and_then(|l| l.parse().ok()), parts.next()) {
-            (Some(column), Some(line), Some(file)) => {
-                fields.extend([("file", B::str(file)), ("line", B::Int(line)), ("column", B::Int(column))]);
-            }
-            _ => fields.push(("file", B::str(at))),
-        }
-    }
-    dict(fields)
-}
-
 fn is_procedure(vm: &mut Vm, v: &Value) -> bool {
     vm.call_global("procedure?", std::slice::from_ref(v)).is_ok_and(|r| r.is_truthy())
 }
 
-fn complete(vm: &mut Vm, module: u32, prefix: &str, reply: &Reply) {
-    let mut out = Vec::new();
+fn complete(vm: &mut Vm, proto: &ProtoTx, module: u32, prefix: &str, reply: &ReplyTarget) {
     let ns = vm.module_name(module);
-    for (name, kind) in vm.completions(module).into_iter().filter(|(n, _)| n.starts_with(prefix)).take(500) {
-        // nREPL's names for the kinds.
-        let kind = match kind {
-            complete::Kind::Syntax => "special-form",
-            complete::Kind::Macro => "macro",
-            complete::Kind::Procedure => "function",
-            complete::Kind::Variable => "var",
-        };
-        out.push(dict([("candidate", B::str(&*name)), ("type", B::str(kind)), ("ns", B::str(&*ns))]));
-    }
-    reply.send(vec![("completions", B::List(out))]);
-    reply.status(&["done"]);
+    let candidates = vm
+        .completions(module)
+        .into_iter()
+        .filter(|(n, _)| n.starts_with(prefix))
+        .take(500)
+        .map(|(name, kind)| {
+            let kind = match kind {
+                complete::Kind::Syntax => "special-form",
+                complete::Kind::Macro => "macro",
+                complete::Kind::Procedure => "function",
+                complete::Kind::Variable => "var",
+            };
+            (name.to_string(), kind, ns.to_string())
+        })
+        .collect();
+    reply.emit(proto, ProtoEvent::Complete { target: reply.clone(), candidates });
 }
 
-fn info(vm: &mut Vm, module: u32, sym: &str, kind: &str, reply: &Reply) {
+fn info(vm: &mut Vm, proto: &ProtoTx, module: u32, sym: &str, kind: &'static str, reply: &ReplyTarget) {
     let v = vm.get_global_in(module, sym);
     let proc_info = v.as_ref().filter(|v| is_procedure(vm, v)).and_then(|v| vm.procedure_info(v));
     let described = vm.describe_binding(module, sym);
+    let ns = vm.module_name(module);
     if described.ends_with(": unbound") {
-        reply.status(&["done", "no-info"]);
+        reply.emit(
+            proto,
+            ProtoEvent::Info {
+                target: reply.clone(),
+                kind,
+                sym: sym.to_string(),
+                ns: ns.to_string(),
+                found: false,
+                arglists: None,
+                doc: String::new(),
+                file: None,
+                line: 0,
+                column: 0,
+                params: Vec::new(),
+                type_name: "",
+            },
+        );
         return;
     }
-    let ns = vm.module_name(module);
-    let mut fields = vec![("name", B::str(sym)), ("ns", B::str(&*ns))];
-    let mut params = Vec::new();
-    match &proc_info {
-        Some(i) if !i.native => {
-            params = i.params.iter().map(|p| B::str(&**p)).collect();
-            fields.push(("arglists-str", B::str(format!("({})", i.params.join(" ")))));
-            fields.push(("doc", B::str(i.doc.as_deref().unwrap_or(""))));
-            if let Some(file) = &i.file {
-                fields.push(("file", B::str(&**file)));
-                fields.push(("line", B::Int(i.line as i64)));
-                fields.push(("column", B::Int(i.column as i64)));
-            }
-        }
-        _ => fields.push(("doc", B::str(&described))),
-    }
+    let (arglists, doc, file, line, column, params) = match &proc_info {
+        Some(i) if !i.native => (
+            Some(format!("({})", i.params.join(" "))),
+            i.doc.as_deref().unwrap_or_default().to_string(),
+            i.file.as_deref().map(str::to_string),
+            i.line as i64,
+            i.column as i64,
+            i.params.iter().map(|p| p.to_string()).collect(),
+        ),
+        _ => (None, described, None, 0, 0, Vec::new()),
+    };
     let type_name = match (&proc_info, &v) {
         (Some(_), _) => "function",
         (None, Some(_)) => "variable",
         (None, None) if techne_vm::compiler::is_special_form(sym) => "special-form",
         _ => "macro",
     };
-    match kind {
-        "lookup" => reply.send(vec![("info", dict(fields))]),
-        "eldoc" => {
-            let doc = proc_info.as_ref().and_then(|i| i.doc.as_deref()).unwrap_or("");
-            reply.send(vec![
-                ("eldoc", B::List(vec![B::List(params)])),
-                ("name", B::str(sym)),
-                ("ns", B::str(&*ns)),
-                ("type", B::str(type_name)),
-                ("docstring", B::str(doc)),
-            ]);
-        }
-        _ => reply.send(fields),
-    }
-    reply.status(&["done"]);
+    reply.emit(
+        proto,
+        ProtoEvent::Info {
+            target: reply.clone(),
+            kind,
+            sym: sym.to_string(),
+            ns: ns.to_string(),
+            found: true,
+            arglists,
+            doc: if kind == "eldoc" { proc_info.as_ref().and_then(|i| i.doc.as_deref()).unwrap_or_default().to_string() } else { doc },
+            file,
+            line,
+            column,
+            params,
+            type_name,
+        },
+    );
 }
 
 /// Part `i` of `f`, or void if a failed look gave fewer.
@@ -750,16 +925,11 @@ fn field(f: &[Value], i: usize) -> Value {
     f.get(i).cloned().unwrap_or(Value::VOID)
 }
 
-/// At most this many parts of a value are shown (and held).
-const MAX: usize = 500;
-
-/// The labelled parts of a value, for the inspector: only those shown
-/// are held.
+/// The labelled parts of a value, for the inspector: only those shown are held.
 fn parts(vm: &mut Vm, v: &Value) -> (String, Vec<(String, Value)>) {
     let numbered = |items: Vec<Value>| items.into_iter().enumerate().map(|(i, x)| (i.to_string(), x)).collect();
-    // Up to MAX of `items`, held, and how many there are.
     fn first(items: Vec<Arg<'_>>) -> (usize, Vec<Value>) {
-        (items.len(), items.iter().take(MAX).map(Arg::value).collect())
+        (items.len(), items.iter().take(MAX_PARTS).map(Arg::value).collect())
     }
     let kind = vm.inspect(v, |a| a.kind()).ok().flatten();
     match kind {
@@ -775,7 +945,6 @@ fn parts(vm: &mut Vm, v: &Value) -> (String, Vec<(String, Value)>) {
             (format!("vector of {n} elements"), numbered(items))
         }
         Some(Kind::Record) => {
-            // The type's name and field names, then the fields.
             let (name, names, fields) = vm
                 .inspect(v, |a| {
                     let f = a.fields();
@@ -803,7 +972,7 @@ fn parts(vm: &mut Vm, v: &Value) -> (String, Vec<(String, Value)>) {
             let (n, parts) = vm
                 .inspect(&alist, |a| {
                     let entries = a.items().unwrap_or_default();
-                    let parts = entries.iter().take(MAX).filter_map(|e| match e.fields()[..] {
+                    let parts = entries.iter().take(MAX_PARTS).filter_map(|e| match e.fields()[..] {
                         [k, v] => Some((k.brief(), v.value())),
                         _ => None,
                     });
@@ -816,7 +985,7 @@ fn parts(vm: &mut Vm, v: &Value) -> (String, Vec<(String, Value)>) {
             let (n, parts) = vm
                 .inspect(v, |a| {
                     let entries = a.dict_entries();
-                    (entries.len() / 2, entries.chunks(2).take(MAX).map(|e| (e[0].brief(), e[1].value())).collect())
+                    (entries.len() / 2, entries.chunks(2).take(MAX_PARTS).map(|e| (e[0].brief(), e[1].value())).collect())
                 })
                 .unwrap_or_default();
             (format!("dict of {n} entries"), parts)
@@ -860,36 +1029,54 @@ fn show(vm: &mut Vm, value: Value) -> Shown {
     Shown { value, parts }
 }
 
-fn send_view(vm: &mut Vm, stack: &[Shown], reply: &Reply) {
+/// Truncate `s` to at most `max_bytes` of UTF-8 on a char boundary, appending `...` when clipped.
+fn clip_preview(mut s: String, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut cut = max_bytes;
+    while cut > 0 && !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    s.truncate(cut);
+    s.push_str("...");
+    s
+}
+
+fn send_view(vm: &mut Vm, proto: &ProtoTx, stack: &[Shown], reply: &ReplyTarget) {
     let Some(top) = stack.last() else {
-        reply.error("nothing is being inspected", &[]);
+        reply
+            .emit(proto, ProtoEvent::InspectView { target: reply.clone(), title: None, value: String::new(), parts: Vec::new(), depth: 0 });
         return;
     };
     let (title, _) = parts(vm, &top.value);
-    let parts = top.parts.iter().map(|(label, v)| B::List(vec![B::str(label), B::str(truncate(vm.repr(v), 200))])).collect();
-    reply.send(vec![
-        ("title", B::str(title)),
-        ("value", B::str(truncate(vm.repr(&top.value), 2000))),
-        ("parts", B::List(parts)),
-        ("depth", B::Int(stack.len() as i64)),
-    ]);
-    reply.status(&["done"]);
+    let encoded_parts = top.parts.iter().map(|(label, v)| (label.clone(), clip_preview(vm.repr(v), INSPECT_PART_LIMIT))).collect();
+    reply.emit(
+        proto,
+        ProtoEvent::InspectView {
+            target: reply.clone(),
+            title: Some(title),
+            value: clip_preview(vm.repr(&top.value), INSPECT_VALUE_LIMIT),
+            parts: encoded_parts,
+            depth: stack.len() as i64,
+        },
+    );
 }
 
-fn inspect(vm: &mut Vm, state: &Rc<State>, action: Inspect, reply: &Reply) {
+fn inspect(vm: &mut Vm, state: &Rc<State>, action: Inspect, reply: &ReplyTarget) {
     let key = reply.session.clone();
     match action {
         Inspect::Code(code) => {
             let module = match state.session_module(vm, &key) {
                 Ok(m) => m,
-                Err(e) => return reply.error(&e.to_string(), &["namespace-not-found"]),
+                Err(e) => return state.error(reply, e.to_string(), &["namespace-not-found"]),
             };
             match vm.eval_in(module, "<inspect>", &code) {
                 Ok(v) => {
                     let shown = show(vm, v);
                     state.inspectors.borrow_mut().insert(key.clone(), vec![shown]);
                 }
-                Err(e) => return reply.error(&e.to_string(), &[]),
+                Err(e) => return state.error(reply, e.to_string(), &[]),
             }
         }
         Inspect::Condition(id) => match state.conditions.borrow().get(&id).cloned() {
@@ -897,7 +1084,7 @@ fn inspect(vm: &mut Vm, state: &Rc<State>, action: Inspect, reply: &Reply) {
                 let shown = show(vm, c);
                 state.inspectors.borrow_mut().insert(key.clone(), vec![shown]);
             }
-            None => return reply.error(&format!("no debugger {id} is waiting"), &["no-debugger"]),
+            None => return state.error(reply, format!("no debugger {id} is waiting"), &["no-debugger"]),
         },
         Inspect::Part(i) => {
             let part = state.inspectors.borrow().get(&key).and_then(|s| s.last()).and_then(|top| top.parts.get(i)).map(|(_, v)| v.clone());
@@ -906,7 +1093,7 @@ fn inspect(vm: &mut Vm, state: &Rc<State>, action: Inspect, reply: &Reply) {
                     let shown = show(vm, v);
                     state.inspectors.borrow_mut().entry(key.clone()).or_default().push(shown);
                 }
-                None => return reply.error(&format!("no part {i}"), &[]),
+                None => return state.error(reply, format!("no part {i}"), &[]),
             }
         }
         Inspect::Pop => {
@@ -919,7 +1106,9 @@ fn inspect(vm: &mut Vm, state: &Rc<State>, action: Inspect, reply: &Reply) {
         }
     }
     let stack = state.inspectors.borrow_mut().remove(&key).unwrap_or_default();
-    send_view(vm, &stack, reply);
+    if let Some(proto) = state.proto.upgrade() {
+        send_view(vm, &proto, &stack, reply);
+    }
     state.inspectors.borrow_mut().insert(key, stack);
 }
 
@@ -928,12 +1117,20 @@ fn handle(vm: &mut Vm, state: &Rc<State>, job: Job) {
         Job::Eval { name, source, ns, debug, reply } => start_eval(vm, state, name, source, ns, debug, reply),
         Job::Wake => {}
         Job::Complete { prefix, ns, reply } => match state.loaded_module(vm, &ns, &reply.session) {
-            Ok(module) => complete(vm, module, &prefix, &reply),
-            Err(e) => reply.error(&e.to_string(), &["namespace-not-found"]),
+            Ok(module) => {
+                if let Some(proto) = state.proto.upgrade() {
+                    complete(vm, &proto, module, &prefix, &reply);
+                }
+            }
+            Err(e) => state.error(&reply, e.to_string(), &["namespace-not-found"]),
         },
         Job::Info { sym, kind, ns, reply } => match state.loaded_module(vm, &ns, &reply.session) {
-            Ok(module) => info(vm, module, &sym, kind, &reply),
-            Err(e) => reply.error(&e.to_string(), &["namespace-not-found"]),
+            Ok(module) => {
+                if let Some(proto) = state.proto.upgrade() {
+                    info(vm, &proto, module, &sym, kind, &reply);
+                }
+            }
+            Err(e) => state.error(&reply, e.to_string(), &["namespace-not-found"]),
         },
         Job::Inspect { action, reply } => inspect(vm, state, action, &reply),
         Job::CloseSession(s) => {
@@ -941,41 +1138,42 @@ fn handle(vm: &mut Vm, state: &Rc<State>, job: Job) {
             state.inspectors.borrow_mut().remove(&s);
             state.modules.borrow_mut().remove(&s);
         }
-        Job::Debug { id, cmd } => choose(vm, state, id, cmd),
+        Job::Debug { id, cmd, reply } => choose(vm, state, id, cmd, reply),
     }
 }
 
-/// Most jobs `Server::poll` handles at once.
-const JOBS_PER_POLL: usize = 64;
-
 /// The nREPL service of a world someone else drives: [`Server::install`]
-/// it, then in turn [`Server::poll`] (requests, which may give the world
-/// tasks to run), a slice of the world's tasks, and [`Server::reap`]
-/// (evaluations that ended). Go round at once while `poll` says more
-/// requests wait or the slice ran out of time; else wait until the `wake`
-/// given to `install` is called or the world's next timer
-/// (`Vm::next_timer`), whichever comes first. Serve the network side
-/// ([`Remote::serve`]) on another thread. Evaluations run as tasks of the
-/// world, so the owner's slices run them.
+/// it, then in turn [`Server::poll`], a slice of the world's tasks, and
+/// [`Server::reap`]. Serve the network side ([`Remote::serve`]) on another
+/// thread.
 pub struct Server {
     rx: std::sync::mpsc::Receiver<Job>,
+    /// Keeps the protocol VM thread alive across `Server::replace` and until
+    /// `Server` and all `Remote`s are dropped (never stored strongly in `State`
+    /// so guest VM closures cannot extend its lifetime).
+    proto: Arc<ProtoTx>,
     state: Rc<State>,
 }
 
 /// The network side of a [`Server`], which can be sent to another thread.
 #[derive(Clone)]
-pub struct Remote(Arc<Shared>);
+pub struct Remote {
+    shared: Arc<Shared>,
+    proto: Arc<ProtoTx>,
+}
 
 impl Server {
-    /// Install the service into `vm`: its natives and, in the root module,
-    /// its Lisp helpers and `*1` `*2` `*3` `*e`. It grants nothing: what
-    /// evaluations reach is what `vm` was granted. `wake` is called, from
-    /// any thread, when a request arrives. Set `vm`'s wake notifier first:
-    /// the interrupt handle made here calls it to stop an evaluation.
-    /// Install into a world itself, not into one that is snapshotted: the
-    /// natives hold this server.
+    /// Install the service into `vm`: its guest eval/restart kernel in the
+    /// root module and an isolated host-side protocol VM running
+    /// `(techne nrepl)` + `(techne bencode)` with `Grants::NONE`.
     pub fn install(vm: &mut Vm, wake: impl Fn() + Send + Sync + 'static) -> Result<Server, Error> {
+        Self::install_inner(vm, wake).map(|(server, _)| server)
+    }
+
+    fn install_inner(vm: &mut Vm, wake: impl Fn() + Send + Sync + 'static) -> Result<(Server, std::thread::JoinHandle<()>), Error> {
         let (jobs, rx) = std::sync::mpsc::channel();
+        let queue = Arc::new(ProtoQueue::new());
+        let proto = Arc::new(ProtoTx::new(queue.clone(), MAX_PENDING_INPUT_BYTES));
         let shared = Arc::new(Shared {
             jobs: Mutex::new(jobs),
             wake: Box::new(wake),
@@ -985,42 +1183,37 @@ impl Server {
             debuggers: Mutex::default(),
             next: AtomicU64::new(1),
         });
-        Ok(Server { rx, state: attach(vm, shared)? })
+        let state = attach(vm, shared.clone(), Arc::downgrade(&proto))?;
+        let handle = spawn_proto(shared, queue)?;
+        Ok((Server { rx, proto, state }, handle))
     }
 
-    /// Move the service to `vm`, a world in place of the one it was in (a
-    /// deployment deployed again): clients stay connected and their
-    /// sessions go on, in `vm`; what was running in the world before fails
-    /// with `why`, its debuggers closed, without running Lisp there. As for
-    /// `install`, set `vm`'s wake notifier first. If the service cannot be
-    /// installed in `vm`, it stays where it was, and is handed back.
+    /// Move the service to `vm`, a world in place of the one it was in:
+    /// the isolated protocol VM, clients, and sessions stay intact while
+    /// work running in the previous world fails with `why`.
     pub fn replace(self, vm: &mut Vm, why: &str) -> Result<Server, (Server, Error)> {
-        let state = match attach(vm, self.state.shared.clone()) {
+        let state = match attach(vm, self.state.shared.clone(), Arc::downgrade(&self.proto)) {
             Ok(state) => state,
             Err(e) => return Err((self, e)),
         };
         if self.state.retired.borrow().is_none() {
             retire(&self.state, why.to_string());
         }
-        Ok(Server { rx: self.rx, state })
+        Ok(Server { rx: self.rx, proto: self.proto, state })
     }
 
     /// Evaluate in `module` from now on where a request names none and its
     /// session has not changed module (`in-module`): `user` until then.
-    /// A host serving a deployment gives the deployment's module, so that
-    /// a definition sent from its file redefines what the file defined.
     pub fn set_module(&self, module: ModuleRef) {
         self.state.default_module.set(Some(module));
     }
 
     /// The network side, to serve from another thread.
     pub fn remote(&self) -> Remote {
-        Remote(self.state.shared.clone())
+        Remote { shared: self.state.shared.clone(), proto: self.proto.clone() }
     }
 
-    /// Handle the requests waiting, up to a bound: whether more wait. It
-    /// runs no task and never blocks, but may give the world tasks to run
-    /// (an evaluation, a debugger's choice): run a slice after it.
+    /// Handle waiting requests up to a bound: returns whether more wait.
     pub fn poll(&self, vm: &mut Vm) -> bool {
         for _ in 0..JOBS_PER_POLL {
             match self.rx.try_recv() {
@@ -1031,9 +1224,7 @@ impl Server {
         true
     }
 
-    /// Report the evaluations whose tasks ended: call it after a slice of
-    /// the world's tasks. A poisoned world retires the server: its
-    /// evaluations fail, and so does whatever is asked after.
+    /// Report evaluations whose tasks ended. A poisoned world retires the server.
     pub fn reap(&self, vm: &mut Vm) {
         let state = &self.state;
         if state.retired.borrow().is_none() {
@@ -1053,15 +1244,13 @@ impl Server {
         match &*self.state.retired.borrow() {
             Some(why) => {
                 if let Some(reply) = job.reply() {
-                    reply.error(why, &[]);
+                    reply.error(&self.proto, why.clone(), &[]);
                 }
             }
             None => handle(vm, &self.state, job),
         }
     }
 
-    /// Wait for a request until `until` (for ever without one) and handle
-    /// it: false once no one can ask any more.
     fn wait(&self, vm: &mut Vm, until: Option<Instant>) -> bool {
         let job = match until {
             Some(at) => match self.rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
@@ -1079,11 +1268,11 @@ impl Server {
     }
 }
 
-/// The service's state in `vm`, its natives and Lisp helpers installed
-/// there.
-fn attach(vm: &mut Vm, shared: Arc<Shared>) -> Result<Rc<State>, Error> {
+/// Attach the service's guest-side state, natives, and minimal kernel to `vm`.
+fn attach(vm: &mut Vm, shared: Arc<Shared>, proto: std::sync::Weak<ProtoTx>) -> Result<Rc<State>, Error> {
     let state = Rc::new(State {
         shared,
+        proto,
         interrupt: vm.interrupt_handle(),
         evals: RefCell::new(HashMap::new()),
         inspectors: RefCell::new(HashMap::new()),
@@ -1128,7 +1317,6 @@ fn attach(vm: &mut Vm, shared: Arc<Shared>) -> Result<Rc<State>, Error> {
         #[vm]
         "(%nrepl-debug-request-open id condition restarts)" =>
             move |vm: &mut Vm, id: i64, c: Value, restarts: Vec<Value>| -> Result<Value, Error> {
-                // Moved to another world: a choice would reach that one.
                 if s.retired.borrow().is_some() {
                     return Ok(Value::FALSE);
                 }
@@ -1136,7 +1324,6 @@ fn attach(vm: &mut Vm, shared: Arc<Shared>) -> Result<Rc<State>, Error> {
                 let Some(default) = s.default_module.get().and_then(|m| vm.resolve_module(m)) else {
                     return Ok(Value::FALSE);
                 };
-                // Called from the handler: where the condition was raised.
                 let trace = user_backtrace(vm);
                 let exec = vm.task_execution(&task);
                 s.external.borrow_mut().insert(id as u64, External { reply: reply.clone(), task, exec });
@@ -1169,7 +1356,7 @@ fn attach(vm: &mut Vm, shared: Arc<Shared>) -> Result<Rc<State>, Error> {
                 None => {
                     if let Some(eval) = s_in.evals.borrow_mut().remove(&key) {
                         lock(&s_in.shared.running).remove(&key);
-                        eval.reply.error("session module is no longer live", &["namespace-not-found"]);
+                        s_in.error(&eval.reply, "session module is no longer live", &["namespace-not-found"]);
                     }
                     Ok(false)
                 }
@@ -1190,10 +1377,8 @@ fn attach(vm: &mut Vm, shared: Arc<Shared>) -> Result<Rc<State>, Error> {
 }
 
 /// Retire the server: debuggers closed and evaluations failed, without
-/// running Lisp.
+/// running Lisp in the guest VM.
 fn retire(state: &Rc<State>, why: String) {
-    // Tasks waiting for a debugger's choice would wait for ever, holding
-    // what they serve: they are stopped where they wait.
     let external: Vec<(u64, Option<ExecId>)> = state.external.borrow().iter().map(|(id, e)| (*id, e.exec)).collect();
     for (id, exec) in external {
         if let Some(exec) = exec {
@@ -1206,65 +1391,641 @@ fn retire(state: &Rc<State>, why: String) {
         debug_close(state, key, id);
     }
     for (_, eval) in state.evals.borrow_mut().drain() {
-        eval.reply.error(&why, &[]);
+        state.error(&eval.reply, why.clone(), &[]);
     }
     lock(&state.shared.running).clear();
     *state.retired.borrow_mut() = Some(why);
 }
 
+// --- Isolated protocol VM host (`(techne nrepl)` + `(techne bencode)`) ---
+
+fn spawn_proto(shared: Arc<Shared>, queue: Arc<ProtoQueue>) -> Result<std::thread::JoinHandle<()>, Error> {
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let handle = std::thread::Builder::new()
+        .name("techne-nrepl-proto".into())
+        .spawn(move || proto_thread(shared, queue, ready_tx))
+        .map_err(|e| Error::new(format!("nREPL protocol thread: {e}")))?;
+    ready_rx.recv().map_err(|_| Error::new("nREPL protocol VM did not start"))?.map_err(Error::new)?;
+    Ok(handle)
+}
+
+fn session_id(shared: &Shared) -> String {
+    let n = shared.next.fetch_add(1, Ordering::Relaxed);
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    format!("{:08x}-{:04x}-{:012x}", (t >> 32) as u32, n as u16, t as u64 & 0xffff_ffff_ffff)
+}
+
+fn conn_target(
+    conns: &RefCell<HashMap<u64, ConnState>>,
+    shared: &Shared,
+    conn: u64,
+    id_wire: Option<Bytes>,
+    session: Option<String>,
+) -> Option<ReplyTarget> {
+    let principal = conns.borrow().get(&conn)?.principal.clone();
+    if !shared.session_allowed(&session, &principal) {
+        return None;
+    }
+    Some(ReplyTarget { conn, id_wire: id_wire.map(|b| b.0), session, principal })
+}
+
+fn mark_conn_gone(shared: &Shared, conn: u64) -> Vec<u64> {
+    let mut debuggers = lock(&shared.debuggers);
+    debuggers.gone.insert(conn);
+    lock(&shared.subscribers).retain(|r| r.conn != conn);
+    debuggers.waiting.iter().filter(|(_, w)| w.conn == conn).map(|(id, _)| *id).collect()
+}
+
+fn disconnect_conn(conns: &RefCell<HashMap<u64, ConnState>>, shared: &Shared, conn: u64) {
+    conns.borrow_mut().remove(&conn);
+    for id in mark_conn_gone(shared, conn) {
+        shared.post(Job::Debug { id, cmd: DebugCmd::Abort, reply: None });
+    }
+}
+
+fn close_input_conn(conns: &RefCell<HashMap<u64, ConnState>>, shared: &Shared, conn: u64) {
+    for id in mark_conn_gone(shared, conn) {
+        shared.post(Job::Debug { id, cmd: DebugCmd::Abort, reply: None });
+    }
+    let close_now = match conns.borrow_mut().get_mut(&conn) {
+        Some(st) => {
+            st.read_eof = true;
+            st.pending == 0
+        }
+        None => false,
+    };
+    if close_now {
+        disconnect_conn(conns, shared, conn);
+    }
+}
+
+fn post_tracked(conns: &RefCell<HashMap<u64, ConnState>>, shared: &Shared, conn: u64, job: Job) {
+    shared.post(job);
+    if let Some(st) = conns.borrow_mut().get_mut(&conn) {
+        st.pending += 1;
+    }
+}
+
+fn make_proto_vm(shared: &Arc<Shared>, conns: &Rc<RefCell<HashMap<u64, ConnState>>>) -> Result<(Vm, Value), Error> {
+    let mut vm = Vm::with_grants(Grants::NONE);
+    let lisp_dir = techne_vm::library::lisp_dir();
+    vm.confine_reading(lisp_dir)?;
+    // Grant `Loading` solely while loading Techne's own protocol libraries
+    // from `lisp_dir`, then revoke it so runtime handles messages with NONE.
+    vm.set_grant(Capability::Loading, true);
+    let loaded = vm
+        .find_module(&lisp_dir.join("techne/nrepl.sld").to_string_lossy())
+        .and_then(|_| vm.eval_in(USER_MODULE, "<nrepl-proto>", "(import (techne nrepl))"));
+    vm.set_grant(Capability::Loading, false);
+    loaded?;
+
+    let c = conns.clone();
+    let s = shared.clone();
+    techne_vm::procedures! { vm;
+        #[vm]
+        "(%host-send conn bytes)" => move |_vm: &mut Vm, conn: i64, bytes: Bytes| {
+            let conn = conn as u64;
+            let failed = {
+                let borrow = c.borrow();
+                match borrow.get(&conn) {
+                    Some(state) => state.out.send(bytes.0).is_err(),
+                    None => false,
+                }
+            };
+            if failed {
+                disconnect_conn(&c, &s, conn);
+            }
+        };
+    }
+    let s = shared.clone();
+    techne_vm::procedures! { vm;
+        #[vm]
+        "(%host-next-session-id)" => move |_vm: &mut Vm| -> String { session_id(&s) };
+    }
+    let (c, s) = (conns.clone(), shared.clone());
+    techne_vm::procedures! { vm;
+        #[vm]
+        "(%host-register-session conn session)" => move |_vm: &mut Vm, conn: i64, session: String| -> bool {
+            let Some(principal) = c.borrow().get(&(conn as u64)).map(|st| st.principal.clone()) else { return false };
+            let mut sessions = lock(&s.sessions);
+            if principal.is_some() && sessions.values().filter(|owner| *owner == &principal).count() >= SESSIONS {
+                return false;
+            }
+            sessions.insert(session, principal);
+            true
+        };
+    }
+    let (c, s) = (conns.clone(), shared.clone());
+    techne_vm::procedures! { vm;
+        #[vm]
+        "(%host-close-session conn session)" => move |_vm: &mut Vm, conn: i64, session: String| {
+            let Some(principal) = c.borrow().get(&(conn as u64)).map(|st| st.principal.clone()) else { return };
+            let mut sessions = lock(&s.sessions);
+            if sessions.get(&session) == Some(&principal) {
+                sessions.remove(&session);
+                drop(sessions);
+                s.post(Job::CloseSession(session));
+            }
+        };
+    }
+    let (c, s) = (conns.clone(), shared.clone());
+    techne_vm::procedures! { vm;
+        "(%host-eval conn id-wire session name source ns debug)" =>
+            move |conn: i64, id_wire: Option<Bytes>, session: Option<String>, name: String, source: String, ns: Option<String>, debug: i64| {
+                let Some(reply) = conn_target(&c, &s, conn as u64, id_wire, session) else { return };
+                post_tracked(&c, &s, conn as u64, Job::Eval { name, source, ns, debug: debug.clamp(0, 2) as u8, reply });
+            };
+    }
+    let (c, s) = (conns.clone(), shared.clone());
+    techne_vm::procedures! { vm;
+        #[vm]
+        "(%host-interrupt conn session iid-wire)" =>
+            move |_vm: &mut Vm, conn: i64, session: Option<String>, iid_wire: Option<Bytes>| -> Value {
+                let Some(principal) = c.borrow().get(&(conn as u64)).map(|st| st.principal.clone()) else {
+                    return Value::symbol("session-idle");
+                };
+                if !s.session_allowed(&session, &principal) {
+                    return Value::symbol("session-idle");
+                }
+                let exec = {
+                    let running = lock(&s.running);
+                    let mine: Vec<&Running> = running.values().filter(|r| r.session == session && r.principal == principal).collect();
+                    match iid_wire.as_ref().map(|b| b.0.as_slice()) {
+                        Some(wanted) => match mine.iter().find(|r| r.id_wire.as_deref() == Some(wanted)) {
+                            Some(r) => Ok(r.exec.clone()),
+                            None if mine.is_empty() => Err("session-idle"),
+                            None => Err("interrupt-id-mismatch"),
+                        },
+                        None => mine.last().map(|r| r.exec.clone()).ok_or("session-idle"),
+                    }
+                };
+                match exec {
+                    Ok(exec) => {
+                        if let Some((exec, interrupt)) = exec {
+                            interrupt.stop(exec, Stop::Break);
+                        }
+                        Value::symbol("ok")
+                    }
+                    Err(why) => Value::symbol(why),
+                }
+            };
+    }
+    let (c, s) = (conns.clone(), shared.clone());
+    techne_vm::procedures! { vm;
+        #[vm]
+        "(%host-complete conn id-wire session prefix ns)" =>
+            move |_vm: &mut Vm, conn: i64, id_wire: Option<Bytes>, session: Option<String>, prefix: String, ns: Option<String>| {
+                let Some(reply) = conn_target(&c, &s, conn as u64, id_wire, session) else { return };
+                post_tracked(&c, &s, conn as u64, Job::Complete { prefix, ns, reply });
+            };
+    }
+    let (c, s) = (conns.clone(), shared.clone());
+    techne_vm::procedures! { vm;
+        "(%host-info conn id-wire session kind sym ns)" =>
+            move |conn: i64, id_wire: Option<Bytes>, session: Option<String>, kind: String, sym: String, ns: Option<String>| {
+                let Some(reply) = conn_target(&c, &s, conn as u64, id_wire, session) else { return };
+                let kind = match kind.as_str() {
+                    "lookup" => "lookup",
+                    "info" => "info",
+                    _ => "eldoc",
+                };
+                post_tracked(&c, &s, conn as u64, Job::Info { sym, kind, ns, reply });
+            };
+    }
+    let (c, s) = (conns.clone(), shared.clone());
+    techne_vm::procedures! { vm;
+        #[vm]
+        "(%host-inspect-code conn id-wire session code)" =>
+            move |_vm: &mut Vm, conn: i64, id_wire: Option<Bytes>, session: Option<String>, code: String| {
+                let Some(reply) = conn_target(&c, &s, conn as u64, id_wire, session) else { return };
+                post_tracked(&c, &s, conn as u64, Job::Inspect { action: Inspect::Code(code), reply });
+            };
+    }
+    let (c, s) = (conns.clone(), shared.clone());
+    techne_vm::procedures! { vm;
+        #[vm]
+        "(%host-inspect-part conn id-wire session index)" =>
+            move |_vm: &mut Vm, conn: i64, id_wire: Option<Bytes>, session: Option<String>, index: i64| {
+                let Some(reply) = conn_target(&c, &s, conn as u64, id_wire, session) else { return };
+                if let Ok(index) = usize::try_from(index) {
+                    post_tracked(&c, &s, conn as u64, Job::Inspect { action: Inspect::Part(index), reply });
+                }
+            };
+    }
+    let (c, s) = (conns.clone(), shared.clone());
+    techne_vm::procedures! { vm;
+        #[vm]
+        "(%host-inspect-pop conn id-wire session)" =>
+            move |_vm: &mut Vm, conn: i64, id_wire: Option<Bytes>, session: Option<String>| {
+                let Some(reply) = conn_target(&c, &s, conn as u64, id_wire, session) else { return };
+                post_tracked(&c, &s, conn as u64, Job::Inspect { action: Inspect::Pop, reply });
+            };
+    }
+    let (c, s) = (conns.clone(), shared.clone());
+    techne_vm::procedures! { vm;
+        #[vm]
+        "(%host-inspect-condition conn id-wire session debug-id)" =>
+            move |_vm: &mut Vm, conn: i64, id_wire: Option<Bytes>, session: Option<String>, debug_id: i64| -> bool {
+                if debug_id < 0 {
+                    return false;
+                }
+                let Some(reply) = conn_target(&c, &s, conn as u64, id_wire, session) else { return false };
+                let allowed = lock(&s.debuggers)
+                    .waiting
+                    .get(&(debug_id as u64))
+                    .is_some_and(|w| w.principal == reply.principal);
+                if allowed {
+                    post_tracked(&c, &s, conn as u64, Job::Inspect { action: Inspect::Condition(debug_id as u64), reply });
+                    true
+                } else {
+                    false
+                }
+            };
+    }
+    let (c, s) = (conns.clone(), shared.clone());
+    techne_vm::procedures! { vm;
+        #[vm]
+        "(%host-debug-subscribe conn id-wire session)" =>
+            move |_vm: &mut Vm, conn: i64, id_wire: Option<Bytes>, session: Option<String>| {
+                let Some(reply) = conn_target(&c, &s, conn as u64, id_wire, session) else { return };
+                let mut subscribers = lock(&s.subscribers);
+                subscribers.retain(|r| r.conn != reply.conn);
+                subscribers.push(reply);
+            };
+    }
+    let (c, s) = (conns.clone(), shared.clone());
+    techne_vm::procedures! { vm;
+        #[vm]
+        "(%host-debugger-restarts conn debug-id)" => move |_vm: &mut Vm, conn: i64, debug_id: i64| -> Value {
+            if debug_id < 0 {
+                return Value::FALSE;
+            }
+            let Some(principal) = c.borrow().get(&(conn as u64)).map(|st| st.principal.clone()) else {
+                return Value::FALSE;
+            };
+            lock(&s.debuggers)
+                .waiting
+                .get(&(debug_id as u64))
+                .filter(|w| w.principal == principal)
+                .and_then(|w| Value::fixnum(w.restarts as i64))
+                .unwrap_or(Value::FALSE)
+        };
+    }
+    let (c, s) = (conns.clone(), shared.clone());
+    techne_vm::procedures! { vm;
+        "(%host-debug-choose conn id-wire session debug-id restart args)" =>
+            move |conn: i64, id_wire: Option<Bytes>, session: Option<String>, debug_id: i64, restart: Option<i64>, args: String| -> bool {
+                if debug_id < 0 {
+                    return false;
+                }
+                let Some(reply) = conn_target(&c, &s, conn as u64, id_wire, session) else { return false };
+                let restarts = lock(&s.debuggers)
+                    .waiting
+                    .get(&(debug_id as u64))
+                    .filter(|w| w.principal == reply.principal)
+                    .map(|w| w.restarts);
+                let Some(restarts) = restarts else { return false };
+                let cmd = match restart {
+                    None => DebugCmd::Abort,
+                    Some(index) => match usize::try_from(index) {
+                        Ok(i) if i < restarts => DebugCmd::Restart(i, args),
+                        _ => return false,
+                    },
+                };
+                post_tracked(&c, &s, conn as u64, Job::Debug { id: debug_id as u64, cmd, reply: Some(reply) });
+                true
+            };
+    }
+    let (c, s) = (conns.clone(), shared.clone());
+    techne_vm::procedures! { vm;
+        #[vm]
+        "(%host-disconnect conn)" => move |_vm: &mut Vm, conn: i64| {
+            disconnect_conn(&c, &s, conn as u64);
+        };
+    }
+
+    let srv = vm.eval_in(
+        USER_MODULE,
+        "<nrepl-proto>",
+        "(make-nrepl-server
+           (dict 'send %host-send
+                 'next-session-id %host-next-session-id
+                 'register-session %host-register-session
+                 'close-session %host-close-session
+                 'eval %host-eval
+                 'interrupt %host-interrupt
+                 'complete %host-complete
+                 'info %host-info
+                 'inspect-code %host-inspect-code
+                 'inspect-part %host-inspect-part
+                 'inspect-pop %host-inspect-pop
+                 'inspect-condition %host-inspect-condition
+                 'debug-subscribe %host-debug-subscribe
+                 'debugger-restarts %host-debugger-restarts
+                 'debug-choose %host-debug-choose
+                 'disconnect %host-disconnect))",
+    )?;
+    Ok((vm, srv))
+}
+
+fn opt_string(vm: &mut Vm, s: Option<&str>) -> Result<Value, Error> {
+    match s {
+        Some(s) => vm.make_string(s),
+        None => Ok(Value::FALSE),
+    }
+}
+
+fn opt_bytes(vm: &mut Vm, b: Option<&[u8]>) -> Result<Value, Error> {
+    match b {
+        Some(b) => vm.make_bytevector(b),
+        None => Ok(Value::FALSE),
+    }
+}
+
+fn string_list(vm: &mut Vm, items: &[String]) -> Result<Value, Error> {
+    let vals: Vec<Value> = items.iter().map(|s| vm.make_string(s)).collect::<Result<_, _>>()?;
+    vm.make_list(&vals)
+}
+
+fn string_pair_list(vm: &mut Vm, items: &[(String, String)]) -> Result<Value, Error> {
+    let pairs: Vec<Value> = items
+        .iter()
+        .map(|(a, b)| {
+            let a = vm.make_string(a)?;
+            let b = vm.make_string(b)?;
+            vm.make_list(&[a, b])
+        })
+        .collect::<Result<_, _>>()?;
+    vm.make_list(&pairs)
+}
+
+fn target_args(vm: &mut Vm, target: &ReplyTarget) -> Result<[Value; 3], Error> {
+    Ok([
+        Value::fixnum(target.conn as i64).expect("conn id"),
+        opt_bytes(vm, target.id_wire.as_deref())?,
+        opt_string(vm, target.session.as_deref())?,
+    ])
+}
+
+fn emit_proto_event(vm: &mut Vm, srv: &Value, event: ProtoEvent) -> Result<(), Error> {
+    match event {
+        ProtoEvent::Output { target, text } => {
+            let [conn, id, sess] = target_args(vm, &target)?;
+            let text = vm.make_string(&text)?;
+            vm.call_global("nrepl-emit-output!", &[srv.clone(), conn, id, sess, text])?;
+        }
+        ProtoEvent::EvalValue { target, value, ns } => {
+            let [conn, id, sess] = target_args(vm, &target)?;
+            let value = opt_string(vm, value.as_deref())?;
+            let ns = vm.make_string(&ns)?;
+            vm.call_global("nrepl-emit-eval-value!", &[srv.clone(), conn, id, sess, value, ns])?;
+        }
+        ProtoEvent::EvalError { target, message, trace, interrupted } => {
+            let [conn, id, sess] = target_args(vm, &target)?;
+            let message = vm.make_string(&message)?;
+            let trace = string_list(vm, &trace)?;
+            vm.call_global("nrepl-emit-eval-error!", &[srv.clone(), conn, id, sess, message, trace, Value::bool(interrupted)])?;
+        }
+        ProtoEvent::Status { target, statuses } => {
+            let [conn, id, sess] = target_args(vm, &target)?;
+            let status_vals: Vec<Value> = statuses.iter().map(|s| vm.make_string(s)).collect::<Result<_, _>>()?;
+            let statuses = vm.make_list(&status_vals)?;
+            vm.call_global("nrepl-emit-status!", &[srv.clone(), conn, id, sess, statuses])?;
+        }
+        ProtoEvent::Error { target, message, statuses } => {
+            let [conn, id, sess] = target_args(vm, &target)?;
+            let message = vm.make_string(&message)?;
+            let status_vals: Vec<Value> = statuses.iter().map(|s| vm.make_string(s)).collect::<Result<_, _>>()?;
+            let statuses = vm.make_list(&status_vals)?;
+            vm.call_global("nrepl-emit-error!", &[srv.clone(), conn, id, sess, message, statuses])?;
+        }
+        ProtoEvent::Complete { target, candidates } => {
+            let [conn, id, sess] = target_args(vm, &target)?;
+            let items: Vec<Value> = candidates
+                .iter()
+                .map(|(name, kind, ns)| {
+                    let name = vm.make_string(name)?;
+                    let kind = vm.make_string(kind)?;
+                    let ns = vm.make_string(ns)?;
+                    vm.make_list(&[name, kind, ns])
+                })
+                .collect::<Result<_, _>>()?;
+            let list = vm.make_list(&items)?;
+            vm.call_global("nrepl-emit-completions!", &[srv.clone(), conn, id, sess, list])?;
+        }
+        ProtoEvent::Info { target, kind, sym, ns, found, arglists, doc, file, line, column, params, type_name } => {
+            let [conn, id, sess] = target_args(vm, &target)?;
+            let args = [
+                srv.clone(),
+                conn,
+                id,
+                sess,
+                vm.make_string(kind)?,
+                vm.make_string(&sym)?,
+                vm.make_string(&ns)?,
+                Value::bool(found),
+                opt_string(vm, arglists.as_deref())?,
+                vm.make_string(&doc)?,
+                opt_string(vm, file.as_deref())?,
+                vm.make_int(line)?,
+                vm.make_int(column)?,
+                string_list(vm, &params)?,
+                vm.make_string(type_name)?,
+            ];
+            vm.call_global("nrepl-emit-info!", &args)?;
+        }
+        ProtoEvent::InspectView { target, title, value, parts, depth } => {
+            let [conn, id, sess] = target_args(vm, &target)?;
+            let args = [
+                srv.clone(),
+                conn,
+                id,
+                sess,
+                opt_string(vm, title.as_deref())?,
+                vm.make_string(&value)?,
+                string_pair_list(vm, &parts)?,
+                vm.make_int(depth)?,
+            ];
+            vm.call_global("nrepl-emit-inspect-view!", &args)?;
+        }
+        ProtoEvent::DebugOpen { target, debug_id, condition, condition_type, restarts, trace } => {
+            let [conn, id, sess] = target_args(vm, &target)?;
+            let args = [
+                srv.clone(),
+                conn,
+                id,
+                sess,
+                vm.make_int(debug_id as i64)?,
+                vm.make_string(&condition)?,
+                vm.make_string(&condition_type)?,
+                string_pair_list(vm, &restarts)?,
+                string_list(vm, &trace)?,
+            ];
+            vm.call_global("nrepl-emit-debug-open!", &args)?;
+        }
+        ProtoEvent::DebugEnd { target, debug_id } => {
+            let [conn, id, sess] = target_args(vm, &target)?;
+            let did = vm.make_int(debug_id as i64)?;
+            vm.call_global("nrepl-emit-debug-end!", &[srv.clone(), conn, id, sess, did])?;
+        }
+    }
+    Ok(())
+}
+
+fn proto_thread(shared: Arc<Shared>, queue: Arc<ProtoQueue>, ready_tx: std::sync::mpsc::Sender<Result<(), String>>) {
+    let conns: Rc<RefCell<HashMap<u64, ConnState>>> = Rc::default();
+    let (mut vm, srv) = match make_proto_vm(&shared, &conns) {
+        Ok(pair) => {
+            let _ = ready_tx.send(Ok(()));
+            pair
+        }
+        Err(e) => {
+            let _ = ready_tx.send(Err(e.to_string()));
+            return;
+        }
+    };
+    while let Some(msg) = queue.recv() {
+        match msg {
+            ProtoMsg::Ctrl(ProtoCtrl::Connect { conn, principal, out, close }) => {
+                conns.borrow_mut().insert(conn, ConnState { principal, out, read_eof: false, pending: 0, _close: close });
+            }
+            ProtoMsg::Input(ProtoInput::Bytes { conn, data, _permit }) => {
+                let Some(principal) = conns.borrow().get(&conn).map(|st| st.principal.clone()) else { continue };
+                let ok = (|| -> Result<bool, Error> {
+                    let principal_val = opt_string(&mut vm, principal.as_deref())?;
+                    let chunk = vm.make_bytevector(&data)?;
+                    let res = vm.call_global(
+                        "nrepl-handle-bytes!",
+                        &[srv.clone(), Value::fixnum(conn as i64).expect("conn id"), principal_val, chunk],
+                    )?;
+                    Ok(res.is_truthy())
+                })()
+                .unwrap_or(false);
+                if !ok {
+                    let _ = vm.call_global("nrepl-disconnect!", &[srv.clone(), Value::fixnum(conn as i64).expect("conn id")]);
+                }
+            }
+            ProtoMsg::Input(ProtoInput::ReadEof { conn }) => {
+                if !conns.borrow().contains_key(&conn) {
+                    continue;
+                }
+                let _ = vm.call_global("nrepl-close-input!", &[srv.clone(), Value::fixnum(conn as i64).expect("conn id")]);
+                close_input_conn(&conns, &shared, conn);
+            }
+            ProtoMsg::Ctrl(ProtoCtrl::Disconnect { conn }) => {
+                let _ = vm.call_global("nrepl-disconnect!", &[srv.clone(), Value::fixnum(conn as i64).expect("conn id")]);
+            }
+            ProtoMsg::Ctrl(ProtoCtrl::Event(event)) => {
+                let conn = event.conn();
+                let terminal = event.is_terminal();
+                let _ = emit_proto_event(&mut vm, &srv, *event);
+                if terminal {
+                    let close_now = match conns.borrow_mut().get_mut(&conn) {
+                        Some(st) => {
+                            st.pending = st.pending.saturating_sub(1);
+                            st.read_eof && st.pending == 0
+                        }
+                        None => false,
+                    };
+                    if close_now {
+                        disconnect_conn(&conns, &shared, conn);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// --- Tokio transport boundary ---
+
 impl Remote {
     /// Serve nREPL on `addr` (e.g. "127.0.0.1:7888"; port 0 picks one).
-    /// Calls `ready` with the bound address, then serves until the process
-    /// exits.
     pub fn serve(self, addr: &str, ready: impl FnOnce(std::net::SocketAddr)) -> std::io::Result<()> {
-        let shared = self.0;
+        let Remote { shared: _, proto } = self;
         techne_process::runtime().block_on(async {
             let listener = tokio::net::TcpListener::bind(addr).await?;
             ready(listener.local_addr()?);
             loop {
                 let (stream, _) = listener.accept().await?;
                 let _ = stream.set_nodelay(true);
-                tokio::spawn(connection(stream, shared.clone(), NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed), None));
+                tokio::spawn(connection(stream, proto.clone(), NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed), None));
             }
         })
     }
 
-    /// Serve one client on `stream`, a connection relayed from elsewhere
-    /// (a sandboxed worker's supervisor, which has the network), as one
-    /// accepted by `serve`, until it ends.
+    /// Serve one client on `stream`, a connection relayed from elsewhere.
     pub fn serve_stream(&self, stream: impl AsyncRead + AsyncWrite + Send + 'static) {
         self.serve_stream_as(stream, None)
     }
 
-    /// [`Remote::serve_stream`], for `principal` if given: whoever
-    /// relays the connection has authenticated its client as that. Such a
-    /// client's sessions, the evaluations it interrupts, its inspectors
-    /// and the debuggers it answers are its principal's alone, those of
-    /// others as unknown to it as if they were not there; it evaluates
-    /// and inspects in sessions only (`clone` first), a bounded number
-    /// of them. Clients served for no one, as before, share what is
-    /// theirs among themselves.
+    /// [`Remote::serve_stream`], for `principal` if given.
     pub fn serve_stream_as(&self, stream: impl AsyncRead + AsyncWrite + Send + 'static, principal: Option<String>) {
-        let shared = self.0.clone();
-        techne_process::runtime().spawn(connection(stream, shared, NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed), principal));
+        let proto = self.proto.clone();
+        techne_process::runtime().spawn(connection(stream, proto, NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed), principal));
     }
 
     /// Have the world's owner poll, as a request arriving does.
     fn wake(&self) {
-        self.0.post(Job::Wake);
+        self.shared.post(Job::Wake);
     }
 }
 
-/// The server's own world, on its thread: requests, then the evaluations'
-/// tasks, in turn, waiting for either when there is nothing to do.
+/// The number of the next client connected, whichever way.
+static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(1);
+
+async fn connection(stream: impl AsyncRead + AsyncWrite + Send + 'static, proto: Arc<ProtoTx>, conn: u64, principal: Option<String>) {
+    let (mut r, mut w) = tokio::io::split(stream);
+    let (out, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let (close_tx, close_rx) = oneshot::channel::<()>();
+    proto.send_ctrl(ProtoCtrl::Connect { conn, principal, out, close: close_tx });
+    let writer_proto = proto.clone();
+    let writer = tokio::spawn(async move {
+        let mut failed = false;
+        while let Some(bytes) = rx.recv().await {
+            if w.write_all(&bytes).await.is_err() {
+                failed = true;
+                break;
+            }
+        }
+        if failed {
+            writer_proto.send_ctrl(ProtoCtrl::Disconnect { conn });
+        } else {
+            let _ = w.shutdown().await;
+        }
+    });
+    let mut chunk = vec![0u8; READ_CHUNK_SIZE];
+    tokio::pin!(close_rx);
+    let read_eof = loop {
+        tokio::select! {
+            _ = &mut close_rx => break false,
+            res = r.read(&mut chunk) => match res {
+                Ok(0) => break true,
+                Err(_) => break false,
+                Ok(n) => {
+                    let permit = tokio::select! {
+                        _ = &mut close_rx => break false,
+                        permit = proto.input_budget.clone().acquire_many_owned(n as u32) => match permit {
+                            Ok(permit) => permit,
+                            Err(_) => break false,
+                        },
+                    };
+                    proto.send_input(ProtoInput::Bytes { conn, data: chunk[..n].to_vec(), _permit: permit });
+                }
+            }
+        }
+    };
+    if read_eof {
+        proto.send_input(ProtoInput::ReadEof { conn });
+    } else {
+        proto.send_ctrl(ProtoCtrl::Disconnect { conn });
+    }
+    let _ = writer.await;
+}
+
+/// The server's own world, on its thread.
 fn vm_thread(remote_tx: std::sync::mpsc::Sender<Remote>) {
-    // Trusted, but `exit` must not end the server.
     let mut vm = Vm::with_grants(Grants::ALL.without(Capability::HostControl));
     crate::install(&mut vm).expect("node library");
-    // Futures tasks wait on, and stops (interrupts), wake the loop below
-    // through a request of its own; set before the server is installed,
-    // whose interrupt handle calls it too. A request posted wakes the
-    // blocking wait by itself.
     let remote: Arc<std::sync::OnceLock<Remote>> = Arc::default();
     let woken = remote.clone();
     vm.set_wake_notifier(move || {
@@ -1287,8 +2048,6 @@ fn vm_thread(remote_tx: std::sync::mpsc::Sender<Remote>) {
         if matches!(progress, Progress::OutOfTime) {
             continue;
         }
-        // A request handled while waiting may give tasks to run: the loop
-        // goes round to run them.
         let until = vm.next_timer();
         if !server.wait(&mut vm, until) {
             return;
@@ -1296,262 +2055,13 @@ fn vm_thread(remote_tx: std::sync::mpsc::Sender<Remote>) {
     }
 }
 
-fn session_id(shared: &Shared) -> String {
-    let n = shared.next.fetch_add(1, Ordering::Relaxed);
-    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    format!("{:08x}-{:04x}-{:012x}", (t >> 32) as u32, n as u16, t as u64 & 0xffff_ffff_ffff)
-}
-
-/// The furthest line and column an `eval` may say its code starts at.
-const MAX_LINE: i64 = 1_000_000;
-const MAX_COLUMN: i64 = 10_000;
-
-const OPS: &[&str] = &[
-    "clone",
-    "close",
-    "ls-sessions",
-    "describe",
-    "eval",
-    "load-file",
-    "interrupt",
-    "completions",
-    "lookup",
-    "info",
-    "eldoc",
-    "techne-debug-restart",
-    "techne-debug-abort",
-    "techne-inspect",
-    "techne-inspect-part",
-    "techne-inspect-pop",
-    "techne-debug-inspect",
-    "techne-debug-subscribe",
-];
-
-/// The sessions a principal may have at once.
-const SESSIONS: usize = 16;
-
-/// The most bytes of a message, and so of what a connection may send
-/// before a whole one.
-const MESSAGE: usize = 32 << 20;
-
-fn dispatch(shared: &Arc<Shared>, msg: &B, out: &mpsc::UnboundedSender<B>, conn: u64, principal: &Option<String>) {
-    let text = |k: &str| msg.get(k).and_then(B::as_str).map(str::to_string);
-    let session = text("session");
-    let reply = Reply { out: out.clone(), id: msg.get("id").cloned(), session: session.clone(), conn, principal: principal.clone() };
-    // Another's session is as one that is not there.
-    if let Some(s) = &session
-        && lock(&shared.sessions).get(s) != Some(principal)
-    {
-        return reply.error(&format!("unknown session {s}"), &["unknown-session"]);
-    }
-    let op = text("op").unwrap_or_default();
-    // What is kept by session is kept apart by it: for a principal,
-    // nothing is kept without one, where another's would be.
-    if principal.is_some() && session.is_none() && !matches!(op.as_str(), "clone" | "describe" | "ls-sessions") {
-        return reply.error("a session is needed: clone one", &["no-session"]);
-    }
-    match op.as_str() {
-        "clone" => {
-            let mut sessions = lock(&shared.sessions);
-            if principal.is_some() && sessions.values().filter(|owner| *owner == principal).count() >= SESSIONS {
-                drop(sessions);
-                return reply.error(&format!("{SESSIONS} sessions at most"), &["too-many-sessions"]);
-            }
-            let id = session_id(shared);
-            sessions.insert(id.clone(), principal.clone());
-            drop(sessions);
-            reply.send(vec![("new-session", B::str(&id)), ("status", B::List(vec![B::str("done")]))]);
-        }
-        "close" => {
-            if let Some(s) = session {
-                lock(&shared.sessions).remove(&s);
-                shared.post(Job::CloseSession(s));
-            }
-            reply.status(&["done", "session-closed"]);
-        }
-        "ls-sessions" => {
-            let sessions = lock(&shared.sessions).iter().filter(|(_, owner)| *owner == principal).map(|(s, _)| B::str(s)).collect();
-            reply.send(vec![("sessions", B::List(sessions))]);
-            reply.status(&["done"]);
-        }
-        "describe" => {
-            let ops = B::Dict(OPS.iter().map(|o| (o.as_bytes().to_vec(), dict([]))).collect());
-            let version = |major: i64, minor: i64| dict([("major", B::Int(major)), ("minor", B::Int(minor)), ("incremental", B::Int(0))]);
-            reply.send(vec![
-                ("ops", ops),
-                ("versions", dict([("nrepl", version(1, 0)), ("techne", version(0, 1))])),
-                ("aux", dict([("current-ns", B::str("user"))])),
-            ]);
-            reply.status(&["done"]);
-        }
-        "eval" | "load-file" => {
-            let (source, name, line, column) = if op == "eval" {
-                // Positions in the client's file, which the source is
-                // padded to: bounded, so a message cannot make the server
-                // allocate what it likes.
-                let position = |k: &str, max: i64| msg.get(k).and_then(B::as_int).unwrap_or(1).clamp(1, max) as usize;
-                (text("code"), text("file"), position("line", MAX_LINE), position("column", MAX_COLUMN))
-            } else {
-                (text("file"), text("file-path").or_else(|| text("file-name")), 1, 1)
-            };
-            let Some(source) = source else { return reply.error("eval needs code", &["no-code"]) };
-            // Padding keeps line and column numbers of the client's file.
-            let source = format!("{}{}{}", "\n".repeat(line - 1), " ".repeat(column - 1), source);
-            // 1 (or "true"): pause on errors the code has restarts for;
-            // 2 (or "always"): on every error.
-            let debug = match msg.get("techne-debug") {
-                Some(d) if d.as_int() == Some(2) || d.as_str() == Some("always") => 2,
-                Some(d) if d.as_int() == Some(1) || d.as_str() == Some("true") => 1,
-                _ => 0,
-            };
-            shared.post(Job::Eval { name: name.unwrap_or_else(|| "<nrepl>".into()), source, ns: text("ns"), debug, reply });
-        }
-        "interrupt" => {
-            // The session's evaluation `interrupt-id` names, or its latest.
-            let exec = {
-                let running = lock(&shared.running);
-                let mine: Vec<&Running> = running.values().filter(|r| r.session == session && r.principal == *principal).collect();
-                match msg.get("interrupt-id") {
-                    Some(wanted) => match mine.iter().find(|r| r.id.as_ref() == Some(wanted)) {
-                        Some(r) => Ok(r.exec.clone()),
-                        None if mine.is_empty() => Err("session-idle"),
-                        None => Err("interrupt-id-mismatch"),
-                    },
-                    None => mine.last().map(|r| r.exec.clone()).ok_or("session-idle"),
-                }
-            };
-            match exec {
-                // Stopped where it runs or waits, a debugger's wait too.
-                Ok(exec) => {
-                    if let Some((exec, interrupt)) = exec {
-                        interrupt.stop(exec, Stop::Break);
-                    }
-                    reply.status(&["done"]);
-                }
-                Err("session-idle") => reply.status(&["done", "session-idle"]),
-                Err(why) => reply.status(&["error", why, "done"]),
-            }
-        }
-        "completions" => shared.post(Job::Complete { prefix: text("prefix").unwrap_or_default(), ns: text("ns"), reply }),
-        "lookup" | "info" | "eldoc" => {
-            let kind = match op.as_str() {
-                "lookup" => "lookup",
-                "info" => "info",
-                _ => "eldoc",
-            };
-            match text("sym").or_else(|| text("symbol")) {
-                Some(sym) => shared.post(Job::Info { sym, kind, ns: text("ns"), reply }),
-                None => reply.error("no symbol", &["no-symbol"]),
-            }
-        }
-        "techne-debug-restart" | "techne-debug-abort" => {
-            let id = msg.get("debug-id").and_then(B::as_int).unwrap_or(-1) as u64;
-            let mine = lock(&shared.debuggers).waiting.get(&id).filter(|w| w.principal == *principal).map(|w| w.restarts);
-            let Some(restarts) = mine else {
-                return reply.error(&format!("no debugger {id} is waiting"), &["no-debugger"]);
-            };
-            let cmd = if op == "techne-debug-abort" {
-                DebugCmd::Abort
-            } else {
-                let index = msg.get("restart").and_then(B::as_int).unwrap_or(-1);
-                match usize::try_from(index) {
-                    Ok(index) if index < restarts => DebugCmd::Restart(index, text("args").unwrap_or_default()),
-                    _ => return reply.error(&format!("no restart {index}"), &["no-restart"]),
-                }
-            };
-            shared.post(Job::Debug { id, cmd });
-            reply.status(&["done"]);
-        }
-        "techne-inspect" => match text("code") {
-            Some(code) => shared.post(Job::Inspect { action: Inspect::Code(code), reply }),
-            None => reply.error("techne-inspect needs code", &[]),
-        },
-        "techne-inspect-part" => match msg.get("index").and_then(B::as_int) {
-            Some(i) if i >= 0 => shared.post(Job::Inspect { action: Inspect::Part(i as usize), reply }),
-            _ => reply.error("techne-inspect-part needs an index", &[]),
-        },
-        "techne-inspect-pop" => shared.post(Job::Inspect { action: Inspect::Pop, reply }),
-        "techne-debug-subscribe" => {
-            let mut subscribers = lock(&shared.subscribers);
-            subscribers.retain(|r| r.conn != reply.conn);
-            subscribers.push(reply.clone());
-            drop(subscribers);
-            reply.status(&["techne-debug-subscribed"]);
-        }
-        "techne-debug-inspect" => match msg.get("debug-id").and_then(B::as_int) {
-            Some(id) if id >= 0 => {
-                let mine = lock(&shared.debuggers).waiting.get(&(id as u64)).is_some_and(|w| w.principal == *principal);
-                match mine {
-                    true => shared.post(Job::Inspect { action: Inspect::Condition(id as u64), reply }),
-                    false => reply.error(&format!("no debugger {id} is waiting"), &["no-debugger"]),
-                }
-            }
-            _ => reply.error("techne-debug-inspect needs a debug-id", &[]),
-        },
-        _ => reply.status(&["error", "unknown-op", "done"]),
-    }
-}
-
-/// The number of the next client connected, whichever way.
-static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(1);
-
-async fn connection(stream: impl AsyncRead + AsyncWrite + Send + 'static, shared: Arc<Shared>, conn: u64, principal: Option<String>) {
-    let (mut r, mut w) = tokio::io::split(stream);
-    let (out, mut rx) = mpsc::unbounded_channel::<B>();
-    let writer = tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            let mut bytes = Vec::new();
-            msg.encode(&mut bytes);
-            if w.write_all(&bytes).await.is_err() {
-                break;
-            }
-        }
-    });
-    let mut buf = Vec::new();
-    let mut chunk = vec![0u8; 64 * 1024];
-    'read: loop {
-        loop {
-            match parse(&buf) {
-                Ok(Some((_, used))) if used > MESSAGE => break 'read,
-                Ok(Some((msg, used))) => {
-                    buf.drain(..used);
-                    dispatch(&shared, &msg, &out, conn, &principal);
-                }
-                // As much as a message may be, and not one yet.
-                Ok(None) if buf.len() >= MESSAGE => break 'read,
-                Ok(None) => break,
-                Err(_) => break 'read,
-            }
-        }
-        match r.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-        }
-    }
-    // A debugger waiting for this client would wait forever.
-    let orphaned: Vec<u64> = {
-        let mut debuggers = lock(&shared.debuggers);
-        debuggers.gone.insert(conn);
-        // Holding its writer open.
-        lock(&shared.subscribers).retain(|r| r.conn != conn);
-        debuggers.waiting.iter().filter(|(_, w)| w.conn == conn).map(|(id, _)| *id).collect()
-    };
-    for id in orphaned {
-        shared.post(Job::Debug { id, cmd: DebugCmd::Abort });
-    }
-    drop(out);
-    let _ = writer.await;
-}
-
 /// Serve nREPL on `addr` (e.g. "127.0.0.1:7888"; port 0 picks one), with
-/// a world of its own on a thread of its own. Calls `ready` with the bound
-/// address, then serves until the process exits.
+/// a world of its own on a thread of its own.
 pub fn serve(addr: &str, ready: impl FnOnce(std::net::SocketAddr)) -> std::io::Result<()> {
     start()?.serve(addr, ready)
 }
 
-/// A server with a world of its own on a thread of its own, as `serve`
-/// has, serving no one yet: what serves clients on it.
+/// A server with a world of its own on a thread of its own, serving no one yet.
 pub fn start() -> std::io::Result<Remote> {
     let (remote_tx, remote_rx) = std::sync::mpsc::channel();
     std::thread::Builder::new().name("techne-nrepl-vm".into()).spawn(move || vm_thread(remote_tx))?;
@@ -1562,30 +2072,68 @@ pub fn start() -> std::io::Result<Remote> {
 mod tests {
     use super::*;
 
-    fn parts(frame: &str) -> Vec<(String, String)> {
-        let B::Dict(d) = frame_fields(frame) else { panic!() };
-        d.into_iter()
-            .map(|(k, v)| (String::from_utf8(k).unwrap(), v.as_str().map_or_else(|| format!("{:?}", v.as_int()), str::to_string)))
-            .collect()
+    #[test]
+    fn proto_thread_survives_replace_and_exits_after_server_and_remote_drop() {
+        let mut vm1 = Vm::with_grants(Grants::NONE);
+        let (server, handle) = Server::install_inner(&mut vm1, || {}).unwrap();
+        let remote = server.remote();
+
+        let mut vm2 = Vm::with_grants(Grants::NONE);
+        let server = server.replace(&mut vm2, "replaced").map_err(|(_, e)| e).unwrap();
+        assert!(!handle.is_finished(), "protocol thread must survive Server::replace");
+
+        drop(server);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!handle.is_finished(), "protocol thread must stay alive while Remote exists");
+
+        drop(remote);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !handle.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(handle.is_finished(), "protocol thread did not exit after Server and Remote dropped");
+        handle.join().unwrap();
     }
 
     #[test]
-    fn frames_split_into_their_parts() {
-        let get = |frame: &str, key: &str| parts(frame).into_iter().find(|(k, _)| k == key).map(|(_, v)| v);
-        let f = "risky (/src/a b.scm:12:3)";
-        assert_eq!(
-            (get(f, "name"), get(f, "file"), get(f, "line"), get(f, "column")),
-            (Some("risky".into()), Some("/src/a b.scm".into()), Some("Some(12)".into()), Some("Some(3)".into()))
-        );
-        // Parentheses and colons in the file's name.
-        let f = "f (/tmp/my (copy)/odd:name.scm:3:4)";
-        assert_eq!(
-            (get(f, "name"), get(f, "file"), get(f, "line")),
-            (Some("f".into()), Some("/tmp/my (copy)/odd:name.scm".into()), Some("Some(3)".into()))
-        );
-        // A file without a position, and no location at all.
-        assert_eq!(get("g (<prelude>)", "file"), Some("<prelude>".into()));
-        assert_eq!(get("g (<prelude>)", "line"), None);
-        assert_eq!((get("native", "name"), get("native", "text")), (None, Some("native".into())));
+    fn proto_queue_prioritizes_ctrl_over_full_input_budget() {
+        let queue = Arc::new(ProtoQueue::new());
+        let tx = ProtoTx::new(queue.clone(), 8);
+
+        let permit = tx.input_budget.clone().try_acquire_many_owned(8).unwrap();
+        tx.send_input(ProtoInput::Bytes { conn: 1, data: vec![0u8; 8], _permit: permit });
+        assert!(tx.input_budget.clone().try_acquire_many_owned(1).is_err(), "budget should be exhausted");
+
+        tx.send_ctrl(ProtoCtrl::Disconnect { conn: 1 });
+        assert!(matches!(queue.recv(), Some(ProtoMsg::Ctrl(ProtoCtrl::Disconnect { conn: 1 }))));
+
+        match queue.recv() {
+            Some(ProtoMsg::Input(ProtoInput::Bytes { conn: 1, data, _permit })) => {
+                assert_eq!(data.len(), 8);
+            }
+            _ => panic!("expected queued input chunk"),
+        }
+        assert!(tx.input_budget.clone().try_acquire_many_owned(8).is_ok(), "permit should return after handling chunk");
+    }
+
+    #[test]
+    fn inspect_view_clips_previews_before_queuing() {
+        let mut vm = Vm::with_grants(Grants::NONE);
+        let v = vm.eval_source(&format!("(vector \"{}\" \"{}\")", "λ".repeat(150), "a".repeat(2500))).unwrap();
+        let shown = show(&mut vm, v);
+        let queue = Arc::new(ProtoQueue::new());
+        let tx = ProtoTx::new(queue.clone(), 64);
+        let reply = ReplyTarget { conn: 1, id_wire: None, session: None, principal: None };
+        send_view(&mut vm, &tx, &[shown], &reply);
+
+        let Some(ProtoMsg::Ctrl(ProtoCtrl::Event(ev))) = queue.recv() else { panic!("expected InspectView") };
+        let ProtoEvent::InspectView { parts, value, .. } = *ev else { panic!("expected InspectView") };
+        assert_eq!(value.len(), INSPECT_VALUE_LIMIT + 3);
+        assert!(value.ends_with("..."));
+        assert_eq!(parts.len(), 2);
+        // Leading quote + 99 two-byte lambdas = 199 bytes <= 200.
+        assert_eq!(parts[0].1, format!("\"{}...", "λ".repeat(99)));
+        assert_eq!(parts[1].1.len(), INSPECT_PART_LIMIT + 3);
+        assert!(parts[1].1.ends_with("..."));
     }
 }
