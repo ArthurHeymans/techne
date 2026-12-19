@@ -97,6 +97,32 @@ jobs:
       - run: cargo build --release -p techne-cli --no-default-features
       - run: target/release/techne run verify.scm suites-${{ matrix.mode }}
 
+  # Unbounded Verus proofs of core runtime and text invariants.
+  verus:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v32
+      - uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-verus-${{ hashFiles('flake.nix', 'flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-verus-
+      - run: |
+          nix develop .#verus --command bash -e -c '
+            for f in verify/verus/*.rs; do
+              echo "=== $f ==="
+              verus "$f"
+            done
+          '
+
   # The flake's package: the binary finds its Lisp where it is installed.
   package:
     runs-on: ubuntu-24.04
