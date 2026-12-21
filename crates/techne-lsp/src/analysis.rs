@@ -215,7 +215,7 @@ impl Walker<'_> {
         let kind_var = if top { DefKind::Variable } else { DefKind::Local };
         let mut out = Vec::new();
         match head(items).as_deref() {
-            Some("define") => match items.get(1) {
+            Some("define" | "define-verified-integer") => match items.get(1) {
                 Some(x) if x.sym().is_some() => {
                     let (n, s) = ident(x).unwrap();
                     let is_lambda = items.get(2).and_then(list).and_then(head).as_deref() == Some("lambda");
@@ -457,6 +457,22 @@ impl Walker<'_> {
             Some("cond-expand") => {
                 for clause in from(items, 1).iter().filter_map(list) {
                     self.walk_all(from(clause, 1));
+                }
+            }
+            Some("define-verified-integer") => {
+                if let Some(sig) = items.get(1) {
+                    self.bind_formals_after_name(sig, span);
+                }
+                // The result binder scopes only the postcondition.
+                if let [_, pre, _, result, post, body] = from(items, 3) {
+                    self.walk(pre);
+                    let params = self.env.len();
+                    if let Some([r]) = list(result) {
+                        self.bind_local(r, post.span);
+                    }
+                    self.walk(post);
+                    self.env.truncate(params);
+                    self.walk(body);
                 }
             }
             Some("define") => match items.get(1) {
@@ -777,6 +793,17 @@ mod tests {
     fn def_at<'a>(a: &'a Analysis, src: &str, needle: &str, nth: usize) -> Option<&'a Def> {
         let pos = src.match_indices(needle).nth(nth).unwrap().0 as u32;
         a.at(pos).and_then(|(_, d)| d)
+    }
+
+    #[test]
+    fn integer_contract_scope() {
+        let src = r#"(define-verified-integer (gap a b) "Distance." #:requires (<= a b) #:ensures (r) (>= r 0) (- b a)) (gap 1 3)"#;
+        let a = analyze(src, &HashSet::new());
+        let d = def_at(&a, src, "gap", 1).unwrap();
+        assert_eq!(d.signature.as_deref(), Some("(gap a b)"));
+        assert_eq!(d.doc.as_deref(), Some("Distance."));
+        assert_eq!(def_at(&a, src, "r 0", 0).unwrap().kind, DefKind::Local);
+        assert_eq!(def_at(&a, src, "b a", 0).unwrap().name, "b");
     }
 
     #[test]

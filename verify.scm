@@ -200,6 +200,28 @@
     (run "cargo" '("miri" "test" "-p" "techne-vm" "--lib" "vm::tests") #:environment tree)
     (run "cargo" '("miri" "test" "-p" "techne-vm" "--lib" "api::tests") #:environment tree)))
 
+;; Fail closed on new uses anywhere in the repository. Include untracked
+;; sources locally. Only the macro, this driver and negative tests may mention
+;; the form without supplying a production verification entry point.
+(define (contract-sources)
+  (call-with-process "git" '("grep" "--untracked" "-lzF" "define-verified-integer" "--" "*.scm" "*.sld")
+    (lambda (p)
+      (let ((files (string-split (process-read-all p 'stdout) (string (integer->char 0)))))
+        (unless (and (eqv? 0 (process-wait p)) (zero? (process-dropped p)))
+          (error "Could not enumerate Scheme files"))
+        (remove (lambda (path)
+                  (member path '("" "verify.scm" "lisp/techne/verify.sld"
+                                 "lisp/tests/verify-tests.scm" "verify/lean/tests.scm")))
+                files)))
+    #:stderr 'inherit))
+
+;; Optional locally: nix develop .#lean --command target/release/techne run verify.scm lean
+(define-step lean "prove integer contracts and check modular verification (requires Lean 4)"
+  (let ((files (contract-sources)))
+    (when (null? files) (error "No integer contract sources found"))
+    (for-each (lambda (file) (run techne (list "verify" file))) files))
+  (run techne '("test" "-v" "verify/lean/tests.scm")))
+
 ;; The Kani proofs (`#[kani::proof]`) of every crate declaring cfg(kani):
 ;; each harness checked for every input its assumptions allow. Kani
 ;; brings its own toolchain (`cargo kani setup`).
