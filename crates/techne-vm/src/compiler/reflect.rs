@@ -46,6 +46,30 @@ impl Compiler<'_> {
     fn reflect_node(&mut self, e: &mut Expr, base: usize, captures: &mut Vec<(u32, VarId)>, depth: usize) -> R<Sexp> {
         let tag = |name| Sexp::Sym(intern(name));
         let id = |v: VarId| Sexp::Int((v - base) as i64);
+        if let Expr::Call(callee, xs, site) = e
+            && let Expr::Global(g) = **callee
+        {
+            let i = match captures.iter().position(|(slot, _)| *slot == g) {
+                Some(i) => i,
+                None => {
+                    captures.push((g, self.new_var()));
+                    captures.len() - 1
+                }
+            };
+            let name = self.vm.global_name(g);
+            let native = self.vm.inlinable(g);
+            let mut form = vec![tag("call"), Sexp::Int(i as i64), Sexp::Sym(intern(&name)), Sexp::Bool(native)];
+            for x in xs.iter_mut() {
+                form.push(self.reflect_expr(x, base, captures, depth + 1)?);
+            }
+            // The receiver has the identity of the callee. The code itself
+            // can use a primitive in place, as `compound` would have.
+            match prim_form(&name, xs.len()).filter(|_| native) {
+                Some(p) => *e = fold(build_prim(p, std::mem::take(xs), site.pos)),
+                None => **callee = Expr::Local(captures[i].1),
+            }
+            return Ok(list(form));
+        }
         let mut sub = |e: &mut Expr| self.reflect_expr(e, base, captures, depth + 1);
         Ok(match e {
             Expr::Const(s @ (Sexp::Int(_) | Sexp::BigInt(_) | Sexp::Bool(_))) => s.clone(),
@@ -59,30 +83,15 @@ impl Compiler<'_> {
                 let binds = bs.iter_mut().map(|(v, x)| Ok(list(vec![id(*v), sub(x)?]))).collect::<R<_>>()?;
                 list(vec![tag("let"), list(binds), sub(body)?])
             }
-            Expr::Seq(_) | Expr::And(_) | Expr::Or(_) | Expr::Call(..) => {
-                let (mut form, args) = match e {
-                    Expr::Seq(xs) => (vec![tag("begin")], xs),
-                    Expr::And(xs) => (vec![tag("and")], xs),
-                    Expr::Or(xs) => (vec![tag("or")], xs),
-                    Expr::Call(callee, xs, _) => {
-                        let Expr::Global(g) = **callee else { return err("%closed-code: indirect or shadowed call") };
-                        let i = match captures.iter().position(|(slot, _)| *slot == g) {
-                            Some(i) => i,
-                            None => {
-                                captures.push((g, self.new_var()));
-                                captures.len() - 1
-                            }
-                        };
-                        **callee = Expr::Local(captures[i].1);
-                        let name = Sexp::Sym(intern(&self.vm.global_name(g)));
-                        (vec![tag("call"), Sexp::Int(i as i64), name, Sexp::Bool(self.vm.inlinable(g))], xs)
-                    }
-                    _ => unreachable!(),
+            Expr::Call(..) => return err("%closed-code: indirect or shadowed call"),
+            Expr::Seq(xs) | Expr::And(xs) | Expr::Or(xs) => {
+                let args = xs.iter_mut().map(sub).collect::<R<Vec<_>>>()?;
+                let head = match e {
+                    Expr::Seq(_) => "begin",
+                    Expr::And(_) => "and",
+                    _ => "or",
                 };
-                for x in args {
-                    form.push(self.reflect_expr(x, base, captures, depth + 1)?);
-                }
-                list(form)
+                list(std::iter::once(tag(head)).chain(args).collect())
             }
             _ => return err("%closed-code: expected closed first-order code without mutation"),
         })
