@@ -117,6 +117,7 @@ pub const SPECIAL_FORMS: &[&str] = &[
     "match",
     "%with-escape",
     "%binding-identity",
+    "%define-local",
 ];
 
 /// How each special form, and `syntax-rules`, is written, and its
@@ -215,6 +216,11 @@ pub const SPECIAL_FORM_DOCS: &[(&str, &str, &str)] = &[
         "%binding-identity",
         "(%binding-identity name)",
         "Return (slot module name) for the module binding NAME resolves to.\nPrivate live metadata for binding accessors, not a persistent reference.\nKeep a getter referring to the binding alongside it to retain its module.",
+    ),
+    (
+        "%define-local",
+        "(%define-local name value)",
+        "Define a new module variable NAME or redefine a local variable.\nLike `define`, also accepts a procedure header. Rejects shadowing an\nimport, builtin or macro, and does not predeclare NAME.",
     ),
     // Syntax only within other forms.
     (
@@ -582,9 +588,14 @@ impl<'v> Compiler<'v> {
         let items = form.list().unwrap();
         match special {
             "begin" => Ok(Expr::Seq(items[1..].iter().map(|f| self.toplevel(f)).collect::<R<Vec<_>>>()?).or_void()),
-            "define" => {
+            "define" | "%define-local" => {
                 let (name, value) = define_parts(items)?;
-                let g = self.vm.define_var(self.module, strip(name));
+                let sym = strip(name);
+                let g = if special == "%define-local" {
+                    self.vm.define_local_var(self.module, sym)?
+                } else {
+                    self.vm.define_var(self.module, sym)
+                };
                 // A variable's docstring follows its value, as in Emacs's
                 // `defvar`: `(define name value "doc")`.
                 // Defining it again takes the old docstring away.
@@ -1057,7 +1068,7 @@ impl<'v> Compiler<'v> {
             "define" | "define-syntax" | "define-record-type" => {
                 err(format!("{name} is only allowed at top level or at the start of a body"))
             }
-            "require" | "provide" | "define-library" | "import" => err(format!("{name} is only allowed at top level")),
+            "%define-local" | "require" | "provide" | "define-library" | "import" => err(format!("{name} is only allowed at top level")),
             "include" | "include-ci" | "cond-expand" => {
                 let forms = self.spliced(name, items)?;
                 let mut exprs = forms.iter().map(|(f, file)| self.in_file(*file, |c| c.expr(f))).collect::<R<Vec<_>>>()?;

@@ -56,7 +56,7 @@ moves its value. The trusted procedures must have module bindings."
     ((_ scope (plain ...) (proc sig) ...)
      (define-types scope (plain ...) #:affine () (proc sig) ...))
     ((_ scope (plain ...) #:affine (affine ...) (proc (input ... -> output)) ...)
-     (define scope
+     (%define-local scope
        (let ((s (make-scope '(Boolean String Integer plain ... affine ...) '(affine ...) '())))
          (distinct! 'scope (scope-types s))
          (begin
@@ -147,9 +147,8 @@ signatures and does not protect against unchecked callers or redefinitions.
 No runtime wrappers or checks are added to the procedure."
     ((_ scope (name param ...) (input ... -> output) first more ...)
      (begin
-       ;; Block self-calls even when a previous definition or an import
-       ;; supplies a signature with the same name.
+       ;; A previous definition must not supply a signature for a self-call.
        (check! scope 'name '(param ...) '(input ...) 'output
                (let ((name #f)) (lambda (param ...) (%expression (begin first more ...)))))
-       (define (name param ...) first more ...)
+       (%define-local (name param ...) first more ...)
        (register! scope (%binding-identity name) (lambda () name) '(input ...) 'output)))))

@@ -68,14 +68,21 @@
     (load-form '(define-checked ports (retry p c) (Written Boolean -> String)
                   (if c (retry (open-output-string) #f) (finish p))))))
 
-(define-test "a self-call cannot inherit the signature of a shadowed import"
-  (assert-raises "lexical variable"
-    (load-form '(define-library (test collision)
-                  (import (techne) (techne types) (test writer))
-                  (export put)
-                  (begin
-                    (define-checked ports (put p text) (Empty String -> String)
-                      (finish (put p text))))))))
+(define-test "a rejected definition leaves an imported name callable"
+  (let ((before (%binding-identity emit)))
+    (assert-raises "existing binding emit" (load-form '(define-checked ports (emit x) (String -> Integer) x)))
+    (assert-raises "existing binding emit" (load-form '(define-types emit ())))
+    ;; Look up the import afresh, not via a call compiled before the failure.
+    (assert-equal before (load-form '(%binding-identity emit)))
+    (assert-equal "ok" (load-form '(finish (emit (open-output-string) "ok"))))))
+
+(define-test "checked definitions cannot replace a local macro"
+  (assert-raises (load-form '(define-checked ports (stash x) (String -> Integer) x)))
+  (assert-equal '#(42) (load-form '(stash 42))))
+
+(define-test "type scopes cannot replace special forms"
+  (assert-raises "existing binding match" (load-form '(define-types match ())))
+  (assert-equal 42 (load-form '(match 42 (x x)))))
 
 (define-syntax with-fresh-port
   (syntax-rules ()

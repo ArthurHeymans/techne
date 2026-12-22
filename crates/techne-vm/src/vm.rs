@@ -1922,6 +1922,16 @@ impl Vm {
         }
     }
 
+    /// A failed initializer cannot undo `define_var`. Refuse to hide an
+    /// existing binding before reserving the definition's local slot.
+    pub(crate) fn define_local_var(&mut self, module: u32, sym: u32) -> Result<u32, Error> {
+        let local = matches!(self.bindings.get(&(module, sym)), Some(GlobalBinding::Var(_)));
+        if !local && (self.lookup_global(module, sym).is_some() || reader::special_form(sym).is_some()) {
+            return Err(Error::new(format!("cannot replace existing binding {}", symbol_name(sym))));
+        }
+        Ok(self.define_var(module, sym))
+    }
+
     /// Variable for a definition in `module`, shadowing imports and root.
     pub fn define_var(&mut self, module: u32, sym: u32) -> u32 {
         let g = match self.bindings.get(&(module, sym)) {

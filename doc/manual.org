@@ -682,8 +682,10 @@ first write, even though the same port passes through both steps:
 ~#:affine~ types. ~String~, ~Boolean~ and ~Integer~ are built in. The
 checker trusts the signatures you give existing procedures. A successful
 ~define-checked~ makes its signature available to later definitions in the
-same scope. A failed check leaves an earlier local procedure intact. Avoid
-reusing an import's name: even a failed definition can hide the import.
+same scope. A failed check leaves an earlier local procedure intact.
+Both forms accept new names and existing module variables. They reject
+names already in use by imports, builtins or macros. Rename the import
+or choose a different local name.
 
 Calling ~finish~ on ~p~ directly fails the check: it expects ~Written~.
 An affine binding can be used at most once. Binding ~p~ to another name
