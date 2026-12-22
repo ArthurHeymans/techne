@@ -1,4 +1,4 @@
-(import (techne) (srfi 1))
+(import (techne))
 (require "expr.scm")
 (provide numeric-expression)
 

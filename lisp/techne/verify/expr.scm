@@ -1,7 +1,7 @@
 ;;; Serialize compiler-resolved expressions as data. Domains supply only
 ;;; literal encodings and checked primitive/callee identities. Never print a
 ;;; Scheme identifier, diagnostic string or procedure as Lean source.
-(import (techne) (techne path) (srfi 1))
+(import (techne) (techne path))
 (provide core-source encode-expression node nat lean-list)
 
 (define (core-source)

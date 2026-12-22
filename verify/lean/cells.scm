@@ -1,4 +1,4 @@
-(import (techne test) (techne verify) (techne path))
+(import (techne test) (techne verify) (techne verify prover) (techne path))
 (test-file #:environment 'host)
 
 (require "withdraw.scm")
@@ -11,6 +11,11 @@
     (assert-equal 3 (unbox b))
     (assert-equal 'cell (contract-kind (procedure-contract withdraw!)))
     (assert-false (integer-contract withdraw!))))
+
+(define-test "a live procedure can be inspected and checked without reloading its file" #:timeout 80
+  (assert-equal '(withdraw!) (map car (verification-obligations withdraw!)))
+  (assert-equal '(proved 1 cached 0) (verify withdraw!))
+  (assert-raises "No declared contract" (verify (lambda (x) x))))
 
 (define-test "reject a write before raising when the failure contract preserves the cell" #:timeout 80
   (call-with-temporary-directory

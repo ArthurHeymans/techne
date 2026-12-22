@@ -52,6 +52,8 @@
              'differential-tests (scheme-lines (path-join base "exercise.scm"))
              'lean-model-and-statements (- (length (code-lines model "--")) (proof-lines model))
              'lean-tactics (proof-lines model))) (newline)
+(write (list 'shared-core-lines 'evaluator-and-wp (length (code-lines (file->string "lisp/techne/verify/Eval.lean") "--"))
+             'expression-serializer (scheme-lines "lisp/techne/verify/expr.scm"))) (newline)
 (write (list 'claim-code-lines 'lean-semantics-and-replay (- (length (code-lines claim-text "--")) spec-lines)
              'lean-spec spec-lines 'reflection-and-replay (scheme-lines (path-join base "claim-probe.scm"))
              'serializer-generator-and-controls (scheme-lines (path-join base "claims.scm")))) (newline)

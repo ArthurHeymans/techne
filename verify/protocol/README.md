@@ -54,7 +54,8 @@ imports and keeps the mutants out of the checkout.
   compiled procedure, the compiler's resolved expression and its captured
   callees. The probe checks primitive identities and uses distinct source and
   destination labels. `claims.scm` serializes the expression as data, not a
-  handwritten copy of the transition. `Claim.lean` evaluates it and checks
+  handwritten copy of the transition. `Claim.lean` supplies the primitive
+  operations to the shared `lisp/techne/verify/Eval.lean` evaluator and checks
   the result, slot and ordered call log against an independent specification.
   See the scope below.
 * **Execution.** The ten original tests run unchanged, including the two-task
@@ -73,7 +74,10 @@ of definitions and statements. The library implementation has 105 code-bearing
 lines out of 136 physical lines. Dividing proof lines by library lines hides
 work in the translation and semantics. Report those costs separately.
 
-For the claim step the first baseline adds 67 Lean lines of semantics and
+The shared evaluator and serializer now live in `lisp/techne/verify/`.
+Report them separately from the benchmark adapter: moving shared code out
+of a fixture is not a reduction in total work. The initial standalone
+claim step added 67 Lean lines of semantics and
 replay support, 8 of specification, 44 Scheme lines for reflection and
 execution, and 120 for serialization, generation and controls. The latter
 includes one proof template for all arities: split on slot and handler

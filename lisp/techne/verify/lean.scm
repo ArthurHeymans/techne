@@ -1,5 +1,5 @@
 ;;; Shared transport and proof policy for the offline Lean checks.
-(import (techne) (techne path) (techne trusted-process) (srfi 1))
+(import (techne) (techne path) (techne trusted-process))
 (provide lean-executable check-lean-batch lean-version-guard)
 
 (define lean-version-guard "\n#guard Lean.versionString == \"4.34.1\"\n"

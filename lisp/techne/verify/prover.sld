@@ -1,0 +1,5 @@
+(define-library (techne verify prover)
+  (export verify verify-procedures verification-obligations)
+  (import (techne) (techne path) (techne crypto) (techne verify))
+  (begin (require "lean.scm" "expr.scm" "numeric.scm"))
+  (include "prover.scm"))

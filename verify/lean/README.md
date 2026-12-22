@@ -1,4 +1,4 @@
-# Statically checked integer contracts
+# Statically checked Scheme contracts
 
 Import `(techne verify)` in a Scheme file or library. No prover, process
 capability or checkout is needed to load or call its procedures.
@@ -29,6 +29,74 @@ Calls capture callees at definition time: replacing `gap` does not change
 the `gap` used by an existing `distance`. Redefine `distance` to use the
 replacement. An unchecked replacement has no contract.
 
+## Try a proof interactively
+
+In a host REPL with Lean available, use the same prover as the CLI:
+
+```scheme
+(import (techne verify prover))
+(map car (verification-obligations distance)) ; (gap distance), no Lean launch
+(verify distance)                            ; (proved 2 cached 0)
+```
+
+Pass a procedure, not a quoted name. The proof covers that procedure and
+its captured dependencies. `(procedure-contract proc)` returns a copy of
+any declaration; `contract-kind` distinguishes `integer`, `cell` and `scan`.
+The regular VM requires only `(techne verify)` to run contracted code.
+
+## State and exceptional exits
+
+```scheme
+(define-verified-cell (withdraw! balance cost)
+  "Subtract COST or raise without changing BALANCE."
+  #:modifies (old new)
+  #:requires (and (>= old 0) (>= cost 0))
+  #:ensures (r) (and (>= old cost) (= r new (- old cost)))
+  #:raises (and (< old cost) (= new old))
+  (let ((n (unbox balance)))
+    (if (< n cost) (error "insufficient")
+        (begin (set-box! balance (- n cost)) (unbox balance)))))
+```
+
+The first argument is a private box holding an exact integer. The remaining
+arguments are exact integers. `old` and `new` name snapshots of the cell,
+not handles. Only the body can access the box. It may read it, write an
+integer, call a pure contracted procedure, sequence expressions and signal
+`(error "literal message")`. `#:raises` specifies the state on that path.
+It neither rolls back a write nor handles the exception for the caller.
+The runtime checks the exceptional predicate before re-raising. The proof
+assumes no other task accesses the box during the call. It does not infer
+ownership, model multiple boxes or prove atomicity.
+
+## Structural induction
+
+The editor uses this declaration in `lisp/editor/merge-spans.scm`:
+
+```scheme
+(define-verified-scan (merge-spans spans)
+  "Return separate runs covering exactly the positions in SPANS."
+  #:sort sort
+  #:order (a b x y) (< a x)
+  #:join (a b x y) (if (<= x b) (list a (max b y)) #f)
+  #:ensures separated-cover)
+```
+
+The input is a finite list of two-element lists of exact integers with
+start strictly below end. Empty input is allowed. The reflected comparison
+and join each receive the endpoints of two spans. A join returns a combined
+span or `#f` to finish the open span. The only scan contract so far is
+`separated-cover`: every output span is valid, ends strictly before every
+later span starts, and the union of half-open intervals is unchanged.
+
+`Scan.lean` proves a structural induction rule over arbitrary list lengths.
+The automatic proof checks the comparator and the local step on symbolic
+endpoints. It assumes that the captured `sort` returns an ordered permutation
+and the input is not concurrently mutated. The Scheme scan skeleton, including
+its short-list path and reversal, is trusted to implement the Lean recursor.
+The checker does not verify arbitrary named `let` loops or the sorting code.
+`verify/spans/tests.scm` checks that boundary independently and requires
+concrete failures for both adjacency and containment mutations.
+
 ## Checking a build
 
 With Lean 4.34.1 on PATH, run `techne verify FILE...` on **trusted** files.
@@ -46,7 +114,7 @@ From the repository root with a release build, use the pinned toolchain:
 
 ```sh
 nix develop .#lean --command target/release/techne verify lisp/web/viewport.scm
-nix develop .#lean --command target/release/techne run verify.scm lean
+nix develop .#lean --command target/release/techne run verify.scm lean protocol spans
 ```
 
 The second command discovers Scheme sources mentioning the definition form
@@ -70,7 +138,7 @@ Techne. A timeout or unsolved goal alone does not refute a contract.
 
 ## Scope and trust
 
-Use a literal docstring, fixed integer parameters, boolean `#:requires` and
+For `define-verified-integer` use a literal docstring, fixed integer parameters, boolean `#:requires` and
 `#:ensures` expressions and a single integer body. The result binder is
 visible only in the postcondition. Use exact integer and boolean literals,
 `if`, `let`, `let*`, `and`, `or`, `not`, `implies`, comparisons including
@@ -82,12 +150,19 @@ are rejected. An impossible precondition makes the theorem vacuous.
 `%closed-code` in `crates/techne-vm/src/compiler/reflect.rs` reflects the
 same resolved expressions the VM compiles. It captures the actual callee
 values for both consumers. The Scheme library checks sorts and identities.
-`lisp/techne/verify/worker.scm` maps terms to predicate transformers in
-`lisp/techne/verify/Core.lean`. Each call must establish its precondition
-on the path reaching it. Its continuation must work for **every** result
-allowed by the postcondition. Lean checks the batch with a 60-second
-process deadline. Only `propext`, `Classical.choice` and `Quot.sound` are
-allowed in theorem axiom reports.
+`lisp/techne/verify/expr.scm` encodes expression data. `Eval.lean` evaluates
+that data in a domain with primitive operations and a store. It also derives
+the weakest precondition rules from execution. The same evaluator runs the
+protocol benchmark's claim steps. Running out of expression depth or getting
+stuck does not count as a modeled exception or a proof.
+
+Each pure call gets a distinct universally quantified candidate result.
+The caller must establish the precondition on the path reaching it, even
+if the result is ignored. Only a candidate forbidden by the callee's
+postcondition may prune that path. The verifier checks the callee separately.
+Lean checks groups of obligations with a 60-second deadline per process.
+A single obligation is never split. Only `propext`, `Classical.choice` and
+`Quot.sound` are allowed in theorem axiom reports.
 
 The theorem concerns mathematical integers. It excludes resource failures,
 including the VM's exact-number size limit. We trust the compiler, VM,
