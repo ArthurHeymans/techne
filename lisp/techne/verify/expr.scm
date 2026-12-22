@@ -35,8 +35,7 @@ OPERATION receives the call and an encoder for nested expressions."
       [(cons 'begin (cons a rest)) (fold (lambda (y k) (node "seq" k (emit y))) (emit a) rest)]
       [(list (or 'and 'or) a) (emit a)]
       [(cons 'and (cons a rest)) (node "ite" (emit a) (emit (cons 'and rest)) (emit #f))]
-      ;; The contract checker admits only boolean operands of or.
-      [(cons 'or (cons a rest)) (node "ite" (emit a) (emit #t) (emit (cons 'or rest)))]
+
       [(cons (or 'literal 'void) _) (node "lit" (literal x))]
       [(? pair?) (operation x emit)]
       [_ (node "lit" (literal x))]))

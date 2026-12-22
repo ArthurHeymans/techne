@@ -17,6 +17,8 @@
     (define (call op args) (node "call" op (lean-list args)))
     (let ((op (car x)) (xs (cdr x)))
       (cond
+        ;; Only this domain checks that all operands of or are booleans.
+        ((eq? op 'or) (node "ite" (emit (car xs)) (emit #t) (emit (cons 'or (cdr xs)))))
         ((eq? op 'invoke) (call (summary (car xs)) (map emit (cdr xs))))
         ((assq op '((list . "Cover.make") (car . "Cover.first") (cdr . "Cover.rest")
                      (cons . "Cover.push") (null? . "Cover.empty") (reverse . "Cover.rev")

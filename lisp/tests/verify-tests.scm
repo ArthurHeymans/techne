@@ -76,3 +76,18 @@
   (let ((e (assert-raises "postcondition" (caller 3))))
     (assert-true (integer-contract-violation? bad e))
     (assert-false (integer-contract-violation? caller e))))
+
+(define-verified-cell (cell-caller b) "Call BAD with the value of B."
+  #:modifies (old new) #:requires #t #:ensures (r) (= old new) #:raises #f
+  (bad (unbox b)))
+
+(define-test "a cell wrapper preserves the original callee violation"
+  (let ((e (assert-raises "postcondition" (cell-caller (box 3)))))
+    (assert-true (integer-contract-violation? bad e))
+    (assert-false (integer-contract-violation? cell-caller e))))
+
+(require "../techne/verify/expr.scm")
+(define-test "the shared encoder cannot coerce a truthy payload to a boolean"
+  (assert-raises "unmodeled operation"
+    (encode-expression '(or (local 3) #f) (lambda (_) ".unit")
+                       (lambda (x _) (error "unmodeled operation" x)))))

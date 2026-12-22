@@ -80,17 +80,19 @@ declaration, not a proof status."
       %violation?
       (phase %phase) (token %owner))
 
+    (define (%contract-failure e)
+      (and (error-object? e)
+           (match (error-object-irritants e)
+             [(list _ (? %violation? v)) v]
+             [_ #f])))
+
     (define (integer-contract-violation? proc e)
       "Return #t if E is evidence against PROC's contract.
 A procedure must establish its own postcondition and preconditions for
 its calls. It may rely on the postconditions of the procedures it calls."
-      (let ((c (hash-table-ref/default %contracts proc #f)))
-        (and c (error-object? e)
-             (match (error-object-irritants e)
-               [(list _ (? %violation? v))
-                (let ((own? (eq? (%owner v) (%token c))))
-                  (case (%phase v) ((requires) (not own?)) ((ensures) own?)))]
-               [_ #f]))))
+      (let ((c (hash-table-ref/default %contracts proc #f)) (v (%contract-failure e)))
+        (and c v (let ((own? (eq? (%owner v) (%token c))))
+                   (case (%phase v) ((requires) (not own?)) ((ensures) own?))))))
 
     (define (collect-integer-contracts thunk)
       "Run THUNK and return the contracted procedures it defined, in order.
@@ -297,9 +299,11 @@ snapshots. No other task may access the box during the call."
                    (unless (and (exact-integer? snapshot) (exact-integer? arg) ...)
                      (error "Expected exact integers" 'name))
                    (unless (accept? snapshot arg ...) (error "Cell precondition failed" 'name (%violation 'requires token)))
-                   (let ((value (guard (e (#t (unless (on-error? snapshot arg ... (unbox cell))
-                                                (error "Exceptional postcondition failed" 'name (%violation 'ensures token)))
-                                              (raise e)))
+                   (let ((value (guard (e ((%contract-failure e) (raise e))
+                                         (else
+                                          (unless (on-error? snapshot arg ... (unbox cell))
+                                            (error "Exceptional postcondition failed" 'name (%violation 'ensures token)))
+                                          (raise e)))
                                   (run cell arg ...))))
                      (unless (ensure? snapshot arg ... value (unbox cell))
                        (error "Cell postcondition failed" 'name (%violation 'ensures token)))
