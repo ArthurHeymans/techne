@@ -1,77 +1,36 @@
 ;;; techne verify: load trusted files, collect their contracts, and check one
 ;;; Lean batch. No user identifiers, strings or source text enter Lean.
 (import (techne) (techne path) (techne crypto) (techne verify) (srfi 1))
-(require "lean.scm")
+(require "lean.scm" "expr.scm" "numeric.scm")
 
 (define (numbered prefix i) (string-append prefix (number->string i)))
 (define (binder i) (numbered "_x" i))
-(define (val text) (string-append "(val " text ")"))
-(define (bind name term body) (string-append "(Contract.bind " term " (fun " name " => " body "))"))
-(define (branch c y n) (string-append "(branch " c " " y " " n ")"))
-(define (binary op a b) (string-append "(binary " op " " a " " b ")"))
-(define ops '((+ . "(· + ·)") (- . "(· - ·)") (* . "(· * ·)") (min . "min") (max . "max")
-              (< . "(· < ·)") (<= . "(· ≤ ·)") (= . "(· = ·)") (> . "(· > ·)") (>= . "(· ≥ ·)")))
-
-;; Bind arguments once, in evaluation order. Comparisons must share the
-;; middle argument even when it is a call with a non-unique postcondition.
-(define (lower term env visit fresh)
-  (define (emit x) (lower x env visit fresh))
-  (define (with-values xs k)
-    (let ((vars (map (lambda (_) (fresh)) xs)))
-      (fold-right bind (k vars) vars (map emit xs))))
-  (match term
-    [(? exact-integer? n) (val (string-append "(" (number->string n) " : Int)"))]
-    [#t (val "True")]
-    [#f (val "False")]
-    [(list 'local i) (val (cdr (assv i env)))]
-    [(list 'if c y n) (branch (emit c) (emit y) (emit n))]
-    [(list 'let bs body)
-     (let ((vars (map (lambda (b) (cons (car b) (numbered "_l" (car b)))) bs)))
-       (fold-right bind (lower body (append vars env) visit fresh) (map cdr vars) (map (lambda (b) (emit (cadr b))) bs)))]
-    [(list 'not x) (branch (emit x) (val "False") (val "True"))]
-    [(cons 'and xs) (fold-right (lambda (x k) (branch (emit x) k (val "False"))) (val "True") xs)]
-    [(cons 'or xs) (fold-right (lambda (x k) (branch (emit x) (val "True") k)) (val "False") xs)]
-    [(cons 'invoke (cons callee xs))
-     (visit callee)
-     (with-values xs
-       (lambda (vars)
-         (let* ((spec (integer-contract callee)) (n (length vars))
-                (scope (map cons (iota n) vars)) (after (cons (cons n "_r") scope)))
-           (string-append "(invoke " (lower (contract-before spec) scope visit fresh)
-                          " (fun _r => " (lower (contract-after spec) after visit fresh) "))"))))]
-    [(cons (and op (or '< '<= '= '> '>=)) xs)
-     (with-values xs
-       (lambda (vs)
-         (let ((op (cdr (assq op ops))))
-           (let loop ((vs vs))
-             (let ((pair (binary op (val (car vs)) (val (cadr vs)))))
-               (if (null? (cddr vs)) pair (binary "And" pair (loop (cdr vs)))))))))]
-    [(list '- x) (binary "(· - ·)" (val "(0 : Int)") (emit x))]
-    [(cons op xs)
-     (if (null? xs) (val (if (eq? op '*) "(1 : Int)" "(0 : Int)"))
-         (fold (lambda (x acc) (binary (cdr (assq op ops)) acc (emit x))) (emit (car xs)) (cdr xs)))]))
-
-;; Return a topological list. A caller depends on each callee's *statement*,
-;; not its implementation. Check the latter independently, even on cache hits.
+;; Each syntactic call receives an independent, universally quantified
+;; result. The evaluator prunes replies outside the callee's postcondition.
 (define (obligations roots)
   (let ((seen '()) (out '()))
     (define (visit proc)
       (unless (memq proc seen)
         (set! seen (cons proc seen))
         (let* ((spec (integer-contract proc)) (params (contract-parameters spec))
-               (counter 0) (fresh (lambda () (set! counter (+ 1 counter)) (numbered "_a" counter)))
-               (n (length params)) (ids (iota n)) (vars (map binder ids))
-               (env (map cons ids vars)) (after (cons (cons n "_r") env))
-               (signature (if (zero? n) "" (string-append " (" (string-join vars " ") " : Int)")))
-               (goal (string-append signature " : Valid " (lower (contract-before spec) env visit fresh)
-                                    " " (lower (contract-body spec) env visit fresh)
-                                    " (fun _r => " (lower (contract-after spec) after visit fresh) ")")))
-          (set! out (cons (list (contract-name spec) (map cons vars params) goal proc) out)))))
+               (vars (map binder (iota (length params)))) (answers '()))
+          (define (summary callee)
+            (visit callee)
+            (let* ((s (integer-contract callee)) (a (numbered "_a" (length answers))))
+              (set! answers (cons a answers))
+              (string-append "(invoke " (numeric-expression (contract-before s) summary) " "
+                             (numeric-expression (contract-after s) summary) " " a ")")))
+          (let* ((terms (map (lambda (get) (numeric-expression (get spec) summary))
+                             (list contract-before contract-body contract-after)))
+                 (names (append vars answers))
+                 (signature (if (null? names) "" (string-append " (" (string-join names " ") " : Int)")))
+                 (goal (string-append signature " : Valid " (lean-list vars) " " (string-join terms " "))))
+            (set! out (cons (list (contract-name spec) (map cons vars params) goal proc) out))))))
     (for-each visit roots)
     (reverse out)))
 
 (define proof
-  " := by\n  simp [Valid, invoke, branch, binary, Contract.bind, val] <;> (repeat' (first | (intro) | apply And.intro)) <;> (first | omega | grind)\n")
+  " := by\n  simp only [List.map_cons, List.map_nil, List.cons_append, List.nil_append, Nat.reduceEqDiff, Nat.reduceAdd, beq_self_eq_true, Nat.reduceBEq, ite_true, ite_false, Bool.false_eq_true, ↓Valid, ↓holds, ↓evaluate, ↓env, ↓truth, ↓Core.eval, ↓Core.args, sem, ↓Core.wp_bind, ↓Core.wp_ret, ↓Core.wp_choose, ↓Core.wp_stop, bin, cmp, compareAll, chain, negate, invoke, List.lookup] <;> simp [chain, bin, negate, Core.wp_bind, Core.wp_choose, Core.wp_ret, Core.wp_stop] <;> (repeat' (first | (intro) | apply And.intro)) <;> (first | omega | grind)\n")
 
 ;; A tactic failure alone proves nothing. Report a counterexample only if
 ;; the actual contracted procedure fails on a concrete, admissible input.
@@ -113,7 +72,7 @@
   (when (null? goals) (error "No integer contracts loaded"))
   (let* ((lean (lean-executable))
          (digest (and cache (binary-digest lean)))
-         (core (string-append (file->string (path-join (%lisp-directory) "techne/verify/Core.lean"))
+         (core (string-append (core-source) (file->string (path-join (%lisp-directory) "techne/verify/Core.lean"))
                               lean-version-guard "set_option linter.unusedSimpArgs false\n")))
     (define (key goal) (hex-encode (sha-256 (string-append lean "\n" digest "\n" core (caddr goal) proof))))
     (define (receipt goal) (path-join cache (key goal)))

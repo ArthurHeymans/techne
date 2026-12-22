@@ -26,6 +26,11 @@ def args (go : Expr V Op → Run V S E) (k : List V → Run V S E) : List (Expr 
   | [] => k []
   | x :: xs => bind (go x) fun v => args go (fun vs => k (v :: vs)) xs
 
+def choose (c : Option Bool) (t f : Run V S E) : Run V S E :=
+  match c with
+  | some b => if b then t else f
+  | none => stop .stuck
+
 -- Fuel bounds syntax depth only. Structural folds recurse on the input
 -- list, never on this budget. A timeout cannot discharge an obligation.
 def eval (sem : Sem V Op S E) : Nat → List (Nat × V) → Expr V Op → Run V S E
@@ -35,10 +40,7 @@ def eval (sem : Sem V Op S E) : Nat → List (Nat × V) → Expr V Op → Run V 
     match e with
     | .lit v => ret v
     | .localVar i => match env.lookup i with | some v => ret v | none => stop .stuck
-    | .ite c t f => bind (go c) fun b => match sem.truth b with
-      | some true => go t
-      | some false => go f
-      | none => stop .stuck
+    | .ite c t f => bind (go c) fun b => choose (sem.truth b) (go t) (go f)
     | .seq a b => bind (go a) fun _ => go b
     | .let1 i x body => bind (go x) fun v => eval sem n ((i,v) :: env) body
     | .call op xs => args go (sem.apply op) xs
@@ -55,4 +57,19 @@ theorem wp_bind (p : Run V S E) (k : V → Run V S E) (q : V → S → Prop) (ex
   unfold wp bind
   cases p s with | mk o t => cases o <;> rfl
 
+theorem wp_ret (v : V) (q : V → S → Prop) (ex : E → S → Prop) (s : S) :
+    wp (ret v) q ex s ↔ q v s := by rfl
+
+theorem wp_choose (b : Bool) (t f : Run V S E) (q : V → S → Prop) (ex : E → S → Prop) (s : S) :
+    wp (choose (some b) t f) q ex s ↔ (b = true → wp t q ex s) ∧ (b = false → wp f q ex s) := by
+  cases b <;> simp [choose]
+
+theorem wp_stop (o : Outcome V E) (q : V → S → Prop) (ex : E → S → Prop) (s : S) :
+    wp (stop o) q ex s ↔ (match o with
+      | .ok v => q v s
+      | .raised e => ex e s
+      | .outside => True
+      | _ => False) := by cases o <;> rfl
+
 end Core
+
