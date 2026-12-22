@@ -34,5 +34,5 @@
           nrepl-emit-inspect-view!
           nrepl-emit-debug-open!
           nrepl-emit-debug-end!)
-  (import (techne) (techne bencode))
+  (import (techne) (techne bencode) (techne types))
   (include "nrepl.scm"))

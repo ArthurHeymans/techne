@@ -656,6 +656,48 @@ indent its first argument by four and its body by two, as Emacs's
 scheme-indent-function property does; names starting with def have a
 body already.
 
+** Checking a procedure when its module loads
+
+Use ~(techne types)~ to check calls without wrapping the procedure. For
+example, an output port can have two distinct types, before and after the
+first write, even though the same port passes through both steps:
+
+#+begin_src scheme
+(import (techne types))
+(define (put p text) (write-string text p) p)
+(define (finish p)
+  (let ((text (get-output-string p))) (close-output-port p) text))
+
+(define-types ports () #:affine (Empty Written)
+  (open-output-string (-> Empty))
+  (put (Empty String -> Written))
+  (finish (Written -> String)))
+
+(define-checked ports (greet text) (String -> String)
+  (let ((p (open-output-string)))
+    (finish (put p text))))
+#+end_src
+
+~define-types~ names a scope. List reusable types first, then optional
+~#:affine~ types. ~String~, ~Boolean~ and ~Integer~ are built in. The
+checker trusts the signatures you give existing procedures. A successful
+~define-checked~ makes its signature available to later definitions in the
+same scope. A failed check leaves an earlier local procedure intact.
+Both forms accept new names and existing module variables. They reject
+names already in use by imports, builtins or macros. Rename the import
+or choose a different local name.
+
+Calling ~finish~ on ~p~ directly fails the check: it expects ~Written~.
+An affine binding can be used at most once. Binding ~p~ to another name
+moves the value, so you cannot then use ~p~ again. After an ~if~, both
+branches must agree on the result type, and neither branch may have moved
+a value that you use afterwards.
+
+Use ordinary positional parameters, literals of the built-in types, ~let~,
+~begin~, ~if~ and direct calls. The checker rejects other forms, including
+recursion, closures and assignment. It cannot detect aliases made by unchecked
+callers, or enforce a signature after a procedure is redefined.
+
 ** Tracing Lisp
 
 Import ~(techne debug)~ in the module whose procedures you want to trace:
