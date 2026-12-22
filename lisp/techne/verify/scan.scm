@@ -33,24 +33,23 @@
        (make-goal (contract-name spec) (list (cons "input" (car (contract-parameters spec))))
                   (string-append " : " claim) scan-proof proc scan-witness
                   '(private-input captured-sort-permutation-and-order captured-left-fold) "Scan.lean"
-                  (lambda (lean core goal) (refute-scan lean core goal claim))))]))
+                  (lambda (lean core inputs) (refute-scan lean core inputs claim))))]))
 
 ;; Refute a false universal claim directly when the compiled step has a
 ;; concrete violation. A runtime rejection alone is not a Lean refutation.
 ;; Try boundary points of both intervals, never user-supplied Lean text.
-(define (refute-scan lean core goal claim)
+(define (refute-scan lean core inputs claim)
   (define (span a) (string-append "(" (nat (car a)) "," (nat (cadr a)) ")"))
-  (match (witness goal)
-    [(and report (list 'counterexample _ (list (list _ a b)) _))
+  (define (point x) (if (negative? x) (string-append "(-" (nat (- x)) ")") (nat x)))
+  (match inputs
+    [(list (list a b))
      (let* ((pair (sort (list a b) (lambda (x y) (< (car x) (car y)))))
             (args (string-append (span (car pair)) " " (span (cadr pair))))
-            (points (delete-duplicates (append a b)))
+            (points (delete-duplicates (append a b (list (- (caar pair) 1)))))
             (proof (string-append core (file->string (path-join (%lisp-directory) "techne/verify/Refute.lean"))
                      "\ntheorem refuted : ¬ (" claim ") := by\n  first\n"
                      (apply string-append
-                       (map (lambda (x) (string-append "  | apply Cover.rejectPair " args " " (nat x) " <;> decide\n")) points))
+                       (map (lambda (x) (string-append "  | apply Cover.rejectPair " args " " (point x) " <;> decide\n")) points))
                      "#print axioms refuted\n")))
-       (check-lean-batch lean proof '("refuted") (lambda (_) #f))
-       (write report (current-error-port)) (newline (current-error-port))
-       (error "Lean refuted the scan contract" (goal-name goal)))]
-    [#f #f]))
+       (check-lean-batch lean proof '("refuted") (lambda (_) #f)))]
+    [_ (error "Expected a two-span replay" inputs)]))

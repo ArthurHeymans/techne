@@ -26,7 +26,7 @@
   (assert-raises "Expected nonempty" (merge-spans '((1 1))))
   (assert-raises "Expected nonempty" (merge-spans '((0 2.0)))))
 
-(define (mutate old replacement expected)
+(define (mutate old replacement expected [refuted? #t])
   (let* ((file (path-join (test-file-directory) "../../lisp/editor/merge-spans.scm"))
          (parts (string-split (file->string file) old)))
     (assert-equal 2 (length parts))
@@ -40,7 +40,8 @@
                 (assert-equal 1 (process-wait p))
                 (assert-true (string-contains err expected) err)
                 (when (string-prefix? "(counterexample" expected)
-                  (assert-true (string-contains err "Lean refuted the scan contract") err))))
+                  (assert-equal refuted? (and (string-contains err "Lean refuted the scan contract") #t) err)
+                  (unless refuted? (assert-true (string-contains err "(unproved merge-spans)") err)))))
             #:stdin 'null #:stdout 'null))))))
 
 (define-test "touching spans must coalesce" #:timeout 75
@@ -48,6 +49,12 @@
 
 (define-test "a nested span cannot shorten the preceding run" #:timeout 75
   (mutate "(max b y)" "y" "(counterexample merge-spans ((spans (0 2) (0 1)))"))
+
+(define-test "extending below both starts has a negative witness" #:timeout 75
+  (mutate "(list a (max b y))" "(list (- a 1) (max b y))" "(counterexample merge-spans ((spans (0 1) (0 1)))"))
+
+(define-test "preserve runtime evidence when the fold alone cannot refute the comparator" #:timeout 75
+  (mutate "(< a x)" "(> a x)" "(counterexample merge-spans ((spans (0 1) (1 2)))" #f))
 
 (define-test "a local procedure cannot impersonate the trusted sort"
   (mutate "(provide merge-spans)" "(provide merge-spans)\n(define (sort xs less) xs)" "Shadowed scan sort"))

@@ -63,6 +63,16 @@
     (first | omega | grind)
 ")
 
+(define-record-type replay
+  (make-replay inputs message)
+  replay?
+  (inputs replay-inputs) (message replay-message))
+
+(define (report-replay goal replay)
+  (let ((bindings (map cons (map cdr (goal-vars goal)) (replay-inputs replay))))
+    (write (list 'counterexample (goal-name goal) bindings (replay-message replay)) (current-error-port))
+    (newline (current-error-port))))
+
 ;; A tactic failure alone proves nothing. Report a counterexample only if
 ;; the actual contracted procedure fails on a concrete, admissible input.
 (define (witness goal)
@@ -70,8 +80,7 @@
   ((goal-replay goal)
    (lambda (input args)
      (guard (e ((integer-contract-violation? proc e)
-                (list 'counterexample (goal-name goal) (map cons (map cdr (goal-vars goal)) input)
-                      (error-object-message e)))
+                (make-replay input (error-object-message e)))
                (#t #f))
        (apply proc args) #f))))
 
@@ -82,7 +91,7 @@
                            (string-split out "\n"))
                   (write (list 'unproved (goal-name goal)) (current-error-port))
                   (newline (current-error-port))
-                  (cond ((witness goal) => (lambda (w) (write w (current-error-port)) (newline (current-error-port))))))))
+                  (cond ((witness goal) => (lambda (w) (report-replay goal w)))))))
             goals (iota (length goals))))
 
 (define (binary-digest path)
@@ -126,7 +135,18 @@
       (when (pair? assumptions) (write (cons (quote assumes) assumptions)) (newline)))
     (when cache (make-directory cache))
     (let ((todo (remove hit? goals)))
-      (for-each (lambda (g) (when (goal-refute g) ((goal-refute g) lean core g))) todo)
+      (for-each
+        (lambda (goal)
+          (let ((replay (and (goal-refute goal) (witness goal))))
+            (when replay
+              ;; Preserve the observed failure even if Lean cannot establish
+              ;; the negation. Only a checked proof earns the refuted label.
+              (report-replay goal replay)
+              (guard (e (#t (write (list 'unproved (goal-name goal)) (current-error-port))
+                            (newline (current-error-port)) (raise e)))
+                ((goal-refute goal) lean core (replay-inputs replay)))
+              (error "Lean refuted the scan contract" (goal-name goal)))))
+        todo)
       ;; Bound aggregate simplification work without changing the prover
       ;; deadline. A large individual obligation always runs in full.
       (let loop ((rest todo) (batch '()) (size 0))
