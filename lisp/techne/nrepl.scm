@@ -83,7 +83,16 @@ takes `(conn id-wire session debug-id restart args)` and leaves emitting
 (define (%status-list statuses)
   (map bencode-string statuses))
 
-(define (nrepl-emit-status! srv conn id-wire session statuses)
+;; A one-field reply needs an encoded value, not raw Scheme text. This
+;; local signature for list describes only that two-argument use.
+(define-types replies (Server Connection WireId Session Statuses BValue Fields Sent)
+  (bencode-string (String -> BValue))
+  (%status-list (Statuses -> BValue))
+  (list (String BValue -> Fields))
+  (%send-raw! (Server Connection WireId Session Fields -> Sent)))
+
+(define-checked replies (nrepl-emit-status! srv conn id-wire session statuses)
+  (Server Connection WireId Session Statuses -> Sent)
   "Send status list STATUSES to CONN on SRV with ID-WIRE and SESSION."
   (%send-raw! srv conn id-wire session
               (list "status" (%status-list statuses))))
@@ -96,7 +105,8 @@ Appends a newline to MESSAGE and wraps STATUSES with `error` and `done`."
   (nrepl-emit-status! srv conn id-wire session
                       (append (cons "error" statuses) '("done"))))
 
-(define (nrepl-emit-output! srv conn id-wire session text)
+(define-checked replies (nrepl-emit-output! srv conn id-wire session text)
+  (Server Connection WireId Session String -> Sent)
   "Send output chunk TEXT to CONN on SRV with ID-WIRE and SESSION."
   (%send-raw! srv conn id-wire session
               (list "out" (bencode-string text))))
