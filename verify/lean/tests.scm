@@ -16,7 +16,7 @@
             (assert-equal success? (eqv? 0 status) (string-append out err)))
         (assert-true (string-contains (string-append out err) expected) (string-append out err))
         (string-append out err)))
-    #:directory dir #:stdin 'null #:environment '(("TECHNE_LEAN" . ""))))
+    #:directory dir #:stdin 'null))
 
 (define-test "library outside the checkout: offline proof, VM deployment and callee change" #:timeout 100
   (call-with-temporary-directory

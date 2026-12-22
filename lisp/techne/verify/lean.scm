@@ -47,7 +47,10 @@
                                     (let ((file (path-join dir name))) (and (executable-file? file) file))))
                              (string-split (or (get-environment-variable "PATH") "") ":")))))
     (unless candidate (error "Lean 4.34.1 is required; set TECHNE_LEAN or PATH"))
-    (file-truename candidate)))
+    ;; elan links lean to itself and dispatches on the name it is run as.
+    (let ((real (file-truename candidate)))
+      (if (string=? (path-file-name real) (path-file-name candidate)) real
+          (path-join (file-truename (path-directory candidate)) (path-file-name candidate))))))
 
 (define (check-lean-batch lean text ids diagnose)
   "Run LEAN on TEXT and check one axiom report per theorem in IDS.
