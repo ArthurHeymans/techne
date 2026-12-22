@@ -204,7 +204,14 @@ fn run(suite: &Suite, env: &[(&str, &str)]) -> Result<Outcome, Failed> {
         .stderr(fs::File::create(&err).unwrap())
         .spawn()
         .unwrap();
-    let default_timeout = if suite.kind == Kind::Benchmark { 120 } else { 30 };
+    // This is a wall-clock guard against hangs, not a performance check.
+    // Even one takl or ntakl iteration can exceed two minutes without the
+    // JIT on shared CI runners. Keep the same input and result predicate.
+    let default_timeout = match suite.kind {
+        Kind::Tests => 30,
+        Kind::Benchmark if env.contains(&("TECHNE_JIT", "0")) => 240,
+        Kind::Benchmark => 120,
+    };
     let timeout: u64 = std::env::var("TECHNE_SUITE_TIMEOUT").ok().and_then(|s| s.parse().ok()).unwrap_or(default_timeout);
     let finished = child.wait_timeout(Duration::from_secs(timeout)).unwrap().is_some();
     if !finished {
