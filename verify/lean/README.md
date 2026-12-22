@@ -88,6 +88,11 @@ span or `#f` to finish the open span. The only scan contract so far is
 `separated-cover`: every output span is valid, ends strictly before every
 later span starts, and the union of half-open intervals is unchanged.
 
+The order rule requires strictly comparing starts; a comparator that breaks
+start ties by end is outside this rule. The proof template tries the canonical
+merged interval when endpoints touch or overlap and emits the open run
+otherwise. A different valid representation may need a different proof.
+
 `Scan.lean` proves a structural induction rule over arbitrary list lengths.
 `contract-scan` exposes the reflected comparator, complete fold step and
 finalizer. The automatic proof checks the initial empty accumulator,

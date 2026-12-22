@@ -28,12 +28,24 @@ def invoke (pre post : Expr) (reply : Int) : Op := fun xs =>
     (Core.bind (evaluate (xs ++ [.num reply]) post) fun p => Core.choose (truth p)
       (ret (.num reply)) (stop .outside)) (stop .stuck)
 
-def chain (f : Int → Int → Bool) : List V → Bool
-  | [.num x, .num y] => f x y
-  | .num x :: .num y :: more => f x y && chain f (.num y :: more)
-  | _ => false
+-- A malformed comparison must not become a false value that not can turn
+-- into a proof. Validate the entire tail even if the first test is false.
+def chain (f : Int → Int → Bool) : List V → Option Bool
+  | [.num x, .num y] => some (f x y)
+  | .num x :: .num y :: more =>
+    match chain f (.num y :: more) with
+    | some b => some (f x y && b)
+    | none => none
+  | _ => none
 
-def compareAll (f : Int → Int → Bool) : Op := fun xs => ret (.bit (chain f xs))
+def compareAll (f : Int → Int → Bool) : Op := fun xs =>
+  match chain f xs with
+  | some b => ret (.bit b)
+  | none => stop .stuck
+
+example (f : Int → Int → Bool) (x y s : Int) :
+    compareAll f [.num x, .num y, .cell] s = (.stuck, s) := by rfl
+
 def negate : Op
   | [.bit b] => ret (.bit (!b))
   | _ => stop .stuck

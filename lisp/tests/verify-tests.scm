@@ -89,5 +89,5 @@
 (require "../techne/verify/expr.scm")
 (define-test "the shared encoder cannot coerce a truthy payload to a boolean"
   (assert-raises "unmodeled operation"
-    (encode-expression '(or (local 3) #f) (lambda (_) ".unit")
+    (encode-expression (%closed-code (lambda (proc tree . callees) tree) (x) (or x #f)) (lambda (_) ".unit")
                        (lambda (x _) (error "unmodeled operation" x)))))
