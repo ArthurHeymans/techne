@@ -52,6 +52,10 @@
       ((_ message head doc pre result post body)
        (assert-raises message
          (let () (define-verified-integer head doc #:requires pre #:ensures result post body) #f)))))
+  ;; Reflecting control-flow data for other checkers must not enlarge the
+  ;; integer fragment, including when a sequence ends with an integer.
+  (refuse "Unsupported contract expression" (f x) "Doc." #t (r) #t (begin (display x) x))
+  (refuse "Unsupported contract expression" (f x) "Doc." #t (r) #t 'target)
   (refuse "operand type" (f x) "Doc." #t (r) #t (if x 1 0))
   (refuse "operand type" (f x) "Doc." (and x #t) (r) #t x)
   (refuse "operand type" (f x) "Doc." #t (r) (or #f r) x)

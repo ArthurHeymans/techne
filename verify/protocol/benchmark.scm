@@ -1,6 +1,6 @@
 ;;; Run via `techne run verify.scm protocol` from the checkout root.
 (import (techne) (techne crypto) (techne path) (techne test) (srfi 1))
-(require "declarations.scm" "proofs.scm" "static.scm")
+(require "declarations.scm" "proofs.scm" "static.scm" "claims.scm")
 
 (define base "verify/protocol/")
 (define (fixture f) (path-join base "fixture" f))
@@ -35,6 +35,11 @@
                 ((and inside (string-prefix? " " line)) (loop (cdr lines) #t (+ count 1)))
                 (else (loop (cdr lines) #f count)))))))
 
+;; Keep the cost of the new effect semantics visible independently of the
+;; graph proofs. The claim tactic is emitted by the generator, not per edge.
+(define claim-text (file->string (path-join base "Claim.lean")))
+(define claim-spec (cadr (string-split claim-text "-- Observable specification")))
+(define spec-lines (length (code-lines (car (string-split claim-spec "-- Concrete replays")) "--")))
 (define start (current-jiffy))
 (check-protocols protocols model '(review #:preview #:accept))
 (define (elapsed-ms since) (quotient (* 1000 (- (current-jiffy) since)) (jiffies-per-second)))
@@ -47,6 +52,9 @@
              'differential-tests (scheme-lines (path-join base "exercise.scm"))
              'lean-model-and-statements (- (length (code-lines model "--")) (proof-lines model))
              'lean-tactics (proof-lines model))) (newline)
+(write (list 'claim-code-lines 'lean-semantics-and-replay (- (length (code-lines claim-text "--")) spec-lines)
+             'lean-spec spec-lines 'reflection-and-replay (scheme-lines (path-join base "claim-probe.scm"))
+             'serializer-generator-and-controls (scheme-lines (path-join base "claims.scm")))) (newline)
 
 ;; Preserve relative editor imports, and ensure the pinned module wins over
 ;; any installed copy. Only mutate the temporary Lisp tree, never the fixture.
@@ -74,6 +82,9 @@
   (for-each (lambda (f)
               (call-with-output-file (path-join dir f) (lambda (p) (display (file->string (fixture f)) p))))
             (append (list library "techne/protocol.sld") suites))
+  (let ((since (current-jiffy)))
+    (check-claims base dir protocols child probe)
+    (write (list 'claim-batch-ms (elapsed-ms since))) (newline))
   (call-with-output-file client
     (lambda (p)
       (display "(import (techne protocol) (techne verify))\n" p)
@@ -93,7 +104,7 @@
   ;; library or unrelated Lean failure is not a counterexample.
   (mutate "(walk to (action value . args) . rest)" "(walk to value . rest)"
           (list "verify" client) "(counterexample trace-output-0 ")
-  (write '(implementation-mutants-rejected static-proof 1 runtime 2)) (newline))
+  (write '(additional-controls static-proof 1 runtime-cross-checks 2)) (newline))
 
 (call-with-temporary-directory run-runtime)
-(write '(not-proved general-macro-expansion dynamic-dispatch atomic-claim-implementation handler-effects)) (newline)
+(write '(not-proved general-macro-expansion dispatcher-wiring advance-guard vm-cas-atomicity handler-effects)) (newline)

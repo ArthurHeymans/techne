@@ -10,8 +10,9 @@ nix develop .#lean --command target/release/techne run verify.scm protocol
 This is an opt-in benchmark, not a way to install `(techne protocol)`.
 It prints Scheme data and exits nonzero on any failed check. It uses the
 integer verifier's Lean executable resolver, version guard, deadline and
-axiom policy. The two positive timings include process startup, not the
-Nix shell, mutation checks or fixture tests. No proof cache is used.
+axiom policy. The three timings include process startup. The model and claim
+batches include their controls. The static timing covers the generated client
+only. None includes the Nix shell or original tests. No proof cache is used.
 
 ## Fixed input
 
@@ -48,6 +49,14 @@ imports and keeps the mutants out of the checkout.
   each argument. The equality holds for all integer seeds and payloads, not
   just the runtime examples. This checks an observable result, not a general
   theorem about the expander, arbitrary handlers or evaluation order.
+* **One selected dynamic edge.** `claim-probe.scm` includes the staged
+  library to reach its private `%claim` macro. `%closed-code` returns a
+  compiled procedure, the compiler's resolved expression and its captured
+  callees. The probe checks primitive identities and uses distinct source and
+  destination labels. `claims.scm` serializes the expression as data, not a
+  handwritten copy of the transition. `Claim.lean` evaluates it and checks
+  the result, slot and ordered call log against an independent specification.
+  See the scope below.
 * **Execution.** The ten original tests run unchanged, including the two-task
   race and stale editor preview. `exercise.scm` also checks 20 traces: each
   complete path directly and split at every active state. It records action
@@ -59,11 +68,20 @@ imports and keeps the mutants out of the checkout.
 The baseline requires **zero edits to the library or examples, one explicit
 ordering policy and zero per-protocol Lean scripts**. All 20 structural
 checks and all 17 generated integer obligations run without individual proof
-hints. Count the generic work separately. The baseline uses 35 handwritten
-Lean tactic lines and 44 lines of definitions and statements. The library
-implementation has 105 code-bearing lines out of 136 physical lines. The
-ratio of tactic lines to implementation lines is 0.33, not a measure of how
-much of the implementation is proved.
+hints. The graph model uses 35 handwritten Lean tactic lines and 44 lines
+of definitions and statements. The library implementation has 105 code-bearing
+lines out of 136 physical lines. Dividing proof lines by library lines hides
+work in the translation and semantics. Report those costs separately.
+
+For the claim step the first baseline adds 67 Lean lines of semantics and
+replay support, 8 of specification, 44 Scheme lines for reflection and
+execution, and 120 for serialization, generation and controls. The latter
+includes one proof template for all arities: split on slot and handler
+outcome, then split just enough list constructors to decide arity and close
+by definitional equality. An arbitrary tail remains in the too-long case.
+The benchmark checks the next arity beyond the fixture without another
+proof template. Let-binding the handler result must still prove; changing
+the order in which the macro allocates fresh names must yield identical IR.
 
 The report also counts Scheme lines for projection and path selection,
 proof generation and controls, integer clients, the driver and differential
@@ -76,16 +94,33 @@ Do not combine the different kinds of evidence into a single pass rate.
 
 Lean checks that duplicate events break determinism and a trapped state
 cannot complete. Adding `#:accept` to `pending` passes all structural checks
-but fails the ordering policy. Three independent changes to the staged
-**implementation** must also be detected: omitting the static action needs
-a replayed counterexample from `techne verify`; skipping a dynamic action
-or leaving the dispatch slot live must fail the matching runtime check.
-An unrelated error or a prover timeout does not count.
+but fails the ordering policy. Omitting the static action needs a replayed
+counterexample from `techne verify`.
 
-Still unproved: the declaration reader's correspondence with the macro,
-expansion for all paths, equivalence of the dispatcher to the abstract
-machine, atomicity of the VM's `box-cas!`, and effects of the actual editor
-and port handlers. The slot law assumes atomic claims in a serial order and
-says nothing about ownership of the original input. A useful next improvement
-would move one of the runtime-only mutation checks into the proof column
-without adding application annotations.
+For each arity in the fixture, the claim proof covers every proper argument
+list of opaque tokens. Wrong arity must raise without touching the slot.
+A lost claim must raise without entering the action. A winner must clear
+the slot before entering the action with exactly the original arguments.
+If the action raises, the slot stays spent and the continuation is not called.
+Otherwise the continuation receives the destination and the action's result.
+An unsupported operation or exhausted evaluator depth cannot count as any
+of these outcomes.
+
+Seven changes to the staged `%claim` must each produce a concrete witness:
+keep the slot live, skip the action, pass the wrong destination, reverse two
+arguments, ignore a lost claim, call the handler twice, or enter it before
+claiming the slot. Lean must establish both that the observed execution of
+the reflected closure agrees with the model and that it differs from the
+specification. The replay observes entry, continuation and final slot, not
+the CAS instruction itself. The original two runtime checks remain in place.
+A shadowed CAS is unsupported, not refuted. A prover timeout, malformed
+report or unexpected failure aborts the benchmark.
+
+The proof starts **after event selection**. As a boundary check, corrupting
+the destination supplied by `%resume` must leave the isolated claim probe
+unchanged but fail the end-to-end runtime test. The step assumes a private
+slot holding the expected non-false dispatch or `#f` at atomic CAS. It
+models the handler and continuation as procedure calls, not arbitrary syntax
+or handler effects. It trusts compiler reflection, serialization, primitive
+semantics and the VM. It does not prove the `advance!` guard, dispatch wiring,
+late binding, all macro expansions or ownership of the underlying input.

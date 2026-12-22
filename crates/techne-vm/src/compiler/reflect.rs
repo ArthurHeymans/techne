@@ -49,14 +49,19 @@ impl Compiler<'_> {
         let mut sub = |e: &mut Expr| self.reflect_expr(e, base, captures, depth + 1);
         Ok(match e {
             Expr::Const(s @ (Sexp::Int(_) | Sexp::BigInt(_) | Sexp::Bool(_))) => s.clone(),
+            // Preserve labels, diagnostics and the no-value branch of unless.
+            // Keep literals tagged so none can be mistaken for an IR node.
+            Expr::Const(s @ (Sexp::Sym(_) | Sexp::Keyword(_) | Sexp::Str(_))) => list(vec![tag("literal"), s.clone()]),
+            Expr::Void => list(vec![tag("void")]),
             Expr::Local(v) => list(vec![tag("local"), id(*v)]),
             Expr::If(c, t, f) => list(vec![tag("if"), sub(c)?, sub(t)?, sub(f)?]),
             Expr::Let(bs, body) => {
                 let binds = bs.iter_mut().map(|(v, x)| Ok(list(vec![id(*v), sub(x)?]))).collect::<R<_>>()?;
                 list(vec![tag("let"), list(binds), sub(body)?])
             }
-            Expr::And(_) | Expr::Or(_) | Expr::Call(..) => {
+            Expr::Seq(_) | Expr::And(_) | Expr::Or(_) | Expr::Call(..) => {
                 let (mut form, args) = match e {
+                    Expr::Seq(xs) => (vec![tag("begin")], xs),
                     Expr::And(xs) => (vec![tag("and")], xs),
                     Expr::Or(xs) => (vec![tag("or")], xs),
                     Expr::Call(callee, xs, _) => {
