@@ -1,9 +1,10 @@
 (import (techne))
 (require "expr.scm")
-(provide numeric-expression)
+(provide numeric-expression comparisons)
 
 (define arithmetic '((+ . "(· + ·)") (- . "(· - ·)") (* . "(· * ·)") (min . "min") (max . "max")))
-(define comparisons '((< . "<") (<= . "≤") (= . "=") (> . ">") (>= . "≥")))
+(define comparisons '((< . "<") (<= . "≤") (= . "=") (> . ">") (>= . "≥"))
+  "The Lean relation for each integer comparison.")
 
 (define (numeric-expression tree summary)
   "Encode a checked numeric TREE using SUMMARY for captured calls."
@@ -20,9 +21,7 @@
         ;; Only this domain checks that all operands of or are booleans.
         ((eq? op 'or) (node "ite" (emit (car xs)) (emit #t) (emit (cons 'or (cdr xs)))))
         ((eq? op 'invoke) (call (summary (car xs)) (map emit (cdr xs))))
-        ((assq op '((list . "Cover.make") (car . "Cover.first") (cdr . "Cover.rest")
-                     (cons . "Cover.push") (null? . "Cover.empty") (reverse . "Cover.rev")
-                     (not . "negate") (unbox . "readCell") (set-box! . "writeCell") (error . "raiseError")))
+        ((assq op '((not . "negate") (unbox . "readCell") (set-box! . "writeCell") (error . "raiseError")))
          => (lambda (p) (call (cdr p) (map emit xs))))
         ((assq op comparisons)
          => (lambda (p)

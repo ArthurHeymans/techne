@@ -215,7 +215,7 @@ impl Walker<'_> {
         let kind_var = if top { DefKind::Variable } else { DefKind::Local };
         let mut out = Vec::new();
         match head(items).as_deref() {
-            Some("define" | "define-verified-integer" | "define-verified-cell" | "define-verified-scan") => match items.get(1) {
+            Some("define" | "define-verified-integer" | "define-verified-cell" | "define-total" | "define-theorem") => match items.get(1) {
                 Some(x) if x.sym().is_some() => {
                     let (n, s) = ident(x).unwrap();
                     let is_lambda = items.get(2).and_then(list).and_then(head).as_deref() == Some("lambda");
@@ -233,7 +233,9 @@ impl Walker<'_> {
                         name = inner.first();
                     }
                     if let Some((n, s)) = name.and_then(ident) {
-                        let doc = if items.len() > 3 { items.get(2).and_then(string_lit) } else { None };
+                        // A total procedure's result type precedes its docstring.
+                        let at = if head(items).as_deref() == Some("define-total") { 3 } else { 2 };
+                        let doc = if items.len() > 3 { items.get(at).and_then(string_lit) } else { None };
                         out.push(self.add_def(&n, s, scope, kind_fn, Some(self.text(sig.span)), doc));
                     }
                 }
@@ -459,15 +461,30 @@ impl Walker<'_> {
                     self.walk_all(from(clause, 1));
                 }
             }
-            Some("define-verified-scan") => {
-                // The two callbacks have independent endpoint bindings.
-                if let [_, sort, _, order_args, less, _, join_args, join, ..] = from(items, 3) {
-                    self.walk(sort);
-                    for (args, expr) in [(order_args, less), (join_args, join)] {
-                        self.bind_formals(args, expr.span);
-                        self.walk(expr);
-                        self.env.truncate(mark);
-                    }
+            Some("define-total" | "define-theorem") => {
+                let [vars, hint, lemmas, measure] = ["#:forall", "#:by", "#:use", "#:measure"]
+                    .map(|name| items.windows(2).find(|w| self.text(w[0].span) == name).map(|w| &w[1]));
+                // Type variables scope the parameter types, which cannot refer
+                // to the parameters.
+                if let Some(vars) = vars {
+                    self.bind_formals(vars, span);
+                }
+                // Nor can lemmas or a procedure whose recursion a proof follows.
+                // The name of a proof method is not a reference at all.
+                let hint = hint.and_then(list).unwrap_or(&[]);
+                let callees = if head(hint).as_deref() == Some("recursion") { 1 } else { 0 };
+                let (followed, targets) = from(hint, 1).split_at(callees.min(from(hint, 1).len()));
+                self.walk_all(followed);
+                self.walk_all(lemmas.and_then(list).unwrap_or(&[]));
+                let params: Vec<_> = from(items.get(1).and_then(list).unwrap_or(&[]), 1).iter().filter_map(list).collect();
+                let result = items.get(2).filter(|_| head(items).as_deref() == Some("define-total"));
+                params.iter().filter_map(|p| p.get(1)).chain(result).for_each(|t| self.walk(t));
+                for name in params.iter().filter_map(|p| p.first()) {
+                    self.bind_local(name, span);
+                }
+                self.walk_all(targets);
+                for e in [measure, items.last()].into_iter().flatten() {
+                    self.walk(e);
                 }
             }
             Some("define-verified-cell") => {
@@ -836,16 +853,34 @@ mod tests {
     }
 
     #[test]
-    fn cell_and_scan_contract_scope() {
+    fn cell_and_theorem_scope() {
         let src = include_str!("../../../verify/lean/withdraw.scm");
         let a = analyze(src, &HashSet::new());
         assert_eq!(def_at(&a, src, "old cost", 0).unwrap().name, "old");
         assert_eq!(def_at(&a, src, "balance)", 0).unwrap().name, "balance");
-        let src = include_str!("../../../lisp/editor/merge-spans.scm");
+        let src = r#"(define-total (same (xs (List A)) (n Integer)) (List A) "Return XS." #:forall (A) #:measure n xs)
+(define-theorem (same-is-same (ys (List A)) (n Integer)) "Obvious." #:forall (A) #:by (recursion same ys n)
+  (equal? (same ys n) ys))"#;
         let a = analyze(src, &HashSet::new());
-        let order = def_at(&a, src, "a x)", 0).unwrap();
-        let join = def_at(&a, src, "a (max", 0).unwrap();
-        assert_ne!(order.span, join.span);
+        let same = def_at(&a, src, "same ys", 0).unwrap();
+        assert_eq!((same.name.as_str(), same.doc.as_deref()), ("same", Some("Return XS.")));
+        assert_eq!(def_at(&a, src, "A)) (n", 0).unwrap().name, "A");
+        assert_eq!(def_at(&a, src, "n xs", 0).unwrap().name, "n");
+        assert_eq!(def_at(&a, src, "ys n)\n", 0).unwrap().kind, DefKind::Local);
+        // A parameter may share the name of the procedure a proof follows.
+        let src = r#"(define (f x) x)
+(define-theorem (t (f Integer) (x Integer)) "Doc." #:by (recursion f x) #:use (f) (= f x))"#;
+        let a = analyze(src, &HashSet::new());
+        assert_eq!(def_at(&a, src, "f x) #:use", 0).unwrap().kind, DefKind::Function);
+        assert_eq!(def_at(&a, src, "f) (=", 0).unwrap().kind, DefKind::Function);
+        assert_eq!(def_at(&a, src, "x) #:use", 0).unwrap().kind, DefKind::Local);
+        assert_eq!(def_at(&a, src, "f x))", 0).unwrap().kind, DefKind::Local);
+        // A parameter may share its type variable's name.
+        let src = r#"(define-total (id (A A)) A "Return A." #:forall (A) A)"#;
+        let a = analyze(src, &HashSet::new());
+        let (variable, value) = (def_at(&a, src, "A \"", 0).unwrap(), def_at(&a, src, "A)", 2).unwrap());
+        assert_eq!(def_at(&a, src, "A))", 0).unwrap().span, variable.span);
+        assert_ne!(variable.span, value.span);
     }
 
     #[test]

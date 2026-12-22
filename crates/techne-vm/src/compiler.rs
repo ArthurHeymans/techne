@@ -226,8 +226,8 @@ pub const SPECIAL_FORM_DOCS: &[(&str, &str, &str)] = &[
     ),
     (
         "%closed-code",
-        "(%closed-code receiver (param ...) expression)",
-        "Pass the compiled procedure and its representation to RECEIVER.\nThe remaining arguments are the resolved expression and its captured\ncallees, in order. This is a private compiler interface.",
+        "(%closed-code receiver ([name] param ...) [doc] expression)",
+        "Pass the compiled procedure and its representation to RECEIVER.\nThe remaining arguments are the resolved expression and its captured\ncallees, in order. With DOC, NAME is the procedure itself and local 0.\nThis is a private compiler interface.",
     ),
     // Syntax only within other forms.
     (

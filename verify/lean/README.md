@@ -41,7 +41,8 @@ In a host REPL with Lean available, use the same prover as the CLI:
 
 Pass a procedure, not a quoted name. The proof covers that procedure and
 its captured dependencies. `(procedure-contract proc)` returns a copy of
-any declaration; `contract-kind` distinguishes `integer`, `cell` and `scan`.
+any declaration; `contract-kind` distinguishes `integer`, `cell`, `total`
+and `theorem`.
 The regular VM requires only `(techne verify)` to run contracted code.
 
 ## State and exceptional exits
@@ -68,44 +69,60 @@ The runtime checks the exceptional predicate before re-raising. The proof
 assumes no other task accesses the box during the call. It does not infer
 ownership, model multiple boxes or prove atomicity.
 
-## Structural induction
+## Lists, recursion and your own theorems
 
-The editor uses this declaration in `lisp/editor/merge-spans.scm`:
+`define-total` defines an ordinary procedure that the prover can reason
+about. `define-theorem` defines a predicate and claims that it returns #t
+for every argument of its declared types. Specifications, lemmas and proof
+hints are all Scheme:
 
 ```scheme
-(define-verified-scan (merge-spans spans)
-  "Return separate runs covering exactly the positions in SPANS."
-  #:sort sort
-  #:order (a b x y) (< a x)
-  #:join (a b x y) (if (<= x b) (list a (max b y)) #f)
-  #:ensures separated-cover)
+(define-total (append2 (xs (List A)) (ys (List A))) (List A)
+  "Return XS followed by YS." #:forall (A)
+  (match xs ['() ys] [(cons x rest) (cons x (append2 rest ys))]))
+
+(define-theorem (append-length (xs (List A)) (ys (List A)))
+  "Appending adds the lengths." #:forall (A) #:by (induction xs)
+  (= (length (append2 xs ys)) (+ (length xs) (length ys))))
+
+(append-length '(1 2) '(3))          ; #t, one instance, no prover
+(find-counterexample append-length)  ; #f, a bounded search, not a proof
+(verify append-length)               ; (proved 2 cached 0)
 ```
 
-The input is a finite list of two-element lists of exact integers with
-start strictly below end. Empty input is allowed. The reflected comparison
-and join each receive the endpoints of two spans. A join returns a combined
-span or `#f` to finish the open span. The only scan contract so far is
-`separated-cover`: every output span is valid, ends strictly before every
-later span starts, and the union of half-open intervals is unchanged.
+Types are values: `Integer`, `Boolean`, `(List T)` and `(Tuple T ...)`, a
+list with one element per type. Use `define` to name one. `#:forall`
+declares type variables.
 
-The order rule requires strictly comparing starts; a comparator that breaks
-start ties by end is outside this rule. The proof template tries the canonical
-merged interval when endpoints touch or overlap and emits the open run
-otherwise. A different valid representation may need a different proof.
+A body uses integers, booleans, lists, `if`, `cond`, `let`, `match`, `and`,
+`or`, `not`, `implies`, `equal?`, `length`, integer comparisons, `+`, `-`,
+`*`, `min`, `max` and calls to total procedures, including its own. It cannot
+use `car` or `cdr` unless a test on the same list has excluded the empty
+one, and a `match` must cover every value. Loading the definition checks
+this. Lean checks that recursion ends. If it does not decrease a list
+argument, give `#:measure` an integer expression that decreases on each
+call while it is positive.
 
-`Scan.lean` proves a structural induction rule over arbitrary list lengths.
-`contract-scan` exposes the reflected comparator, complete fold step and
-finalizer. The automatic proof checks the initial empty accumulator,
-replacement or emission of a run, and the final reversal. It assumes that
-the captured `sort` returns an ordered permutation, the prelude's `fold`
-implements a left fold, and no other task mutates the input. The checker
-does not verify arbitrary named `let` loops or the sorting code.
-`verify/spans/tests.scm` checks that boundary independently and requires
-concrete failures for both adjacency and containment mutations. For an
-uncached scan, the verifier first tries small pairs. If it finds a runtime
-violation it asks Lean to prove the **negation** of the universal contract
-using that pair. An unsuccessful refutation is not a proof of correctness.
-If no witness is found, the original induction proof is still required.
+A proof tries one search after the hint given with `#:by`:
+
+- `(induction xs)` for a statement about a list parameter.
+- `(recursion f x ...)` to follow the recursive calls of `(f x ...)`.
+
+`#:use (lemma ...)` names earlier theorems it may use. If a proof fails,
+state the missing step as another theorem. The verifier first runs every
+theorem on many small inputs, which usually finds the arguments that make a
+false one fail. The search stops after five seconds. A false theorem it
+misses is only reported as unproved.
+
+A total procedure does not check its arguments. The proofs only cover
+arguments of the declared types.
+
+`lisp/editor/merge-spans.scm` merges highlight spans with total
+procedures. `verify/spans/theorems.scm` proves that `merge-runs` returns
+separate, nonempty runs covering the same positions as any input. Nothing
+in the verifier knows about spans. The editor sorts the spans first. That
+is for speed: the runs are separate whatever `sort` returns, and they cover
+the same positions as long as it returns the same spans.
 
 ## Checking a build
 
@@ -127,7 +144,7 @@ nix develop .#lean --command target/release/techne verify lisp/web/viewport.scm
 nix develop .#lean --command target/release/techne run verify.scm lean protocol spans
 ```
 
-The second command discovers Scheme sources mentioning the definition form
+The second command discovers Scheme sources mentioning a definition form
 with `git grep`, excluding the macro library, driver and negative tests.
 It checks each source separately, then tests a separate library, a changed
 callee and callers with insufficient guarantees. CI runs this step without
@@ -166,16 +183,29 @@ the weakest precondition rules from execution. The same evaluator runs the
 protocol benchmark's claim steps. Running out of expression depth or getting
 stuck does not count as a modeled exception or a proof.
 
-Each pure call gets a distinct universally quantified candidate result.
-The caller must establish the precondition on the path reaching it, even
-if the result is ignored. Only a candidate forbidden by the callee's
-postcondition may prune that path. The verifier checks the callee separately.
+Each pure call of a contracted integer procedure gets a distinct
+universally quantified candidate result. The caller must establish the
+precondition on the path reaching it, even if the result is ignored. Only a
+candidate forbidden by the callee's postcondition may prune that path. The
+verifier checks the callee separately.
+
+Total procedures do not use that evaluator. `total.scm` prints each one as
+a Lean function and each theorem as a proposition, with its lemmas as
+hypotheses. The lemmas are checked separately. We trust this translation,
+so checking a procedure also compares the Lean function with the compiled
+one on up to 40 sample inputs, which include the constants in the code and
+those next to them. It leaves out slow runs and prints `(not-sampled NAME)`
+if none are left. This and the search for counterexamples run even
+if the proof is cached, since they depend on the VM and not only on Lean.
+Equality is `equal?`. A type variable stands for any type whose equality
+agrees with `equal?`.
+
 Lean checks groups of obligations with a 60-second deadline per process.
 A single obligation is never split. Only `propext`, `Classical.choice` and
 `Quot.sound` are allowed in theorem axiom reports.
 
-The theorem concerns mathematical integers. It excludes resource failures,
-including the VM's exact-number size limit. We trust the compiler, VM,
+Theorems concern mathematical integers and finite lists. They exclude
+resource failures, including the VM's exact-number size limit. We trust the compiler, VM,
 reflection and translation, the correspondence of primitive operations to
 the model, the loaded code and the Lean toolchain. This is not a verified
 compiler or a sandbox. Keep runtime checks enabled.

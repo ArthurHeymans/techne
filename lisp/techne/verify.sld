@@ -1,10 +1,12 @@
-;;; Integer contracts. Loading this library requires no prover. The compiler
-;;; snapshots the callees of each of the three lambdas. The contract belongs
-;;; to the resulting procedure, never to a mutable global name.
+;;; Contracts, total procedures and theorems. Loading this library requires
+;;; no prover. The compiler snapshots the callees of each expression. A
+;;; declaration belongs to the resulting procedure, never to a mutable
+;;; global name.
 (define-library (techne verify)
-  (export define-verified-integer define-verified-cell define-verified-scan
+  (export define-verified-integer define-verified-cell define-total define-theorem
+          Integer Boolean List Tuple sample-runs find-counterexample
           implies integer-contract collect-integer-contracts
-          procedure-contract contract-kind contract-exception contract-scan
+          procedure-contract contract-kind contract-exception contract-theory
           contract-name contract-parameters contract-result contract-before contract-body contract-after
           integer-contract-violation?)
   (import (techne))
@@ -12,8 +14,8 @@
     (define %contracts (make-weak-hash-table))
     (define %collect (make-parameter #f))
 
-    ;; Each variant carries only the terms its rule consumes. In particular
-    ;; a scan has no scalar precondition, result binder or exceptional exit.
+    ;; Each variant carries only the terms its rule consumes. theory.scm
+    ;; has the two for total procedures and theorems.
     (define-record-type declaration
       (%declaration name params terms token)
       %declaration?
@@ -26,15 +28,12 @@
       (%cell normal exception)
       %cell?
       (normal %normal) (exception %exception))
-    (define-record-type scan-terms
-      (%scan order update finish)
-      %scan?
-      (order %order) (update %update) (finish %finish))
 
     (define (contract-kind c)
-      "Return the kind of declaration C: integer, cell or scan."
+      "Return the kind of declaration C: integer, cell, total or theorem."
       (let ((terms (%terms c)))
-        (cond ((%pure? terms) 'integer) ((%cell? terms) 'cell) ((%scan? terms) 'scan)
+        (cond ((%pure? terms) 'integer) ((%cell? terms) 'cell)
+              ((%total? terms) 'total) ((%theorem? terms) 'theorem)
               (else (error "Unknown contract" c)))))
     (define (%scalar c)
       (let ((s (%terms c))) (if (%cell? s) (%normal s) s)))
@@ -53,23 +52,19 @@
     (define (contract-exception c)
       "Return the exceptional postcondition of cell declaration C."
       (%exception (%terms c)))
-    (define (contract-scan c)
-      "Return the order, fold step and finish expressions of scan C."
-      (let ((s (%terms c))) (list (%order s) (%update s) (%finish s))))
-
+    (define (%copy x) (if (pair? x) (cons (%copy (car x)) (%copy (cdr x))) x))
     (define (procedure-contract proc)
       "Return PROC's declared contract, or #f if absent.
 The record contains a copy of the resolved terms. Local numbers index
 lexical bindings. An invoke node holds the captured callee. This is a
 declaration, not a proof status."
-      (define (copy x) (if (pair? x) (cons (copy (car x)) (copy (cdr x))) x))
-      (define (normal s) (%pure (%result s) (copy (%before s)) (copy (%body s)) (copy (%after s))))
+      (define (normal s) (%pure (%result s) (%copy (%before s)) (%copy (%body s)) (%copy (%after s))))
       (let ((c (and (procedure? proc) (hash-table-ref/default %contracts proc #f))))
         (and c (let* ((s (%terms c))
                       (terms (cond ((%pure? s) (normal s))
-                                   ((%cell? s) (%cell (normal (%normal s)) (copy (%exception s))))
-                                   (else (apply %scan (copy (contract-scan c)))))))
-                 (%declaration (contract-name c) (copy (contract-parameters c)) terms #f)))))
+                                   ((%cell? s) (%cell (normal (%normal s)) (%copy (%exception s))))
+                                   (else s)))) ; contract-theory copies
+                 (%declaration (contract-name c) (%copy (contract-parameters c)) terms #f)))))
 
     (define (integer-contract proc)
       "Return PROC's pure integer declaration, or #f if absent."
@@ -116,7 +111,7 @@ Reject a definition replaced during collection. For trusted build tools."
     (define %ops `((+ . ,+) (- . ,-) (* . ,*) (min . ,min) (max . ,max)
                    (< . ,<) (<= . ,<=) (= . ,=) (> . ,>) (>= . ,>=) (not . ,not)))
 
-    (define %scan-ops `((car . ,car) (cdr . ,cdr) (cons . ,cons) (list . ,list) (null? . ,null?) (reverse . ,reverse)))
+
     (define %cell-ops `((unbox . ,unbox) (set-box! . ,set-box!) (error . ,error)))
 
     ;; Each result is (sort . term); only booleans can control a branch.
@@ -137,15 +132,8 @@ Reject a definition replaced during collection. For trusted build tools."
           [(list 'if c y n)
            (let* ((yes (check y env)) (no (check n env))
                   (kind (if (eq? (car yes) 'never) (car no) (car yes))))
-             (let ((option? (and (eq? mode 'scan)
-                                 (or (and (eq? kind 'pair) (eq? (cdr no) #f))
-                                     (and (eq? (car no) 'pair) (eq? (cdr yes) #f))))))
-               (unless (or option? (compatible? kind (car no))) (error "Different branch types" expr))
-               (let ((test (check c env)))
-                 (unless (or (compatible? 'bool (car test))
-                             (and (eq? mode 'scan) (memq (car test) '(pair maybe-pair))))
-                   (error "Wrong contract operand type" 'bool c))
-                 (cons (if option? 'maybe-pair kind) (list 'if (cdr test) (cdr yes) (cdr no))))))]
+             (unless (compatible? kind (car no)) (error "Different branch types" expr))
+             (cons kind (list 'if (expect 'bool c) (cdr yes) (cdr no))))]
           [(cons 'begin forms)
            (unless (eq? mode 'cell) (error "Unsupported contract expression" expr))
            (let ((parts (map (lambda (x) (check x env)) forms)))
@@ -168,22 +156,7 @@ Reject a definition replaced during collection. For trusted build tools."
                   (error "Only multiplication by constants is supported" expr))
                 (cons (if (memq name '(+ - * min max)) 'int 'bool)
                       (cons name (operands (if (eq? name 'not) 'bool 'int) xs))))
-               ((and (eq? mode 'scan) (assq name %scan-ops))
-                => (lambda (primitive)
-                     (unless (and native? (eq? callee (cdr primitive))) (error "Shadowed scan operation" name))
-                     (let* ((ts (map (lambda (x) (check x env)) xs))
-                            (sig (cons name (map car ts)))
-                            (result (match sig
-                                      [(list 'list 'int 'int) 'pair]
-                                      [(list 'list 'pair) 'stack]
-                                      [(list 'null? 'stack) 'bool]
-                                      [(list 'car 'stack) 'pair]
-                                      [(list 'car (or 'pair 'tail)) 'int]
-                                      [(list 'cdr 'pair) 'tail]
-                                      [(list (or 'cdr 'reverse) 'stack) 'stack]
-                                      [(list 'cons (or 'pair 'maybe-pair) 'stack) 'stack]
-                                      [_ (error "Bad scan operation" sig)])))
-                       (cons result (cons name (map cdr ts))))))
+
                ((and (eq? mode 'cell) (assq name %cell-ops))
                 => (lambda (primitive)
                      (unless (and native? (eq? callee (cdr primitive))) (error "Shadowed cell operation" name))
@@ -223,60 +196,6 @@ Reject a definition replaced during collection. For trusted build tools."
               (if failure (%cell normal (%normalize failure (cons 'int types) 'predicate 'bool)) normal)
               token)))))
 
-    ;; The only list traversal here is the prelude's left fold. Both the
-    ;; complete update (including the empty case) and finalizer are reflected.
-    (define %sort sort)
-    (define %fold fold)
-    (define (%span? x)
-      (match x
-        [(list (? exact-integer? a) (? exact-integer? b)) (< a b)]
-        [_ #f]))
-    (define (%checked-step step name token)
-      (lambda (item stack)
-        (let ((out (step item stack)))
-          (unless (and (pair? out)
-                       (if (null? stack)
-                           (and (eq? (car out) item) (null? (cdr out)))
-                           (let ((a (caar stack)) (b (cadar stack)) (x (car item)) (y (cadr item)))
-                             (and (<= a x)
-                                  (if (<= x b)
-                                      (and (eq? (cdr out) (cdr stack)) (equal? (car out) (list a (max b y))))
-                                      (and (eq? (car out) item) (eq? (cdr out) stack)))))))
-            (error "Scan postcondition failed" name (%violation 'ensures token)))
-          out)))
-
-    (define-syntax define-verified-scan
-      (syntax-rules ()
-        "Define a sorted scan over nonempty half-open integer spans.
-Write #:sort sort #:order (a b x y) less #:join (a b x y) merge
-#:ensures separated-cover. MERGE returns a pair as a two-element list,
-or #f to emit the current span. The four arguments are the endpoints."
-        ((_ (name spans) doc #:sort sorter #:order (a b c d) less
-            #:join (w x y z) merge #:ensures property)
-         (define name
-           (let ((order (%closed-code %part (a b c d) less))
-                 (step (%closed-code %part (item stack)
-                         (if (null? stack) (list item)
-                             (let* ((current (car stack))
-                                    (w (car current)) (x (car (cdr current)))
-                                    (y (car item)) (z (car (cdr item))) (combined merge))
-                               (if combined (cons combined (cdr stack)) (cons item stack))))))
-                 (end (%closed-code %part (stack) (reverse stack)))
-                 (get (lambda () name)) (sort-proc sorter) (token (box #f)))
-             (unless (and (eq? 'property 'separated-cover) (string? 'doc)) (error "Invalid scan declaration" 'name))
-             (unless (and (equal? (%binding-identity sorter) (%binding-identity sort)) (eq? sort-proc %sort))
-               (error "Shadowed scan sort" 'sorter))
-             (let* ((before? (car order)) (update (%checked-step (car step) 'name token)) (finish (car end))
-                    (sorted? (lambda (left right) (before? (car left) (cadr left) (car right) (cadr right)))))
-               (define (name spans) doc
-                 (unless (and (list? spans) (every %span? spans))
-                   (error "Expected nonempty half-open integer spans" 'name (%violation 'requires token)))
-                 (finish (%fold update '() (sort-proc spans sorted?))))
-               (%register name get
-                 (%declaration 'name '(spans)
-                   (%scan (%normalize order '(int int int int) 'predicate 'bool)
-                          (%normalize step '(pair stack) 'scan 'stack)
-                          (%normalize end '(stack) 'scan 'stack)) token))))))))
 
     (define-syntax define-verified-cell
       (syntax-rules ()
@@ -330,4 +249,5 @@ Run `techne verify` on the file to prove the contract offline."
                  (let ((value (run arg ...)))
                    (unless (ensure? arg ... value) (error "Integer postcondition failed" 'name (%violation 'ensures token)))
                    value))
-               (%attach name get 'name '(arg ...) 'result before code after token)))))))))
+               (%attach name get 'name '(arg ...) 'result before code after token))))))))
+  (include "verify/theory.scm"))

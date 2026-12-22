@@ -72,7 +72,7 @@
       (for-each (lambda (args) (run dir (cons "verify" args) 'usage "usage: techne verify"))
                 '(() ("--bogus") ("--cache") ("--cache=" "test.scm") ("--cache" "dir") ("--store" "dir" "test.scm")))
       (put dir "empty.scm" '())
-      (run dir '("verify" "empty.scm") #f "No integer contracts loaded")
+      (run dir '("verify" "empty.scm") #f "No contracts, total procedures or theorems loaded")
       (put dir "replace.scm"
            '((import (techne verify))
              (define-verified-integer (step x) "Increment X." #:requires #t #:ensures (y) (> y x) (+ x 1))

@@ -204,15 +204,16 @@
 ;; sources locally. Exclude the macro, this driver, negative tests and the
 ;; protocol benchmark's generator (the protocol step verifies its output).
 (define (contract-sources)
-  (call-with-process "git" '("grep" "--untracked" "-lzF" "-e" "define-verified-integer" "-e" "define-verified-cell" "-e" "define-verified-scan"
+  (call-with-process "git" '("grep" "--untracked" "-lzF" "-e" "define-verified-integer" "-e" "define-verified-cell" "-e" "define-total" "-e" "define-theorem"
                              "--" "*.scm" "*.sld")
     (lambda (p)
       (let ((files (string-split (process-read-all p 'stdout) (string (integer->char 0)))))
         (unless (and (eqv? 0 (process-wait p)) (zero? (process-dropped p)))
           (error "Could not enumerate Scheme files"))
         (remove (lambda (path)
-                  (member path '("" "verify.scm" "lisp/techne/verify.sld"
-                                 "lisp/tests/verify-tests.scm" "verify/lean/tests.scm"
+                  (member path '("" "verify.scm" "lisp/techne/verify.sld" "lisp/techne/verify/theory.scm"
+                                 "lisp/tests/verify-tests.scm" "lisp/tests/theorem-tests.scm"
+                                 "verify/lean/tests.scm" "verify/total/tests.scm"
                                  "verify/lean/cells.scm" "verify/protocol/static.scm")))
                 files)))
     #:stderr 'inherit))
@@ -220,13 +221,13 @@
 ;; Optional locally: nix develop .#lean --command target/release/techne run verify.scm lean
 (define-step lean "prove declarations and check modular verification (requires Lean 4)"
   (let ((files (contract-sources)))
-    (when (null? files) (error "No integer contract sources found"))
+    (when (null? files) (error "No verified sources found"))
     (for-each (lambda (file) (run techne (list "verify" file))) files))
-  (run techne '("test" "-v" "verify/lean/tests.scm" "verify/lean/cells.scm")))
+  (run techne '("test" "-v" "verify/lean/tests.scm" "verify/lean/cells.scm" "verify/total/tests.scm")))
 
-;; The lean step already proves the production scan. These independent
-;; checks test its runtime assumptions and reject two incorrect joins.
-(define-step spans "check interval scan execution and proof mutations (requires Lean 4)"
+;; The lean step already proves the theorems about the editor's merge-spans.
+;; These independent checks run it and reject incorrect versions of it.
+(define-step spans "check interval merging and mutations of it"
   (run techne '("test" "-v" "verify/spans/tests.scm"))
   (run techne '("test" "lisp/editor/tests/orderless.scm")))
 

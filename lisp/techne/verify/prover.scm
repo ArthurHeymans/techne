@@ -1,11 +1,11 @@
 (define (numbered prefix i) (string-append prefix (number->string i)))
 (define (binder i) (numbered "_x" i))
 (define-record-type obligation
-  (make-goal name vars statement proof proc replay assumptions theory refute)
+  (make-goal name vars statement proof proc replay assumptions context)
   obligation?
   (name goal-name) (vars goal-vars) (statement goal-statement)
   (proof goal-proof) (proc goal-proc) (replay goal-replay)
-  (assumptions goal-assumptions) (theory goal-theory) (refute goal-refute))
+  (assumptions goal-assumptions) (context goal-context))
 
 ;; Each syntactic call receives an independent, universally quantified
 ;; result. The evaluator prunes replies outside the callee's postcondition.
@@ -35,7 +35,7 @@
                            (string-append "Valid " (lean-list vars))))
            (statement (string-append signature " : " predicate " " (string-join terms " "))))
       (make-goal (contract-name spec) (map cons vars params) statement arithmetic-proof proc replay
-                 (if cell? '(exclusive-cell) '()) #f #f))))
+                 (if cell? '(exclusive-cell) '()) ""))))
 
 (define (obligations roots)
   (let ((seen '()) (out '()))
@@ -45,7 +45,8 @@
         (let* ((spec (procedure-contract proc))
                (goal (case (contract-kind spec)
                        ((integer cell) (scalar-goal proc spec visit))
-                       ((scan) (scan-goal proc spec))
+                       ((total) (total-goal proc spec visit))
+                       ((theorem) (theorem-goal proc spec visit))
                        (else (error "Unknown contract" spec)))))
           (set! out (cons goal out)))))
     (for-each visit roots)
@@ -85,14 +86,20 @@
        (apply proc args) #f))))
 
 (define (diagnose goals out)
+  (define lines (string-split out "\n"))
   (for-each (lambda (goal i)
               (let ((prefix (string-append "'" (numbered "checked" i) "' ")))
-                (when (any (lambda (line) (and (string-prefix? prefix line) (string-contains line "sorryAx")))
-                           (string-split out "\n"))
+                ;; A rejected definition leaves its goal without a report.
+                (unless (any (lambda (line) (and (string-prefix? prefix line) (not (string-contains line "sorryAx")))) lines)
                   (write (list 'unproved (goal-name goal)) (current-error-port))
                   (newline (current-error-port))
-                  (cond ((witness goal) => (lambda (w) (report-replay goal w)))))))
+                  (unless (typed? goal)
+                    (cond ((witness goal) => (lambda (w) (report-replay goal w))))))))
             goals (iota (length goals))))
+(define (kind goal) (contract-kind (procedure-contract (goal-proc goal))))
+(define (total? goal) (eq? (kind goal) 'total))
+(define (theorem? goal) (eq? (kind goal) 'theorem))
+(define (typed? goal) (or (total? goal) (theorem? goal)))
 
 (define (binary-digest path)
   (call-with-port (open-binary-input-file path)
@@ -104,15 +111,16 @@
               (loop (cons chunk chunks))))))))
 
 (define (discharge goals cache)
-  (when (null? goals) (error "No integer contracts loaded"))
+  (when (null? goals) (error "No contracts, total procedures or theorems loaded"))
   (let* ((lean (lean-executable))
          (digest (and cache (binary-digest lean)))
-         (core (string-append (core-source) (file->string (path-join (%lisp-directory) "techne/verify/Core.lean"))
-                              (apply string-append
-                                (map (lambda (file) (file->string (path-join (%lisp-directory) "techne/verify" file)))
-                                     (delete-duplicates (filter-map goal-theory goals))))
-                              lean-version-guard "set_option linter.unusedSimpArgs false\n")))
-    (define (key goal) (hex-encode (sha-256 (string-append lean "\n" digest "\n" core (goal-statement goal) (goal-proof goal)))))
+         (pure (string-append lean-version-guard "set_option linter.all false\n"))
+         (evaluator (string-append (core-source) (file->string (path-join (%lisp-directory) "techne/verify/Core.lean")) pure)))
+    ;; Contracts are stated about an evaluator. The other goals need only
+    ;; Lean's own functions and lists.
+    (define (core goal) (if (typed? goal) pure evaluator))
+    (define (key goal)
+      (hex-encode (sha-256 (string-append lean "\n" digest "\n" (core goal) (goal-context goal) "\n" (goal-statement goal) (goal-proof goal)))))
     (define (receipt goal) (path-join cache (key goal)))
     (define (hit? goal) (and cache (file-exists? (receipt goal)) (string=? (file->string (receipt goal)) (key goal))))
     (define (publish goal)
@@ -124,36 +132,62 @@
             ;; Another checker may have published the same result first.
             (guard (e ((hit? goal) #t)) (rename-file tmp (receipt goal))))
           (lambda () (when (file-exists? tmp) (delete-file tmp))))))
+    (define (goal-ids batch) (map (lambda (i) (numbered "checked" i)) (iota (length batch))))
+    (define (announce id goal) (write (list 'checking id (goal-name goal) (goal-vars goal))) (newline))
     (define (check-batch batch)
-      (define ids (map (lambda (i) (numbered "checked" i)) (iota (length batch))))
+      (define ids (goal-ids batch))
       (define (render id goal)
-        (write (list 'checking id (goal-name goal) (goal-vars goal))) (newline)
-        (string-append "theorem " id (goal-statement goal) (goal-proof goal) "#print axioms " id "\n"))
-      (check-lean-batch lean (apply string-append core (map render ids batch)) ids
+        (announce id goal)
+        (string-append "namespace For" id "\n" (goal-context goal) "end For" id "\nopen For" id " in\n"
+                       "theorem " id (goal-statement goal) (goal-proof goal) "#print axioms " id "\n"))
+      (check-lean-batch lean (apply string-append (core (car batch)) (map render ids batch)) ids
                         (lambda (out) (diagnose batch out))))
     (let ((assumptions (delete-duplicates (append-map goal-assumptions goals))))
       (when (pair? assumptions) (write (cons (quote assumes) assumptions)) (newline)))
     (when cache (make-directory cache))
-    (let ((todo (remove hit? goals)))
+    ;; Bound aggregate simplification work without changing the prover
+    ;; deadline. A large individual obligation always runs in full.
+    (define (check-all goals)
+      (define (size goal) (+ (string-length (goal-context goal)) (string-length (goal-statement goal))))
+      (let loop ((rest goals) (batch '()) (total 0))
+        (cond ((null? rest) (unless (null? batch) (check-batch (reverse batch))))
+              ((and (pair? batch) (> (+ total (size (car rest))) 2400))
+               (check-batch (reverse batch)) (loop rest '() 0))
+              (else (loop (cdr rest) (cons (car rest) batch) (+ total (size (car rest))))))))
+    ;; Definitions share the procedures they call. A cached goal's key still
+    ;; covers all of them.
+    (define (check-definitions goals)
+      (unless (null? goals)
+        (let* ((n (min 8 (length goals))) (batch (take goals n)) (rest (drop goals n)))
+          (let ((ids (goal-ids batch)))
+            (for-each announce ids batch)
+            (check-lean-batch lean (string-append pure (definition-checks (map goal-proc batch) ids)) ids
+                              (lambda (out) (diagnose batch out))))
+          (check-definitions rest))))
+    (define (check-samples goals)
+      (unless (null? goals)
+        (let* ((n (min 8 (length goals))) (batch (take goals n)) (rest (drop goals n)))
+          (check-lean-batch lean (string-append pure (execution-checks (map goal-proc batch))) '()
+            (lambda (_) (display "Lean and Techne disagree on a sample\n" (current-error-port))))
+          (check-samples rest))))
+    (let*-values (((todo) (remove hit? goals))
+                  ((typed contracts) (partition typed? todo))
+                  ((theorems totals) (partition theorem? typed)))
+      (check-all contracts)
+      (check-definitions totals)
+      ;; Procedures are now known to terminate, so they can run on samples.
+      ;; A cached proof says nothing about the VM running them now, so these
+      ;; checks include cached goals.
+      (check-samples (filter total? goals))
+      ;; Report a false theorem directly instead of waiting for tactics.
       (for-each
         (lambda (goal)
-          (let ((replay (and (goal-refute goal) (witness goal))))
+          (let ((replay ((goal-replay goal) #f)))
             (when replay
-              ;; Preserve the observed failure even if Lean cannot establish
-              ;; the negation. Only a checked proof earns the refuted label.
               (report-replay goal replay)
-              (guard (e (#t (write (list 'unproved (goal-name goal)) (current-error-port))
-                            (newline (current-error-port)) (raise e)))
-                ((goal-refute goal) lean core (replay-inputs replay)))
-              (error "Lean refuted the scan contract" (goal-name goal)))))
-        todo)
-      ;; Bound aggregate simplification work without changing the prover
-      ;; deadline. A large individual obligation always runs in full.
-      (let loop ((rest todo) (batch '()) (size 0))
-        (cond ((null? rest) (unless (null? batch) (check-batch (reverse batch))))
-              ((and (pair? batch) (> (+ size (string-length (goal-statement (car rest)))) 2400))
-               (check-batch (reverse batch)) (loop rest '() 0))
-              (else (loop (cdr rest) (cons (car rest) batch) (+ size (string-length (goal-statement (car rest))))))))
+              (error "Theorem is false" (goal-name goal)))))
+        (filter theorem? goals))
+      (check-all theorems)
       ;; Never publish a caller if any of its dependencies failed.
       (when (and cache (pair? todo))
         (unless (string=? digest (binary-digest lean)) (error "Lean executable changed during verification"))

@@ -2,12 +2,11 @@ namespace Contract
 open Core (ret stop)
 inductive V where
   | num (n : Int) | bit (b : Bool) | cell | unit | message
-  | pair (lo hi : Int) | last (n : Int) | stack (xs : List (Int × Int))
 abbrev Run := Core.Run V Int Unit
 abbrev Op := List V → Run
 abbrev Expr := Core.Expr V Op
 def sem : Core.Sem V Op Int Unit :=
-  ⟨(fun v => match v with | .bit b => some b | .pair _ _ => some true | _ => none), fun op => op⟩
+  ⟨(fun v => match v with | .bit b => some b | _ => none), fun op => op⟩
 def bin (f : Int → Int → Int) : Op
   | [.num a, .num b] => ret (.num (f a b))
   | _ => stop .stuck
