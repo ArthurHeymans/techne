@@ -1,36 +1,29 @@
 ;;; Serialize only the compiler nodes understood by Claim.lean. Unsupported
 ;;; nodes fail the benchmark. In particular they never count as refutations.
 (import (techne) (techne path) (srfi 1))
-(require "../../lisp/techne/verify/lean.scm" "declarations.scm")
+(require "../../lisp/techne/verify/lean.scm" "../../lisp/techne/verify/expr.scm" "declarations.scm")
 (provide check-claims)
 
 (define operators '((pair? . "pair") (null? . "empty") (car . "head") (cdr . "tail")
                     (box-cas! . "cas") (error . "raise") (%match-error . "matchError")
                     (action . "action") (resume . "next")))
-(define (nat n)
-  (unless (and (exact-integer? n) (>= n 0)) (error "Invalid local or arity" n))
-  (number->string n))
-(define (node tag . args) (string-append "(." tag " " (string-join args " ") ")"))
 (define (encode expr)
-  (match expr
-    [#f "(.lit (.bit false))"]
-    [#t "(.lit (.bit true))"]
-    [(list 'void) "(.lit .unit)"]
-    [(list 'literal 'target) "(.lit .target)"]
-    [(list 'literal "protocol handle already consumed") "(.lit .spentMsg)"]
-    [(list 'literal "invalid protocol transition: wrong arguments") "(.lit .arityMsg)"]
-    [(list 'local i) (node "localVar" (nat i))]
-    [(list 'if c y n) (node "ite" (encode c) (encode y) (encode n))]
-    [(list 'let '() body) (encode body)]
-    [(list 'let (list (list i x)) body) (node "let1" (nat i) (encode x) (encode body))]
-    [(cons 'begin (cons x xs)) (fold (lambda (y acc) (node "seq" acc (encode y))) (encode x) xs)]
-    [(list 'and x) (encode x)]
-    [(cons 'and (cons x xs)) (node "ite" (encode x) (encode (cons 'and xs)) (encode #f))]
-    [(cons 'call (cons _ (cons name (cons _ args))))
-     (let ((op (assq name operators)))
-       (unless op (error "Unsupported claim operation" name))
-       (node "call" (string-append "." (cdr op)) (string-append "[" (string-join (map encode args) ", ") "]")))]
-    [_ (error "Unsupported claim expression" expr)]))
+  (define (literal x)
+    (match x
+      [#f "(.bit false)"] [#t "(.bit true)"]
+      [(list 'void) ".unit"]
+      [(list 'literal 'target) ".target"]
+      [(list 'literal "protocol handle already consumed") ".spentMsg"]
+      [(list 'literal "invalid protocol transition: wrong arguments") ".arityMsg"]
+      [_ (error "Unsupported claim literal" x)]))
+  (define (operation x emit)
+    (match x
+      [(cons 'call (cons _ (cons name (cons _ args))))
+       (let ((op (assq name operators)))
+         (unless op (error "Unsupported claim operation" name))
+         (node "call" (string-append "." (cdr op)) (lean-list (map emit args))))]
+      [_ (error "Unsupported claim expression" x)]))
+  (encode-expression expr literal operation))
 
 ;; The same closure that supplied the reflected expression runs four concrete
 ;; observations. A spent slot represents a competing claim after unbox.
@@ -105,7 +98,7 @@
     (begin
       (call-with-output-file probe (lambda (p) (display (file->string (path-join base "claim-probe.scm")) p)))
       (capture arities)))
-  (emit (file->string (path-join base "Claim.lean")) lean-version-guard)
+  (emit (core-source) (file->string (path-join base "Claim.lean")) lean-version-guard)
   (for-each (lambda (d) (prove "claim" d)) originals)
   (prove "extra" (car (capture (list extra))))
   ;; Changing how the macro accumulates fresh names affects the pattern
