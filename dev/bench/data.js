@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797937097456,
+  "lastUpdate": 1797937099400,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -84224,6 +84224,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 434686231,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 116282,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "1b4b7de1043effa5b076e89c66e66af87f91d0ef",
+          "message": "Merge pull request #528 from ArthurHeymans/ci/interpreter-benchmark-timeout\n\ntechne-vm: give interpreted R7RS benchmarks four minutes to finish",
+          "timestamp": "2026-12-22T11:51:24+01:00",
+          "tree_id": "c986849f3cdadea71eae1c0c17d6a7d9c57b37ab",
+          "url": "https://github.com/ArthurHeymans/techne/commit/1b4b7de1043effa5b076e89c66e66af87f91d0ef"
+        },
+        "date": 1797937099292,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 501513636,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 434688535,
             "unit": "instructions"
           },
           {
