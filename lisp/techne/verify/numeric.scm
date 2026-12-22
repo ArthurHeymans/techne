@@ -18,7 +18,9 @@
     (let ((op (car x)) (xs (cdr x)))
       (cond
         ((eq? op 'invoke) (call (summary (car xs)) (map emit (cdr xs))))
-        ((assq op '((list . "Cover.makePair") (not . "negate") (unbox . "readCell") (set-box! . "writeCell") (error . "raiseError")))
+        ((assq op '((list . "Cover.make") (car . "Cover.first") (cdr . "Cover.rest")
+                     (cons . "Cover.push") (null? . "Cover.empty") (reverse . "Cover.rev")
+                     (not . "negate") (unbox . "readCell") (set-box! . "writeCell") (error . "raiseError")))
          => (lambda (p) (call (cdr p) (map emit xs))))
         ((assq op comparisons)
          => (lambda (p)

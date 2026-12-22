@@ -89,11 +89,12 @@ span or `#f` to finish the open span. The only scan contract so far is
 later span starts, and the union of half-open intervals is unchanged.
 
 `Scan.lean` proves a structural induction rule over arbitrary list lengths.
-The automatic proof checks the comparator and the local step on symbolic
-endpoints. It assumes that the captured `sort` returns an ordered permutation
-and the input is not concurrently mutated. The Scheme scan skeleton, including
-its short-list path and reversal, is trusted to implement the Lean recursor.
-The checker does not verify arbitrary named `let` loops or the sorting code.
+`contract-scan` exposes the reflected comparator, complete fold step and
+finalizer. The automatic proof checks the initial empty accumulator,
+replacement or emission of a run, and the final reversal. It assumes that
+the captured `sort` returns an ordered permutation, the prelude's `fold`
+implements a left fold, and no other task mutates the input. The checker
+does not verify arbitrary named `let` loops or the sorting code.
 `verify/spans/tests.scm` checks that boundary independently and requires
 concrete failures for both adjacency and containment mutations.
 

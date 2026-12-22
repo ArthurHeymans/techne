@@ -45,7 +45,7 @@
   (mutate "(<= x b)" "(< x b)" "(counterexample merge-spans ((spans (0 1) (1 2)))"))
 
 (define-test "a nested span cannot shorten the preceding run" #:timeout 75
-  (mutate "(max b y)" "y" "(counterexample merge-spans ((spans (0 4) (1 2)))"))
+  (mutate "(max b y)" "y" "(counterexample merge-spans ((spans (0 2) (0 1)))"))
 
 (define-test "a local procedure cannot impersonate the trusted sort"
   (mutate "(provide merge-spans)" "(provide merge-spans)\n(define (sort xs less) xs)" "Shadowed scan sort"))

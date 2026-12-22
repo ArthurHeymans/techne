@@ -1,57 +1,56 @@
 (define (numbered prefix i) (string-append prefix (number->string i)))
 (define (binder i) (numbered "_x" i))
 (define-record-type obligation
-  (make-goal name vars statement proof proc)
+  (make-goal name vars statement proof proc replay assumptions theory)
   obligation?
   (name goal-name) (vars goal-vars) (statement goal-statement)
-  (proof goal-proof) (proc goal-proc))
-
-(define (scan-goal? g) (eq? 'scan (contract-kind (procedure-contract (goal-proc g)))))
+  (proof goal-proof) (proc goal-proc) (replay goal-replay)
+  (assumptions goal-assumptions) (theory goal-theory))
 
 ;; Each syntactic call receives an independent, universally quantified
 ;; result. The evaluator prunes replies outside the callee's postcondition.
+(define (scalar-goal proc spec visit)
+  (let* ((params (contract-parameters spec)) (vars (map binder (iota (length params))))
+         (cell? (eq? (contract-kind spec) 'cell)) (answers '()))
+    (define (summary callee)
+      (visit callee)
+      (let* ((s (integer-contract callee)) (a (numbered "_a" (length answers))))
+        (set! answers (cons a answers))
+        (string-append "(invoke " (numeric-expression (contract-before s) summary) " "
+                       (numeric-expression (contract-after s) summary) " " a ")")))
+    (define (replay try)
+      (let ((budget 64))
+        (let loop ((vs vars) (args '()))
+          (and (positive? budget)
+               (if (pair? vs) (any (lambda (v) (loop (cdr vs) (cons v args))) '(0 1 -1 2))
+                   (let ((xs (reverse args)))
+                     (set! budget (- budget 1))
+                     (try xs (if cell? (cons (box (car xs)) (cdr xs)) xs))))))))
+    (let* ((fields (append (list contract-before contract-body contract-after)
+                           (if cell? (list contract-exception) '())))
+           (terms (map (lambda (get) (numeric-expression (get spec) summary)) fields))
+           (names (append vars answers))
+           (signature (if (null? names) "" (string-append " (" (string-join names " ") " : Int)")))
+           (predicate (if cell? (string-append "CellValid " (car vars) " " (lean-list (cdr vars)))
+                           (string-append "Valid " (lean-list vars))))
+           (statement (string-append signature " : " predicate " " (string-join terms " "))))
+      (make-goal (contract-name spec) (map cons vars params) statement arithmetic-proof proc replay
+                 (if cell? '(exclusive-cell) '()) #f))))
+
 (define (obligations roots)
   (let ((seen '()) (out '()))
     (define (visit proc)
       (unless (memq proc seen)
         (set! seen (cons proc seen))
-        (let* ((spec (procedure-contract proc)) (params (contract-parameters spec))
-               (kind (contract-kind spec)) (vars (map binder (iota (length params)))) (answers '()))
-          (define (summary callee)
-            (visit callee)
-            (let* ((s (integer-contract callee)) (a (numbered "_a" (length answers))))
-              (set! answers (cons a answers))
-              (string-append "(invoke " (numeric-expression (contract-before s) summary) " "
-                             (numeric-expression (contract-after s) summary) " " a ")")))
-          (let* ((fields (case kind
-                           ((integer) (list contract-before contract-body contract-after))
-                           ((cell) (list contract-before contract-body contract-after contract-exception))
-                           ((scan) (list contract-before contract-body))
-                           (else (error "Unknown contract kind" kind))))
-                 (terms (map (lambda (get) (numeric-expression (get spec) summary)) fields))
-                 (names (if (eq? kind 'scan) '() (append vars answers)))
-                 (signature (if (null? names) "" (string-append " (" (string-join names " ") " : Int)")))
-                 (predicate (case kind
-                              ((cell) (string-append "CellValid " (car vars) " " (lean-list (cdr vars))))
-                              ((scan) "Cover.Valid")
-                              (else (string-append "Valid " (lean-list vars)))))
-                 (statement (string-append signature " : " predicate " " (string-join terms " "))))
-            (set! out (cons (make-goal (contract-name spec) (map cons vars params) statement
-                                       (if (eq? kind 'scan) scan-proof arithmetic-proof) proc) out))))))
+        (let* ((spec (procedure-contract proc))
+               (goal (case (contract-kind spec)
+                       ((integer cell) (scalar-goal proc spec visit))
+                       ((scan) (scan-goal proc spec))
+                       (else (error "Unknown contract" spec)))))
+          (set! out (cons goal out)))))
     (for-each visit roots)
     (reverse out)))
 
-(define scan-proof " := by
-  apply Cover.inductionRule
-  · intro a b; rfl
-  · intro a b ha hb h
-    unfold Cover.Good Cover.ByStart at *
-    by_cases c : b.1 ≤ a.2
-    all_goals
-      simp [Cover.step, Cover.applyPair, evaluate, Core.eval, Core.args, env, sem, Core.bind, Core.ret,
-            Core.choose, compareAll, chain, bin, Cover.makePair, List.lookup, c, Cover.Has, Cover.Gap, Cover.Good]
-      all_goals (repeat' (first | (intro) | apply And.intro)) <;> omega
-")
 (define arithmetic-proof
   " := by
   simp only [List.map_cons, List.map_nil, List.cons_append, List.nil_append, Nat.reduceEqDiff,
@@ -67,20 +66,14 @@
 ;; A tactic failure alone proves nothing. Report a counterexample only if
 ;; the actual contracted procedure fails on a concrete, admissible input.
 (define (witness goal)
-  (let* ((name (goal-name goal)) (vars (goal-vars goal)) (proc (goal-proc goal))
-         (kind (contract-kind (procedure-contract proc))) (budget 64))
-    (define (try args)
-      (set! budget (- budget 1))
-      (guard (e ((integer-contract-violation? proc e)
-                 (list 'counterexample name (map cons (map cdr vars) args) (error-object-message e)))
-                (#t #f))
-        (if (eq? kind 'cell) (apply proc (box (car args)) (cdr args)) (apply proc args)) #f))
-    (if (eq? kind 'scan)
-        (any (lambda (xs) (try (list xs))) '(((0 1) (1 2)) ((0 4) (1 2)) ((3 5) (0 1)) ((1 3) (2 5))))
-        (let loop ((vs vars) (args '()))
-          (and (positive? budget)
-               (if (null? vs) (try (reverse args))
-                   (any (lambda (v) (loop (cdr vs) (cons v args))) '(0 1 -1 2))))))))
+  (define proc (goal-proc goal))
+  ((goal-replay goal)
+   (lambda (input args)
+     (guard (e ((integer-contract-violation? proc e)
+                (list 'counterexample (goal-name goal) (map cons (map cdr (goal-vars goal)) input)
+                      (error-object-message e)))
+               (#t #f))
+       (apply proc args) #f))))
 
 (define (diagnose goals out)
   (for-each (lambda (goal i)
@@ -106,8 +99,9 @@
   (let* ((lean (lean-executable))
          (digest (and cache (binary-digest lean)))
          (core (string-append (core-source) (file->string (path-join (%lisp-directory) "techne/verify/Core.lean"))
-                              (if (any scan-goal? goals)
-                                  (file->string (path-join (%lisp-directory) "techne/verify/Scan.lean")) "")
+                              (apply string-append
+                                (map (lambda (file) (file->string (path-join (%lisp-directory) "techne/verify" file)))
+                                     (delete-duplicates (filter-map goal-theory goals))))
                               lean-version-guard "set_option linter.unusedSimpArgs false\n")))
     (define (key goal) (hex-encode (sha-256 (string-append lean "\n" digest "\n" core (goal-statement goal) (goal-proof goal)))))
     (define (receipt goal) (path-join cache (key goal)))
@@ -128,10 +122,8 @@
         (string-append "theorem " id (goal-statement goal) (goal-proof goal) "#print axioms " id "\n"))
       (check-lean-batch lean (apply string-append core (map render ids batch)) ids
                         (lambda (out) (diagnose batch out))))
-    (when (any scan-goal? goals)
-      (write '(assumes private-input captured-sort-permutation-and-order structural-scan-runtime)) (newline))
-    (when (any (lambda (g) (eq? (contract-kind (procedure-contract (goal-proc g))) 'cell)) goals)
-      (write '(assumes exclusive-cell)) (newline))
+    (let ((assumptions (delete-duplicates (append-map goal-assumptions goals))))
+      (when (pair? assumptions) (write (cons (quote assumes) assumptions)) (newline)))
     (when cache (make-directory cache))
     (let ((todo (remove hit? goals)))
       ;; Bound aggregate simplification work without changing the prover

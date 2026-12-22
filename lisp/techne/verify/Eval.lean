@@ -72,4 +72,3 @@ theorem wp_stop (o : Outcome V E) (q : V → S → Prop) (ex : E → S → Prop)
       | _ => False) := by cases o <;> rfl
 
 end Core
-
