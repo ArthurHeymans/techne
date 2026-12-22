@@ -217,20 +217,7 @@ Each non-empty part becomes (kind text fold?) with KIND a string:
        (regexp-spans text (orderless-part-regexp part)))
       (else #f))))
 
-(define (merge-spans spans)
-  (if (or (null? spans) (null? (cdr spans)))
-      spans
-      (let ((sorted (sort spans (lambda (a b)
-                                  (if (= (car a) (car b))
-                                      (< (cadr a) (cadr b))
-                                      (< (car a) (car b)))))))
-        (let loop ((rest (cdr sorted)) (cur (car sorted)) (acc '()))
-          (if (null? rest)
-              (reverse (cons cur acc))
-              (let ((next (car rest)))
-                (if (<= (car next) (cadr cur))
-                    (loop (cdr rest) (list (car cur) (max (cadr cur) (cadr next))) acc)
-                    (loop (cdr rest) next (cons cur acc)))))))))
+(require "merge-spans.scm")
 
 (define (ensure-part p)
   (if (orderless-part? p) p (parse-orderless-part p)))

@@ -58,7 +58,7 @@ jobs:
       - run: cargo nextest run --release --no-run
       - run: target/release/techne run verify.scm test
       - if: matrix.runner == 'ubuntu-24.04'
-        run: nix develop .#lean --command target/release/techne run verify.scm lean
+        run: nix develop .#lean --command target/release/techne run verify.scm lean protocol spans
         shell: bash
 
   # Exercise the real render/readback path on a CPU Vulkan driver, without

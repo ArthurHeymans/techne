@@ -204,7 +204,7 @@
 ;; sources locally. Exclude the macro, this driver, negative tests and the
 ;; protocol benchmark's generator (the protocol step verifies its output).
 (define (contract-sources)
-  (call-with-process "git" '("grep" "--untracked" "-lzF" "-e" "define-verified-integer" "-e" "define-verified-cell"
+  (call-with-process "git" '("grep" "--untracked" "-lzF" "-e" "define-verified-integer" "-e" "define-verified-cell" "-e" "define-verified-scan"
                              "--" "*.scm" "*.sld")
     (lambda (p)
       (let ((files (string-split (process-read-all p 'stdout) (string (integer->char 0)))))
@@ -218,11 +218,17 @@
     #:stderr 'inherit))
 
 ;; Optional locally: nix develop .#lean --command target/release/techne run verify.scm lean
-(define-step lean "prove integer contracts and check modular verification (requires Lean 4)"
+(define-step lean "prove declarations and check modular verification (requires Lean 4)"
   (let ((files (contract-sources)))
     (when (null? files) (error "No integer contract sources found"))
     (for-each (lambda (file) (run techne (list "verify" file))) files))
   (run techne '("test" "-v" "verify/lean/tests.scm" "verify/lean/cells.scm")))
+
+;; The lean step already proves the production scan. These independent
+;; checks test its runtime assumptions and reject two incorrect joins.
+(define-step spans "check interval scan execution and proof mutations (requires Lean 4)"
+  (run techne '("test" "-v" "verify/spans/tests.scm"))
+  (run techne '("test" "lisp/editor/tests/orderless.scm")))
 
 (define-step protocol "frozen protocol verification benchmark (requires Lean 4 and editor support)"
   (run techne (list "run" "verify/protocol/benchmark.scm" (absolute techne))))

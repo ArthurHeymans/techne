@@ -2,7 +2,8 @@
 ;;; snapshots the callees of each of the three lambdas. The contract belongs
 ;;; to the resulting procedure, never to a mutable global name.
 (define-library (techne verify)
-  (export define-verified-integer define-verified-cell implies integer-contract collect-integer-contracts
+  (export define-verified-integer define-verified-cell define-verified-scan
+          implies integer-contract collect-integer-contracts
           procedure-contract contract-kind contract-exception
           contract-name contract-parameters contract-result contract-before contract-body contract-after
           integer-contract-violation?)
@@ -92,8 +93,11 @@ Reject a definition replaced during collection. For trusted build tools."
           [(list 'if c y n)
            (let* ((yes (check y env)) (no (check n env))
                   (kind (if (eq? (car yes) 'never) (car no) (car yes))))
-             (unless (compatible? kind (car no)) (error "Different branch types" expr))
-             (cons kind (list 'if (expect 'bool c) (cdr yes) (cdr no))))]
+             (let ((option? (and (eq? mode 'join)
+                                 (or (and (eq? kind 'pair) (eq? (cdr no) #f))
+                                     (and (eq? (car no) 'pair) (eq? (cdr yes) #f))))))
+               (unless (or option? (compatible? kind (car no))) (error "Different branch types" expr))
+               (cons (if option? 'pair kind) (list 'if (expect 'bool c) (cdr yes) (cdr no)))))]
           [(cons 'begin forms)
            (unless (eq? mode 'cell) (error "Unsupported contract expression" expr))
            (let ((parts (map (lambda (x) (check x env)) forms)))
@@ -116,6 +120,8 @@ Reject a definition replaced during collection. For trusted build tools."
                   (error "Only multiplication by constants is supported" expr))
                 (cons (if (memq name '(+ - * min max)) 'int 'bool)
                       (cons name (operands (if (eq? name 'not) 'bool 'int) xs))))
+               ((and (eq? mode 'join) (eq? name 'list) native? (eq? callee list) (= n 2))
+                (cons 'pair (cons 'list (operands 'int xs))))
                ((and (eq? mode 'cell) (assq name %cell-ops))
                 => (lambda (primitive)
                      (unless (and native? (eq? callee (cdr primitive))) (error "Shadowed cell operation" name))
@@ -152,6 +158,54 @@ Reject a definition replaced during collection. For trusted build tools."
           (%declaration kind name params result (%normalize pre types 'predicate 'bool)
                         (%normalize body inputs kind 'int) (%normalize post outputs 'predicate 'bool)
                         (and failure (%normalize failure (cons 'int types) 'predicate 'bool)) token))))
+
+    ;; Match Scan.lean's structural recursion. The step either replaces the
+    ;; open run with a pair, or emits it and opens the next run. User code is
+    ;; confined to the two reflected operations. Never re-read sort on a call.
+    (define %sort sort)
+    (define (%span? x)
+      (match x
+        [(list (? exact-integer? a) (? exact-integer? b)) (< a b)]
+        [_ #f]))
+    (define (%scan spans sorter less join name token)
+      (define (bad) (error "Scan postcondition failed" name (%violation 'ensures token)))
+      (unless (and (list? spans) (every %span? spans))
+        (error "Expected nonempty half-open integer spans" name (%violation 'requires token)))
+      (if (or (null? spans) (null? (cdr spans))) spans
+          (let ((sorted (sorter spans (lambda (a b) (less (car a) (cadr a) (car b) (cadr b))))))
+            (let loop ((rest (cdr sorted)) (cur (car sorted)) (acc '()))
+              (if (null? rest) (reverse (cons cur acc))
+                  (let* ((next (car rest)) (a (car cur)) (b (cadr cur)) (x (car next)) (y (cadr next))
+                         (merged (join a b x y)))
+                    (when (< x a) (bad))
+                    (if merged
+                        (begin
+                          (unless (and (<= x b) (equal? merged (list a (max b y)))) (bad))
+                          (loop (cdr rest) merged acc))
+                        (begin
+                          (unless (< b x) (bad))
+                          (loop (cdr rest) next (cons cur acc))))))))))
+
+    (define-syntax define-verified-scan
+      (syntax-rules ()
+        "Define a sorted scan over nonempty half-open integer spans.
+Write #:sort sort #:order (a b x y) less #:join (a b x y) merge
+#:ensures separated-cover. MERGE returns a pair as a two-element list,
+or #f to emit the current span. The four arguments are the endpoints."
+        ((_ (name spans) doc #:sort sorter #:order (a b c d) less
+            #:join (w x y z) merge #:ensures property)
+         (define name
+           (let ((order (%closed-code %part (a b c d) less))
+                 (step (%closed-code %part (w x y z) merge))
+                 (get (lambda () name)) (sort-proc sorter) (token (box #f)))
+             (unless (and (eq? 'property 'separated-cover) (string? 'doc)) (error "Invalid scan declaration" 'name))
+             (unless (and (equal? (%binding-identity sorter) (%binding-identity sort)) (eq? sort-proc %sort))
+               (error "Shadowed scan sort" 'sorter))
+             (let ((before? (car order)) (join (car step)) (types '(int int int int)))
+               (define (name spans) doc (%scan spans sort-proc before? join 'name token))
+               (%register name get
+                 (%declaration 'scan 'name '(spans) 'property (%normalize order types 'predicate 'bool)
+                               (%normalize step types 'join 'pair) 'property #f token))))))))
 
     (define-syntax define-verified-cell
       (syntax-rules ()

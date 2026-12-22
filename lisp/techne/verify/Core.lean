@@ -2,7 +2,7 @@ namespace Contract
 open Core (ret stop)
 inductive V where
   | num (n : Int) | bit (b : Bool) | cell | unit | message
-  | pair (lo hi : Int) | last (hi : Int) | stack (xs : List (Int × Int))
+  | pair (lo hi : Int)
 abbrev Run := Core.Run V Int Unit
 abbrev Op := List V → Run
 abbrev Expr := Core.Expr V Op
@@ -29,7 +29,7 @@ def invoke (pre post : Expr) (reply : Int) : Op := fun xs =>
       (ret (.num reply)) (stop .outside)) (stop .stuck)
 
 def chain (f : Int → Int → Bool) : List V → Bool
-  | [.num _] => true
+  | [.num x, .num y] => f x y
   | .num x :: .num y :: more => f x y && chain f (.num y :: more)
   | _ => false
 

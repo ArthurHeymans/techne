@@ -5,6 +5,14 @@
 
 (define (numbered prefix i) (string-append prefix (number->string i)))
 (define (binder i) (numbered "_x" i))
+(define-record-type obligation
+  (make-goal name vars statement proof proc)
+  obligation?
+  (name goal-name) (vars goal-vars) (statement goal-statement)
+  (proof goal-proof) (proc goal-proc))
+
+(define (scan-goal? g) (eq? 'scan (contract-kind (procedure-contract (goal-proc g)))))
+
 ;; Each syntactic call receives an independent, universally quantified
 ;; result. The evaluator prunes replies outside the callee's postcondition.
 (define (obligations roots)
@@ -13,55 +21,59 @@
       (unless (memq proc seen)
         (set! seen (cons proc seen))
         (let* ((spec (procedure-contract proc)) (params (contract-parameters spec))
-               (cell? (eq? (contract-kind spec) 'cell))
-               (vars (map binder (iota (length params)))) (answers '()))
+               (kind (contract-kind spec)) (vars (map binder (iota (length params)))) (answers '()))
           (define (summary callee)
             (visit callee)
             (let* ((s (integer-contract callee)) (a (numbered "_a" (length answers))))
               (set! answers (cons a answers))
               (string-append "(invoke " (numeric-expression (contract-before s) summary) " "
                              (numeric-expression (contract-after s) summary) " " a ")")))
-          (let* ((terms (map (lambda (get) (numeric-expression (get spec) summary))
-                             (append (list contract-before contract-body contract-after)
-                                     (if cell? (list contract-exception) '()))))
-                 (names (append vars answers))
+          (let* ((fields (case kind
+                           ((integer) (list contract-before contract-body contract-after))
+                           ((cell) (list contract-before contract-body contract-after contract-exception))
+                           ((scan) (list contract-before contract-body))
+                           (else (error "Unknown contract kind" kind))))
+                 (terms (map (lambda (get) (numeric-expression (get spec) summary)) fields))
+                 (names (if (eq? kind 'scan) '() (append vars answers)))
                  (signature (if (null? names) "" (string-append " (" (string-join names " ") " : Int)")))
-                 (goal (string-append signature " : "
-                          (if cell? (string-append "CellValid " (car vars) " " (lean-list (cdr vars)))
-                              (string-append "Valid " (lean-list vars)))
-                          " " (string-join terms " "))))
-            (set! out (cons (list (contract-name spec) (map cons vars params) goal proc) out))))))
+                 (predicate (case kind
+                              ((cell) (string-append "CellValid " (car vars) " " (lean-list (cdr vars))))
+                              ((scan) "Cover.Valid")
+                              (else (string-append "Valid " (lean-list vars)))))
+                 (statement (string-append signature " : " predicate " " (string-join terms " "))))
+            (set! out (cons (make-goal (contract-name spec) (map cons vars params) statement
+                                       (if (eq? kind 'scan) scan-proof arithmetic-proof) proc) out))))))
     (for-each visit roots)
     (reverse out)))
 
-(define proof
+(define scan-proof " := by\n  apply Cover.inductionRule\n  · intro a b; rfl\n  · intro a b ha hb h\n    unfold Cover.Good Cover.ByStart at *\n    by_cases c : b.1 ≤ a.2\n    all_goals\n      simp [Cover.step, Cover.applyPair, evaluate, Core.eval, Core.args, env, sem, Core.bind, Core.ret,\n            Core.choose, compareAll, chain, bin, Cover.makePair, List.lookup, c, Cover.Has, Cover.Gap, Cover.Good]\n      all_goals (repeat' (first | (intro) | apply And.intro)) <;> omega\n")
+(define arithmetic-proof
   " := by\n  simp only [List.map_cons, List.map_nil, List.cons_append, List.nil_append, Nat.reduceEqDiff, Nat.reduceAdd, beq_self_eq_true, Nat.reduceBEq, ite_true, ite_false, Bool.false_eq_true, ↓Valid, ↓CellValid, ↓holds, ↓evaluate, ↓env, ↓truth, ↓Core.eval, ↓Core.args, sem, ↓Core.wp_bind, ↓Core.wp_ret, ↓Core.wp_choose, ↓Core.wp_stop, ↓wp_read, ↓wp_write, raiseError, bin, compareAll, chain, negate, invoke, List.lookup] <;> simp [chain, bin, negate, Core.wp_bind, Core.wp_choose, Core.wp_ret, Core.wp_stop] <;> (repeat' (first | (intro) | apply And.intro)) <;> (first | omega | grind)\n")
 
 ;; A tactic failure alone proves nothing. Report a counterexample only if
 ;; the actual contracted procedure fails on a concrete, admissible input.
 (define (witness goal)
-  (match goal
-    [(list name vars _ proc)
-     (let ((budget 64))
-       (define (try args)
-         (set! budget (- budget 1))
-         (guard (e ((integer-contract-violation? proc e)
-                    (list 'counterexample name (map cons (map cdr vars) args) (error-object-message e)))
-                   (#t #f))
-           (if (eq? (contract-kind (procedure-contract proc)) 'cell)
-               (apply proc (box (car args)) (cdr args))
-               (apply proc args)) #f))
-       (let loop ((vs vars) (args '()))
-         (and (positive? budget)
-              (if (null? vs) (try (reverse args))
-                  (any (lambda (v) (loop (cdr vs) (cons v args))) '(0 1 -1 2))))))]))
+  (let* ((name (goal-name goal)) (vars (goal-vars goal)) (proc (goal-proc goal))
+         (kind (contract-kind (procedure-contract proc))) (budget 64))
+    (define (try args)
+      (set! budget (- budget 1))
+      (guard (e ((integer-contract-violation? proc e)
+                 (list 'counterexample name (map cons (map cdr vars) args) (error-object-message e)))
+                (#t #f))
+        (if (eq? kind 'cell) (apply proc (box (car args)) (cdr args)) (apply proc args)) #f))
+    (if (eq? kind 'scan)
+        (any (lambda (xs) (try (list xs))) '(((0 1) (1 2)) ((0 4) (1 2)) ((3 5) (0 1)) ((1 3) (2 5))))
+        (let loop ((vs vars) (args '()))
+          (and (positive? budget)
+               (if (null? vs) (try (reverse args))
+                   (any (lambda (v) (loop (cdr vs) (cons v args))) '(0 1 -1 2))))))))
 
 (define (diagnose goals out)
   (for-each (lambda (goal i)
               (let ((prefix (string-append "'" (numbered "checked" i) "' ")))
                 (when (any (lambda (line) (and (string-prefix? prefix line) (string-contains line "sorryAx")))
                            (string-split out "\n"))
-                  (write (list 'unproved (car goal)) (current-error-port))
+                  (write (list 'unproved (goal-name goal)) (current-error-port))
                   (newline (current-error-port))
                   (cond ((witness goal) => (lambda (w) (write w (current-error-port)) (newline (current-error-port))))))))
             goals (iota (length goals))))
@@ -80,8 +92,10 @@
   (let* ((lean (lean-executable))
          (digest (and cache (binary-digest lean)))
          (core (string-append (core-source) (file->string (path-join (%lisp-directory) "techne/verify/Core.lean"))
+                              (if (any scan-goal? goals)
+                                  (file->string (path-join (%lisp-directory) "techne/verify/Scan.lean")) "")
                               lean-version-guard "set_option linter.unusedSimpArgs false\n")))
-    (define (key goal) (hex-encode (sha-256 (string-append lean "\n" digest "\n" core (caddr goal) proof))))
+    (define (key goal) (hex-encode (sha-256 (string-append lean "\n" digest "\n" core (goal-statement goal) (goal-proof goal)))))
     (define (receipt goal) (path-join cache (key goal)))
     (define (hit? goal) (and cache (file-exists? (receipt goal)) (string=? (file->string (receipt goal)) (key goal))))
     (define (publish goal)
@@ -93,12 +107,14 @@
             ;; Another checker may have published the same result first.
             (guard (e ((hit? goal) #t)) (rename-file tmp (receipt goal))))
           (lambda () (when (file-exists? tmp) (delete-file tmp))))))
+    (when (any scan-goal? goals)
+      (write (quote (assumes private-input captured-sort-permutation-and-order structural-scan-runtime))) (newline))
     (when cache (make-directory cache))
     (let* ((todo (remove hit? goals)) (ids (map (lambda (i) (numbered "checked" i)) (iota (length todo)))))
       (unless (null? todo)
         (let* ((parts (map (lambda (id goal)
-                             (write (list 'checking id (car goal) (cadr goal))) (newline)
-                             (string-append "theorem " id (caddr goal) proof "#print axioms " id "\n")) ids todo))
+                             (write (list 'checking id (goal-name goal) (goal-vars goal))) (newline)
+                             (string-append "theorem " id (goal-statement goal) (goal-proof goal) "#print axioms " id "\n")) ids todo))
                (text (apply string-append core parts)))
           (check-lean-batch lean text ids (lambda (out) (diagnose todo out)))
           (when cache
