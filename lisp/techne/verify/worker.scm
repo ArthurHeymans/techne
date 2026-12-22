@@ -107,19 +107,30 @@
             ;; Another checker may have published the same result first.
             (guard (e ((hit? goal) #t)) (rename-file tmp (receipt goal))))
           (lambda () (when (file-exists? tmp) (delete-file tmp))))))
+    (define (check-batch batch)
+      (define ids (map (lambda (i) (numbered "checked" i)) (iota (length batch))))
+      (define (render id goal)
+        (write (list 'checking id (goal-name goal) (goal-vars goal))) (newline)
+        (string-append "theorem " id (goal-statement goal) (goal-proof goal) "#print axioms " id "\n"))
+      (check-lean-batch lean (apply string-append core (map render ids batch)) ids
+                        (lambda (out) (diagnose batch out))))
     (when (any scan-goal? goals)
-      (write (quote (assumes private-input captured-sort-permutation-and-order structural-scan-runtime))) (newline))
+      (write '(assumes private-input captured-sort-permutation-and-order structural-scan-runtime)) (newline))
+    (when (any (lambda (g) (eq? (contract-kind (procedure-contract (goal-proc g))) 'cell)) goals)
+      (write '(assumes exclusive-cell)) (newline))
     (when cache (make-directory cache))
-    (let* ((todo (remove hit? goals)) (ids (map (lambda (i) (numbered "checked" i)) (iota (length todo)))))
-      (unless (null? todo)
-        (let* ((parts (map (lambda (id goal)
-                             (write (list 'checking id (goal-name goal) (goal-vars goal))) (newline)
-                             (string-append "theorem " id (goal-statement goal) (goal-proof goal) "#print axioms " id "\n")) ids todo))
-               (text (apply string-append core parts)))
-          (check-lean-batch lean text ids (lambda (out) (diagnose todo out)))
-          (when cache
-            (unless (string=? digest (binary-digest lean)) (error "Lean executable changed during verification"))
-            (for-each publish todo))))
+    (let ((todo (remove hit? goals)))
+      ;; Bound aggregate simplification work without changing the prover
+      ;; deadline. A large individual obligation always runs in full.
+      (let loop ((rest todo) (batch '()) (size 0))
+        (cond ((null? rest) (unless (null? batch) (check-batch (reverse batch))))
+              ((and (pair? batch) (> (+ size (string-length (goal-statement (car rest)))) 2400))
+               (check-batch (reverse batch)) (loop rest '() 0))
+              (else (loop (cdr rest) (cons (car rest) batch) (+ size (string-length (goal-statement (car rest))))))))
+      ;; Never publish a caller if any of its dependencies failed.
+      (when (and cache (pair? todo))
+        (unless (string=? digest (binary-digest lean)) (error "Lean executable changed during verification"))
+        (for-each publish todo))
       (write (list 'proved (length todo) 'cached (- (length goals) (length todo)))) (newline))))
 
 (define (main cache files)

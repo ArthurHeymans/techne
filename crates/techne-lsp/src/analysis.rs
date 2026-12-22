@@ -215,7 +215,7 @@ impl Walker<'_> {
         let kind_var = if top { DefKind::Variable } else { DefKind::Local };
         let mut out = Vec::new();
         match head(items).as_deref() {
-            Some("define" | "define-verified-integer") => match items.get(1) {
+            Some("define" | "define-verified-integer" | "define-verified-cell" | "define-verified-scan") => match items.get(1) {
                 Some(x) if x.sym().is_some() => {
                     let (n, s) = ident(x).unwrap();
                     let is_lambda = items.get(2).and_then(list).and_then(head).as_deref() == Some("lambda");
@@ -457,6 +457,35 @@ impl Walker<'_> {
             Some("cond-expand") => {
                 for clause in from(items, 1).iter().filter_map(list) {
                     self.walk_all(from(clause, 1));
+                }
+            }
+            Some("define-verified-scan") => {
+                // The two callbacks have independent endpoint bindings.
+                if let [_, sort, _, order_args, less, _, join_args, join, ..] = from(items, 3) {
+                    self.walk(sort);
+                    for (args, expr) in [(order_args, less), (join_args, join)] {
+                        self.bind_formals(args, expr.span);
+                        self.walk(expr);
+                        self.env.truncate(mark);
+                    }
+                }
+            }
+            Some("define-verified-cell") => {
+                if let [_, snapshots, _, pre, _, result, post, _, raised, body] = from(items, 3)
+                    && let Some([old, new]) = list(snapshots)
+                    && let Some([_, cell, args @ ..]) = items.get(1).and_then(list)
+                {
+                    self.bind_params(args, span);
+                    let inputs = self.env.len();
+                    self.bind_local(cell, body.span);
+                    self.walk(body);
+                    self.env.truncate(inputs);
+                    self.bind_local(old, (pre.span.0, raised.span.1));
+                    self.walk(pre);
+                    self.bind_local(new, (post.span.0, raised.span.1));
+                    self.walk(raised);
+                    self.bind_formals(result, post.span);
+                    self.walk(post);
                 }
             }
             Some("define-verified-integer") => {
@@ -804,6 +833,19 @@ mod tests {
         assert_eq!(d.doc.as_deref(), Some("Distance."));
         assert_eq!(def_at(&a, src, "r 0", 0).unwrap().kind, DefKind::Local);
         assert_eq!(def_at(&a, src, "b a", 0).unwrap().name, "b");
+    }
+
+    #[test]
+    fn cell_and_scan_contract_scope() {
+        let src = include_str!("../../../verify/lean/withdraw.scm");
+        let a = analyze(src, &HashSet::new());
+        assert_eq!(def_at(&a, src, "old cost", 0).unwrap().name, "old");
+        assert_eq!(def_at(&a, src, "balance)", 0).unwrap().name, "balance");
+        let src = include_str!("../../../lisp/editor/merge-spans.scm");
+        let a = analyze(src, &HashSet::new());
+        let order = def_at(&a, src, "a x)", 0).unwrap();
+        let join = def_at(&a, src, "a (max", 0).unwrap();
+        assert_ne!(order.span, join.span);
     }
 
     #[test]
