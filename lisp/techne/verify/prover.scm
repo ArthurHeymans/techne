@@ -1,11 +1,11 @@
 (define (numbered prefix i) (string-append prefix (number->string i)))
 (define (binder i) (numbered "_x" i))
 (define-record-type obligation
-  (make-goal name vars statement proof proc replay assumptions theory)
+  (make-goal name vars statement proof proc replay assumptions theory refute)
   obligation?
   (name goal-name) (vars goal-vars) (statement goal-statement)
   (proof goal-proof) (proc goal-proc) (replay goal-replay)
-  (assumptions goal-assumptions) (theory goal-theory))
+  (assumptions goal-assumptions) (theory goal-theory) (refute goal-refute))
 
 ;; Each syntactic call receives an independent, universally quantified
 ;; result. The evaluator prunes replies outside the callee's postcondition.
@@ -35,7 +35,7 @@
                            (string-append "Valid " (lean-list vars))))
            (statement (string-append signature " : " predicate " " (string-join terms " "))))
       (make-goal (contract-name spec) (map cons vars params) statement arithmetic-proof proc replay
-                 (if cell? '(exclusive-cell) '()) #f))))
+                 (if cell? '(exclusive-cell) '()) #f #f))))
 
 (define (obligations roots)
   (let ((seen '()) (out '()))
@@ -126,6 +126,7 @@
       (when (pair? assumptions) (write (cons (quote assumes) assumptions)) (newline)))
     (when cache (make-directory cache))
     (let ((todo (remove hit? goals)))
+      (for-each (lambda (g) (when (goal-refute g) ((goal-refute g) lean core g))) todo)
       ;; Bound aggregate simplification work without changing the prover
       ;; deadline. A large individual obligation always runs in full.
       (let loop ((rest todo) (batch '()) (size 0))

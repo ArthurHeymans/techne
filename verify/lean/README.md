@@ -96,7 +96,11 @@ the captured `sort` returns an ordered permutation, the prelude's `fold`
 implements a left fold, and no other task mutates the input. The checker
 does not verify arbitrary named `let` loops or the sorting code.
 `verify/spans/tests.scm` checks that boundary independently and requires
-concrete failures for both adjacency and containment mutations.
+concrete failures for both adjacency and containment mutations. For an
+uncached scan, the verifier first tries small pairs. If it finds a runtime
+violation it asks Lean to prove the **negation** of the universal contract
+using that pair. An unsuccessful refutation is not a proof of correctness.
+If no witness is found, the original induction proof is still required.
 
 ## Checking a build
 

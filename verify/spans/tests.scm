@@ -38,7 +38,9 @@
             (lambda (p)
               (let ((err (process-read-all p 'stderr)))
                 (assert-equal 1 (process-wait p))
-                (assert-true (string-contains err expected) err)))
+                (assert-true (string-contains err expected) err)
+                (when (string-prefix? "(counterexample" expected)
+                  (assert-true (string-contains err "Lean refuted the scan contract") err))))
             #:stdin 'null #:stdout 'null))))))
 
 (define-test "touching spans must coalesce" #:timeout 75
