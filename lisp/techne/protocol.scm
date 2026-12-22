@@ -35,11 +35,22 @@ Only a matching event consumes H. A handler failure does not revive it."
 
 ;; The argument names describe arity. Never splice them as bindings: an
 ;; argument called `write` must not shadow a handler with the same name.
-;; Check arity without inserting any runtime bindings in a direct call.
+;; A compound argument can assign a local that a primitive would otherwise
+;; read directly from its register. In that case snapshot all inputs in
+;; order. With only literals or names, keep the direct call unchanged.
 (define-syntax %checked-call
   (syntax-rules ()
-    ((_ () () call) call)
-    ((_ (_ . names) (_ . args) call) (%checked-call names args call))))
+    ((_ () () #f path) path)
+    ((_ () () #t (walk to (action . inputs) . rest))
+     (walk to (%stage-inputs inputs (action)) . rest))
+    ((_ (_ . names) ((_ . _) . args) _ path) (%checked-call names args #t path))
+    ((_ (_ . names) (_ . args) stage? path) (%checked-call names args stage? path))))
+
+(define-syntax %stage-inputs
+  (syntax-rules ()
+    ((_ () call) call)
+    ((_ (expr . rest) (action actual ...))
+     (let ((once expr)) (%stage-inputs rest (action actual ... once))))))
 
 ;; Make the same number of fresh names for the dynamic argument pattern.
 ;; Claim after matching but before user code: another task may have read
@@ -132,7 +143,7 @@ Only the handle is consumed, not the underlying input."
                          ((_ state value #:suspend) (pause state value)) ...
                          ((_ state value event . rest) (walk state value (event) . rest)) ... ...
                          ((_ state value (event . args) . rest)
-                          (%checked-call (arg ...) args (walk to (action value . args) . rest))) ... ...))
+                          (%checked-call (arg ...) args #f (walk to (action value . args) . rest))) ... ...))
                  (pause (syntax-rules ()
                           ((_ here value)
                            (%resume here value (final ...) (state (event (arg ...) to action) ...) ...)))))

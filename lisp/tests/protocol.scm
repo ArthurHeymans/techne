@@ -55,6 +55,16 @@
     (let ((h (collect-inputs b #:read #:suspend)))
       (assert-equal '(1 2) (protocol-value (advance! h (string-append "fin" "ish") (begin (set-box! b 2) 2)))))))
 
+(define-protocol capture (done)
+  (start (#:pair (second) done cons)
+         (#:subtract (first second) done difference)))
+
+(define-test "later arguments cannot change earlier inputs to a direct action"
+  (let ((x 1))
+    (assert-equal '(1 . 2) (capture x (#:pair (begin (set! x 2) x)))))
+  (let ((x 1))
+    (assert-equal 7 (capture 10 (#:subtract x (begin (set! x 2) x))))))
+
 (define (invoke-task thunk) (thunk))
 (define-protocol run-task (done) (pending (#:run () done invoke-task)))
 
