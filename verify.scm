@@ -204,7 +204,8 @@
 ;; sources locally. Exclude the macro, this driver, negative tests and the
 ;; protocol benchmark's generator (the protocol step verifies its output).
 (define (contract-sources)
-  (call-with-process "git" '("grep" "--untracked" "-lzF" "define-verified-integer" "--" "*.scm" "*.sld")
+  (call-with-process "git" '("grep" "--untracked" "-lzF" "-e" "define-verified-integer" "-e" "define-verified-cell"
+                             "--" "*.scm" "*.sld")
     (lambda (p)
       (let ((files (string-split (process-read-all p 'stdout) (string (integer->char 0)))))
         (unless (and (eqv? 0 (process-wait p)) (zero? (process-dropped p)))
@@ -212,7 +213,7 @@
         (remove (lambda (path)
                   (member path '("" "verify.scm" "lisp/techne/verify.sld"
                                  "lisp/tests/verify-tests.scm" "verify/lean/tests.scm"
-                                 "verify/protocol/static.scm")))
+                                 "verify/lean/cells.scm" "verify/protocol/static.scm")))
                 files)))
     #:stderr 'inherit))
 
@@ -221,7 +222,7 @@
   (let ((files (contract-sources)))
     (when (null? files) (error "No integer contract sources found"))
     (for-each (lambda (file) (run techne (list "verify" file))) files))
-  (run techne '("test" "-v" "verify/lean/tests.scm")))
+  (run techne '("test" "-v" "verify/lean/tests.scm" "verify/lean/cells.scm")))
 
 (define-step protocol "frozen protocol verification benchmark (requires Lean 4 and editor support)"
   (run techne (list "run" "verify/protocol/benchmark.scm" (absolute techne))))

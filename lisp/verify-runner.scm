@@ -4,7 +4,7 @@
 
 (define usage
   "usage: techne verify [--cache DIR] [--package DIR] [--locked [--store DIR]] [--] FILE...
-Load trusted Scheme files in one package and prove their integer contracts
+Load trusted Scheme files in one package and prove their contracts
 with Lean 4.34.1. Use --cache only with a private, trusted directory.
 --package, --locked and --store have the same meaning as in techne run.")
 

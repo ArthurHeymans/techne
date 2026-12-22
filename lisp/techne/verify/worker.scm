@@ -12,7 +12,8 @@
     (define (visit proc)
       (unless (memq proc seen)
         (set! seen (cons proc seen))
-        (let* ((spec (integer-contract proc)) (params (contract-parameters spec))
+        (let* ((spec (procedure-contract proc)) (params (contract-parameters spec))
+               (cell? (eq? (contract-kind spec) 'cell))
                (vars (map binder (iota (length params)))) (answers '()))
           (define (summary callee)
             (visit callee)
@@ -21,16 +22,20 @@
               (string-append "(invoke " (numeric-expression (contract-before s) summary) " "
                              (numeric-expression (contract-after s) summary) " " a ")")))
           (let* ((terms (map (lambda (get) (numeric-expression (get spec) summary))
-                             (list contract-before contract-body contract-after)))
+                             (append (list contract-before contract-body contract-after)
+                                     (if cell? (list contract-exception) '()))))
                  (names (append vars answers))
                  (signature (if (null? names) "" (string-append " (" (string-join names " ") " : Int)")))
-                 (goal (string-append signature " : Valid " (lean-list vars) " " (string-join terms " "))))
+                 (goal (string-append signature " : "
+                          (if cell? (string-append "CellValid " (car vars) " " (lean-list (cdr vars)))
+                              (string-append "Valid " (lean-list vars)))
+                          " " (string-join terms " "))))
             (set! out (cons (list (contract-name spec) (map cons vars params) goal proc) out))))))
     (for-each visit roots)
     (reverse out)))
 
 (define proof
-  " := by\n  simp only [List.map_cons, List.map_nil, List.cons_append, List.nil_append, Nat.reduceEqDiff, Nat.reduceAdd, beq_self_eq_true, Nat.reduceBEq, ite_true, ite_false, Bool.false_eq_true, ↓Valid, ↓holds, ↓evaluate, ↓env, ↓truth, ↓Core.eval, ↓Core.args, sem, ↓Core.wp_bind, ↓Core.wp_ret, ↓Core.wp_choose, ↓Core.wp_stop, bin, cmp, compareAll, chain, negate, invoke, List.lookup] <;> simp [chain, bin, negate, Core.wp_bind, Core.wp_choose, Core.wp_ret, Core.wp_stop] <;> (repeat' (first | (intro) | apply And.intro)) <;> (first | omega | grind)\n")
+  " := by\n  simp only [List.map_cons, List.map_nil, List.cons_append, List.nil_append, Nat.reduceEqDiff, Nat.reduceAdd, beq_self_eq_true, Nat.reduceBEq, ite_true, ite_false, Bool.false_eq_true, ↓Valid, ↓CellValid, ↓holds, ↓evaluate, ↓env, ↓truth, ↓Core.eval, ↓Core.args, sem, ↓Core.wp_bind, ↓Core.wp_ret, ↓Core.wp_choose, ↓Core.wp_stop, ↓wp_read, ↓wp_write, raiseError, bin, compareAll, chain, negate, invoke, List.lookup] <;> simp [chain, bin, negate, Core.wp_bind, Core.wp_choose, Core.wp_ret, Core.wp_stop] <;> (repeat' (first | (intro) | apply And.intro)) <;> (first | omega | grind)\n")
 
 ;; A tactic failure alone proves nothing. Report a counterexample only if
 ;; the actual contracted procedure fails on a concrete, admissible input.
@@ -43,7 +48,9 @@
          (guard (e ((integer-contract-violation? proc e)
                     (list 'counterexample name (map cons (map cdr vars) args) (error-object-message e)))
                    (#t #f))
-           (apply proc args) #f))
+           (if (eq? (contract-kind (procedure-contract proc)) 'cell)
+               (apply proc (box (car args)) (cdr args))
+               (apply proc args)) #f))
        (let loop ((vs vars) (args '()))
          (and (positive? budget)
               (if (null? vs) (try (reverse args))

@@ -11,9 +11,6 @@ def sem : Core.Sem V Op Int Unit :=
 def bin (f : Int → Int → Int) : Op
   | [.num a, .num b] => ret (.num (f a b))
   | _ => stop .stuck
-def cmp (f : Int → Int → Bool) : Op
-  | [.num a, .num b] => ret (.bit (f a b))
-  | _ => stop .stuck
 
 def env (xs : List V) (i : Nat := 0) : List (Nat × V) :=
   match xs with | [] => [] | x :: rest => (i,x) :: env rest (i+1)
@@ -46,5 +43,33 @@ def Valid (inputs : List Int) (pre body post : Expr) : Prop :=
   Core.wp (evaluate xs pre) (fun b _ => truth b = some true → Core.wp (evaluate xs body)
     (fun v _ => match v with | .num x => holds (xs ++ [.num x]) post | _ => False) (fun _ _ => False) 0)
     (fun _ _ => False) 0
+-- One exclusive integer cell. Preconditions and both postconditions are
+-- pure and receive snapshots as numbers, never references to the store.
+def readCell : Op
+  | [.cell] => fun s => (.ok (.num s), s)
+  | _ => stop .stuck
+def writeCell : Op
+  | [.cell, .num x] => fun _ => (.ok .unit, x)
+  | _ => stop .stuck
+def raiseError : Op
+  | [.message] => stop (.raised ())
+  | _ => stop .stuck
+
+theorem wp_read (q : V → Int → Prop) (ex : Unit → Int → Prop) (s : Int) :
+    Core.wp (readCell [.cell]) q ex s ↔ q (.num s) s := by rfl
+theorem wp_write (q : V → Int → Prop) (ex : Unit → Int → Prop) (s x : Int) :
+    Core.wp (writeCell [.cell,.num x]) q ex s ↔ q .unit x := by rfl
+
+def CellValid (old : Int) (inputs : List Int) (pre body post onError : Expr) : Prop :=
+  let args := inputs.map V.num
+  let snapshots := V.num old :: args
+  Core.wp (evaluate snapshots pre) (fun b _ => truth b = some true →
+    Core.wp (evaluate (.cell :: args) body)
+      (fun v new => match v with
+        | .num x => holds (snapshots ++ [.num x, .num new]) post
+        | _ => False)
+      (fun _ new => holds (snapshots ++ [.num new]) onError) old)
+    (fun _ _ => False) 0
+
 end Contract
 open Contract
