@@ -201,8 +201,8 @@
     (run "cargo" '("miri" "test" "-p" "techne-vm" "--lib" "api::tests") #:environment tree)))
 
 ;; Fail closed on new uses anywhere in the repository. Include untracked
-;; sources locally. Only the macro, this driver and negative tests may mention
-;; the form without supplying a production verification entry point.
+;; sources locally. Exclude the macro, this driver, negative tests and the
+;; protocol benchmark's generator (the protocol step verifies its output).
 (define (contract-sources)
   (call-with-process "git" '("grep" "--untracked" "-lzF" "define-verified-integer" "--" "*.scm" "*.sld")
     (lambda (p)
@@ -211,7 +211,8 @@
           (error "Could not enumerate Scheme files"))
         (remove (lambda (path)
                   (member path '("" "verify.scm" "lisp/techne/verify.sld"
-                                 "lisp/tests/verify-tests.scm" "verify/lean/tests.scm")))
+                                 "lisp/tests/verify-tests.scm" "verify/lean/tests.scm"
+                                 "verify/protocol/static.scm")))
                 files)))
     #:stderr 'inherit))
 
@@ -221,6 +222,9 @@
     (when (null? files) (error "No integer contract sources found"))
     (for-each (lambda (file) (run techne (list "verify" file))) files))
   (run techne '("test" "-v" "verify/lean/tests.scm")))
+
+(define-step protocol "frozen protocol verification benchmark (requires Lean 4 and editor support)"
+  (run techne (list "run" "verify/protocol/benchmark.scm" (absolute techne))))
 
 ;; The Kani proofs (`#[kani::proof]`) of every crate declaring cfg(kani):
 ;; each harness checked for every input its assumptions allow. Kani

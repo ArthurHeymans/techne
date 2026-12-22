@@ -1,0 +1,42 @@
+;;; Differential tests, not proofs. Exercise the actual macros with recording
+;;; handlers. For each edge, find a complete path through it and compare the
+;;; literal path and every legal suspension point against the expected trace.
+(import (techne) (techne protocol) (srfi 1))
+(require "declarations.scm")
+
+(define (compile-form form)
+  (eval-source (call-with-output-string (lambda (p) (write form p))) (current-module) "generated-path.scm"))
+
+(define (must-fail thunk reason)
+  (unless (guard (e ((and (error-object? e) (string-contains (error-object-message e) reason)) #t))
+            (thunk) #f)
+    (error "Missing protocol rejection" reason)))
+
+(define (exercise d)
+  (for-each (lambda (handler)
+              (compile-form `(define (,handler trace . args) (append trace (list (cons ',handler args))))))
+            (delete-duplicates (map cadddr (edges d))))
+  (compile-form d)
+  (define (check es)
+    (let* ((events (map (lambda (e) (cons (car e) (iota (length (cadr e))))) es))
+           (expected (map (lambda (e event) (cons (cadddr e) (cdr event))) es events))
+           (direct (compile-form `(,(cadr d) '() ,@events))))
+      (unless (equal? direct expected) (error "Static trace differs" events direct expected))
+      (do ((i 0 (+ i 1))) ((= i (length es)) (+ 1 i))
+        (let loop ((h (compile-form `(,(cadr d) '() ,@(take events i) #:suspend)))
+                   (state (if (zero? i) (caar (rows d)) (caddr (list-ref es (- i 1)))))
+                   (rest (drop events i)) (steps (drop es i)))
+          (unless (eq? state (protocol-state h)) (error "Wrong state" state))
+          (if (null? rest)
+              (unless (and (protocol-result? h) (equal? expected (protocol-value h))) (error "Dynamic trace differs" events))
+              (let ((event (car rest)))
+                (must-fail (lambda () (apply advance! h (append event '(99)))) "wrong arguments")
+                (let ((next (apply advance! h event)))
+                  (must-fail (lambda () (apply advance! h event)) "already consumed")
+                  (loop next (caddr (car steps)) (cdr rest) (cdr steps)))))))))
+  (apply + (map check (delete-duplicates (traces d)))))
+
+(define paths (append-map declarations (cdr (command-line))))
+(define total (apply + (map exercise paths)))
+(unless (= total 20) (error "Unexpected runtime trace coverage" total))
+(write (list 'runtime-traces total)) (newline)
