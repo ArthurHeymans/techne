@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797939171898,
+  "lastUpdate": 1797939173748,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -84572,6 +84572,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 434688535,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 116282,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "0151f2d29f6698aba07bd1485774ada717ae523a",
+          "message": "Merge pull request #527 from ArthurHeymans/lisp/types\n\nlisp: check procedure signatures and affine moves at module load",
+          "timestamp": "2026-12-22T12:27:37+01:00",
+          "tree_id": "b7a437dee2826fdd8e0406b31696dc051e37f1c2",
+          "url": "https://github.com/ArthurHeymans/techne/commit/0151f2d29f6698aba07bd1485774ada717ae523a"
+        },
+        "date": 1797939173666,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 501568485,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 434737494,
             "unit": "instructions"
           },
           {
