@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798040281073,
+  "lastUpdate": 1798040283340,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -84925,6 +84925,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor Lisp loaded",
             "value": 116282,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "f130c8231557a59fdbf64675cc356131ce876f8b",
+          "message": "Merge pull request #536 from ArthurHeymans/fix/journal-list-refresh\n\neditor: update the list of journals after deleting some",
+          "timestamp": "2026-12-23T16:31:34+01:00",
+          "tree_id": "a2ebd81d1a46edb63a1e557fbb61c4a0565d24dc",
+          "url": "https://github.com/ArthurHeymans/techne/commit/f130c8231557a59fdbf64675cc356131ce876f8b"
+        },
+        "date": 1798040283245,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 501673869,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 434846046,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 116342,
             "unit": "data"
           }
         ]
