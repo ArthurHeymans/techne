@@ -37,6 +37,7 @@
 (define (ordinary x) x)
 (define-test "reject ill-typed bodies and calls outside the language"
   (rejects "Type mismatch" (x Integer) Boolean x)
+  (rejects "Type mismatch" (x Integer) Integer (if 0 x 1))
   (rejects "Type mismatch" (x Boolean) Integer (+ x 1))
   (rejects "Type mismatch" (x Integer) (List Integer) (list x #t))
   (rejects "Type mismatch" (x (List Integer)) Integer (if (null? x) 0 x))

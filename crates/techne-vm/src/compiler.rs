@@ -120,6 +120,7 @@ pub const SPECIAL_FORMS: &[&str] = &[
     "%binding-identity",
     "%define-local",
     "%closed-code",
+    "%live-code",
 ];
 
 /// How each special form, and `syntax-rules`, is written, and its
@@ -228,6 +229,11 @@ pub const SPECIAL_FORM_DOCS: &[(&str, &str, &str)] = &[
         "%closed-code",
         "(%closed-code receiver ([name] param ...) [doc] expression)",
         "Pass the compiled procedure and its representation to RECEIVER.\nThe remaining arguments are the resolved expression and its captured\ncallees, in order. With DOC, NAME is the procedure itself and local 0.\nThis is a private compiler interface.",
+    ),
+    (
+        "%live-code",
+        "(%live-code receiver (param ...) [doc] body ...)",
+        "Define a global as what RECEIVER returns, given the code of a procedure.\nUse it as the value of a definition. RECEIVER gets the procedure, its\nresolved expression, the binding slots of its callees, the identity of the\nglobal and a procedure that returns its value. Calls stay live.\nThis is a private compiler interface.",
     ),
     // Syntax only within other forms.
     (
@@ -618,7 +624,10 @@ impl<'v> Compiler<'v> {
                     None => self.vm.variable_docs.remove(&g),
                 };
                 let procedure = matches!(value, Definiens::Procedure(..));
-                let value = self.definiens(name, value)?;
+                let value = match value {
+                    Definiens::Expr(e) if self.special_of(&e) == Some("%live-code") => self.live_code(g, &e)?,
+                    value => self.definiens(name, value)?,
+                };
                 if let Expr::Lambda(f) = &value
                     && procedure
                     && self.module == ROOT_MODULE
@@ -947,6 +956,15 @@ impl<'v> Compiler<'v> {
         }
     }
 
+    /// The slot, module and name of global `g`, as a constant.
+    fn identity(&self, g: u32) -> Expr {
+        Expr::Const(Sexp::list_of(vec![
+            Sexp::Int(i64::from(g)),
+            Sexp::Str(self.vm.module_name(self.vm.global_owner(g))),
+            Sexp::Sym(reader::intern(&self.vm.global_name(g))),
+        ]))
+    }
+
     fn special(&mut self, name: &str, form: &Sexp, items: &[Sexp], pos: Pos) -> R<Expr> {
         let arg = |i: usize| items.get(i).ok_or_else(|| Error::new(format!("{name}: malformed {}", reader::display_sexp(form))));
         match name {
@@ -956,6 +974,7 @@ impl<'v> Compiler<'v> {
                 self.expr(&expanded)
             }
             "%closed-code" => self.closed_code(items, pos),
+            "%live-code" => err("%live-code: only allowed as the value of a global definition"),
             "%binding-identity" => {
                 if items.len() != 2 {
                     return err("%binding-identity: expected one identifier");
@@ -970,11 +989,7 @@ impl<'v> Compiler<'v> {
                 // Resolve hygiene and import renames here, not in the
                 // dynamically current evaluation's module. Callers keep
                 // accessors whose global references retain this slot's owner.
-                literal(&Sexp::list_of(vec![
-                    Sexp::Int(g as i64),
-                    Sexp::Str(self.vm.module_name(self.vm.global_owner(g))),
-                    Sexp::Sym(reader::intern(&self.vm.global_name(g))),
-                ]))
+                Ok(self.identity(g))
             }
             "unquote" | "unquote-splicing" => err(format!("{name} outside quasiquote")),
             "if" => {
@@ -989,7 +1004,8 @@ impl<'v> Compiler<'v> {
                 // picks a branch; the other is not compiled (it may use them
                 // in ways the chosen one avoids).
                 let truth = match &c {
-                    Expr::Const(s) => const_truth(s),
+                    // Whoever reflects this must see the test and both branches.
+                    Expr::Const(s) if !self.reflecting => const_truth(s),
                     _ => None,
                 };
                 match truth {

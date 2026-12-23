@@ -164,7 +164,7 @@ A total gives (variables types result body measure), a theorem gives
       [(list (or 'and 'or) a) (branch a env facts yes no)]
       [_ (cond
            ;; Nested patterns test several lists. Each test informs the next.
-           ((and (memq (car test) '(and or)) (list-test? test))
+           ((and (pair? test) (memq (car test) '(and or)) (list-test? test))
             (let ((more (lambda (facts) (branch (cons (car test) (cddr test)) env facts yes no))))
               (if (eq? (car test) 'and)
                   (branch (cadr test) env facts more no)

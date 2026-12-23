@@ -28,8 +28,8 @@
   (inputs signature-inputs)
   (output signature-output))
 
-(define (lookup scope id)
-  (find (lambda (sig) (equal? (signature-id sig) id)) (scope-signatures scope)))
+(define (lookup scope slot)
+  (find (lambda (sig) (= slot (car (signature-id sig)))) (scope-signatures scope)))
 
 (define (distinct! who names)
   (let loop ((rest names))
@@ -44,7 +44,7 @@
 
 (define (register! scope id getter inputs output)
   ;; Re-evaluating a definition in the editor replaces its entry.
-  (let ((others (remove (lambda (sig) (equal? (signature-id sig) id)) (scope-signatures scope))))
+  (let ((others (remove (lambda (sig) (= (car (signature-id sig)) (car id))) (scope-signatures scope))))
     (set-scope-signatures! scope (cons (signature id getter inputs output) others))))
 
 (define-syntax define-types
@@ -61,94 +61,80 @@ moves its value. The trusted procedures must have module bindings."
          (distinct! 'scope (scope-types s))
          (begin
            (check-types! s 'proc '(input ...) 'output)
-           (when (lookup s (%binding-identity proc)) (error "duplicate signature" 'proc))
+           (when (lookup s (car (%binding-identity proc))) (error "duplicate signature" 'proc))
            (register! s (%binding-identity proc) (lambda () proc) '(input ...) 'output)) ...
          s)))))
 
-;; Mirror lexical bindings with lambdas over fresh checker variables.
-;; Let the expander resolve shadowing, including macro-introduced names.
-;; Quoted names serve only for diagnostics and rejecting duplicate
-;; spellings in one parameter or let list, not for tracking moves.
-(define-record-type <variable>
-  (variable name type)
-  variable?
-  (name variable-name)
-  (type variable-type))
-
-(define (atom-type name value)
-  (cond ((symbol? name)
-         (unless (variable? value) (error "expected a checked local" name))
-         value)
-        ((boolean? name) 'Boolean)
-        ((string? name) 'String)
-        ((exact-integer? name) 'Integer)
-        (else (error "unsupported checked literal" name))))
-
-(define-syntax %expression
-  (syntax-rules (let if begin lambda set! quote)
-    ((_ (let ((name rhs) ...) first more ...))
-     (list 'let '(name ...) (list (%expression rhs) ...)
-           (lambda (name ...) (%expression (begin first more ...)))))
-    ((_ (if c a b)) (list 'if (%expression c) (%expression a) (%expression b)))
-    ((_ (begin e ...)) (list 'begin (%expression e) ...))
-    ((_ (lambda . args)) (error "unsupported checked form" 'lambda))
-    ((_ (set! . args)) (error "unsupported checked form" 'set!))
-    ((_ (quote . args)) (error "unsupported checked form" 'quote))
-    ((_ (op arg ...)) (list 'call 'op (%binding-identity op) (list (%expression arg) ...)))
-    ((_ (head . tail)) (error "unsupported checked form" 'head))
-    ((_ atom) (atom-type 'atom atom))))
-
-(define (check! scope who params inputs output body)
+;; Check TREE, the expression that the compiler resolved and will run.
+;; Macros are expanded, locals are numbered from the parameters on, and a
+;; call names the binding it uses: SLOTS has them by number, OWN is that of
+;; the procedure itself. Names serve only for diagnostics.
+(define (check! scope who params inputs output tree slots own)
   (define spent '())
-  (define (bind names types inner)
-    (distinct! who names)
-    (infer (apply inner (map variable names types))))
+  (define locals '())
+  (define (bind! id name type) (set! locals (cons (list id name type) locals)))
   (define (expect at expected actual)
     (unless (eq? expected actual) (error "type mismatch" who at 'expected expected 'got actual)))
   (define (infer expr)
-    (cond
-      ((symbol? expr) expr) ; literal type
-      ((variable? expr)
-       (let ((t (variable-type expr)))
-         (when (memq expr spent) (error "already moved" who (variable-name expr) t))
-         (when (memq t (scope-affine scope)) (set! spent (cons expr spent)))
-         t))
-      (else
-       (match expr
-         (('begin first . rest) (fold (lambda (e previous) (infer e)) (infer first) rest))
-         (('let names init inner)
-          (bind names (reverse (fold (lambda (e ts) (cons (infer e) ts)) '() init)) inner))
-         (('if test yes no)
-          (expect 'if 'Boolean (infer test))
-          (let* ((before spent) (left (infer yes)) (after-left spent))
-            (set! spent before)
-            (expect 'branches left (infer no))
-            ;; A later use must be valid on both paths.
-            (for-each (lambda (b) (unless (memq b spent) (set! spent (cons b spent)))) after-left)
-            left))
-         (('call name id args)
-          (let ((sig (or (lookup scope id) (error "missing signature" who name))))
-            (unless (= (length args) (length (signature-inputs sig))) (error "wrong arity" who name))
-            (for-each (lambda (arg t) (expect name t (infer arg))) args (signature-inputs sig))
-            (signature-output sig)))
-         (_ (error "unsupported checked expression" who expr))))))
+    (match expr
+      [(? boolean?) 'Boolean]
+      [(? exact-integer?) 'Integer]
+      [(list 'literal (? string?)) 'String]
+      [(list 'local id)
+       (match (assv id locals)
+         [(list _ name type)
+          (when (memv id spent) (error "already moved" who name type))
+          (when (memq type (scope-affine scope)) (set! spent (cons id spent)))
+          type]
+         [_ (error "unsupported checked variable" who)])]
+      [(list 'let bindings body)
+       (for-each (lambda (b) (bind! (car b) 'local (infer (cadr b)))) bindings)
+       (infer body)]
+      [(cons 'begin (cons first rest)) (fold (lambda (e _) (infer e)) (infer first) rest)]
+      [(list 'if test yes no)
+       (expect 'if 'Boolean (infer test))
+       (let* ((before spent) (left (infer yes)) (after-left spent))
+         (set! spent before)
+         (expect 'branches left (infer no))
+         ;; A later use must be valid on both paths. Both lists have what was
+         ;; spent before, so add only what is missing.
+         (for-each (lambda (id) (unless (memv id spent) (set! spent (cons id spent)))) after-left)
+         left)]
+      ;; A later operand may not run, but what it moves is gone if it did.
+      [(cons (and op (or 'and 'or)) operands)
+       (for-each (lambda (e) (expect op 'Boolean (infer e))) operands)
+       'Boolean]
+      [(list 'call i name _ args ...)
+       ;; Its signature may be that of the definition it replaces.
+       (when (= own (list-ref slots i)) (error "a checked procedure cannot call itself" who))
+       (let ((sig (or (lookup scope (list-ref slots i)) (error "missing signature" who name))))
+         (unless (= (length args) (length (signature-inputs sig))) (error "wrong arity" who name))
+         (for-each (lambda (arg t) (expect name t (infer arg))) args (signature-inputs sig))
+         (signature-output sig))]
+      [(cons 'call-local _) (error "a checked procedure cannot call a local" who)]
+      [_ (error "unsupported checked expression" who expr)]))
   (check-types! scope who inputs output)
+  (distinct! who params)
   (unless (= (length params) (length inputs)) (error "wrong parameter count" who))
-  (expect 'return output (bind params inputs body)))
+  (for-each bind! (iota (length params)) params inputs)
+  (expect 'return output (infer tree)))
 
 (define-syntax define-checked
   (syntax-rules (->)
     "Check a first-order procedure at load time, then define it normally.
 (define-checked SCOPE (NAME PARAM ...) (ARG ... -> RESULT) BODY ...)
-Use strings, booleans, integers, parameters, let, begin, if and declared
-calls. A let binding moves an affine value. Both branches must return the
-same type. A move in either branch prevents later use. The check trusts
-signatures and does not protect against unchecked callers or redefinitions.
+Use strings, booleans, integers, parameters, let, begin, if, cond, and, or
+and declared calls. A let binding moves an affine value. Both branches must
+return the same type. A move in either branch prevents later use. The check
+trusts signatures and does not protect against unchecked callers or
+redefinitions.
 No runtime wrappers or checks are added to the procedure."
     ((_ scope (name param ...) (input ... -> output) first more ...)
-     (begin
-       ;; A previous definition must not supply a signature for a self-call.
-       (check! scope 'name '(param ...) '(input ...) 'output
-               (let ((name #f)) (lambda (param ...) (%expression (begin first more ...)))))
-       (%define-local (name param ...) first more ...)
-       (register! scope (%binding-identity name) (lambda () name) '(input ...) 'output)))))
+     ;; An error leaves the previous definition and its signature in place.
+     (%define-local name
+       (%live-code (lambda (proc tree slots id binding)
+                     (let ((s scope))
+                       (check! s 'name '(param ...) '(input ...) 'output tree slots (car id))
+                       (register! s id binding '(input ...) 'output))
+                     proc)
+                   (param ...) first more ...)))))

@@ -694,8 +694,9 @@ branches must agree on the result type, and neither branch may have moved
 a value that you use afterwards.
 
 Use ordinary positional parameters, literals of the built-in types, ~let~,
-~begin~, ~if~ and direct calls. The checker rejects other forms, including
-recursion, closures and assignment. It cannot detect aliases made by unchecked
+~let*~, ~begin~, ~if~, ~cond~, ~and~, ~or~ and direct calls. The checker sees the
+code after macro expansion. It rejects other forms, including recursion,
+closures and assignment. It cannot detect aliases made by unchecked
 callers, or enforce a signature after a procedure is redefined.
 
 ** Tracing Lisp
