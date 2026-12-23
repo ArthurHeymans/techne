@@ -754,7 +754,8 @@ fully hygienic.
     with the runtime's libraries (processes, nodes, the editor) installed.
     It follows `require`, `import` (with import sets) and `include`. A
     library says what its macro's operands mean with `define-syntax-shape`
-    (`(techne syntax-shape)`), which the server reads as data.
+    (`(techne syntax-shape)`), which the server reads as data. It reads a
+    file that another one includes as a part of that one.
   - nREPL: `techne-node --nrepl PORT` (localhost; writes `.nrepl-port`).
     Standard operations work with generic clients (checked with Rail):
     sessions, `eval` with output streamed while it runs, `load-file`,

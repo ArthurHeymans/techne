@@ -10,6 +10,7 @@
 ;;; A location is a position in a document as of a revision, or a line of
 ;;; a file, whose document is opened when it is needed (files.scm).
 
+(import (techne syntax-shape))
 (require "session.scm")
 (require "keymaps.scm")
 (require "dispatch.scm")
@@ -107,6 +108,11 @@ KEY, DEFAULT?, and INTERACTIVE? match `register-action!`."
 
 ;; The procedure is called through its global binding, so redefining it
 ;; takes effect at once.
+(define-syntax-shape define-action
+  (_ kind (name s v) (optional #:key key) (optional #:default default) (optional #:interactive interactive) doc body ...)
+  (define name doc)
+  (bind (s v) body)
+  (ignore kind))
 (define-syntax define-action
   (syntax-rules ()
     "Define action NAME on KIND of session S and value V.

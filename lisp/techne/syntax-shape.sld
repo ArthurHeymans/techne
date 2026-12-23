@@ -13,7 +13,8 @@ defines the macro. OPERAND is a pattern as in `syntax-rules`, with
 two additions. 'WORD matches that symbol, and (optional OPERAND ...)
 matches all of its operands or none. The first pattern that fits an
 operand takes it, unless too few would be left for those that are not
-optional. Each variable is code unless a CLAUSE says otherwise:
+optional. Neighbouring optional groups that start with a keyword may
+come in any order. Each variable is code unless a CLAUSE says otherwise:
 (define VAR [DOC])        VAR is defined, with the docstring DOC
 (bind (VAR ...) FORM ...) each VAR is a local that the FORMs can use
 (ignore VAR ...)          VAR is neither, such as a quoted type

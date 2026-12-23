@@ -12,6 +12,7 @@
 ;;; Hooks are named events packages react to, never a way to configure a
 ;;; buffer (that is what modes and options are for).
 
+(import (techne syntax-shape))
 (require "session.scm")
 (require "keymaps.scm")
 (require "operations.scm")
@@ -286,6 +287,15 @@ declarations. A failed load can be retried."
   (let ((c (resolve-command name)))
     ((caddr c) s n)))
 
+;; The options of a contract are outside the scope of the arguments.
+(define-syntax-shape define-command
+  (_ (name s param ...) doc
+     (optional #:arguments arguments
+       (optional #:read read) (optional #:effects effects) (optional #:expose expose)
+       (optional #:available available) (optional #:stageable stageable) (optional #:result result))
+     body ...)
+  (define name doc)
+  (bind (s param ...) body))
 ;; The table calls the global binding, so redefining a command takes effect
 ;; at its next invocation.
 (define-syntax define-command

@@ -8,7 +8,7 @@
 //! not reported as unbound.
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use techne_vm::reader::{Sexp, Syntax, SyntaxKind, read_syntax, symbol_name};
 
@@ -16,7 +16,7 @@ use crate::shape::{Fit, Match, Shape, Use};
 
 /// Macros by the name a file uses them under, with the shapes of those
 /// that declare one.
-pub type Macros = HashMap<String, Option<Rc<Shape>>>;
+pub type Macros = HashMap<String, Option<Arc<Shape>>>;
 
 /// Give names the meaning that `defs` has for them, the first for each.
 /// Whether any was or is now a macro.
@@ -59,7 +59,7 @@ pub struct Def {
     pub signature: Option<String>,
     pub doc: Option<String>,
     /// A macro's, if its file declares one.
-    pub shape: Option<Rc<Shape>>,
+    pub shape: Option<Arc<Shape>>,
     /// Defined by a form that has no place for a docstring.
     pub no_doc: bool,
 }
@@ -243,7 +243,7 @@ pub fn analyze(source: &str, macros: &Macros) -> Analysis {
     };
     let mut w = Walker { source, a: Analysis::default(), env: Vec::new(), top: Vec::new(), macros: Macros::new(), in_macro: 0 };
     let whole = (0, source.len() as u32);
-    let mut own: HashMap<String, Rc<Shape>> = HashMap::new();
+    let mut own: HashMap<String, Arc<Shape>> = HashMap::new();
     let mut declared = Vec::new();
     for e in &exprs {
         top_forms(e, &mut |items, span| {
@@ -251,7 +251,7 @@ pub fn analyze(source: &str, macros: &Macros) -> Analysis {
                 match Shape::declared(items, span) {
                     Ok((name, shape)) => {
                         declared.push((name.clone(), items[1].span));
-                        own.insert(name, Rc::new(shape));
+                        own.insert(name, Arc::new(shape));
                     }
                     Err(fault) => w.a.faults.push(fault),
                 }
@@ -406,7 +406,7 @@ impl Walker<'_> {
     }
 
     /// The shape of the macro that `name` means here, if it declares one.
-    fn shape(&self, name: &str) -> Option<Rc<Shape>> {
+    fn shape(&self, name: &str) -> Option<Arc<Shape>> {
         let shape = self.macros.get(name)?.as_ref()?;
         match self.env.iter().rev().chain(self.top.iter().rev()).find(|(n, _)| n == name) {
             Some((_, i)) => self.a.defs[*i].shape.clone(),
@@ -912,12 +912,9 @@ pub fn checkdoc(source: &str, a: &Analysis) -> Vec<(String, Span)> {
         None => out.push((format!("Document `{name}` with a docstring."), span)),
         Some(doc) => out.extend(problems(doc, subject, &param_names(params)).into_iter().map(|p| (format!("{name}: {p}"), span))),
     };
-    for def in a.top_level().filter(|d| exported.contains(d.name.as_str()) && !d.name.starts_with('%') && !d.no_doc) {
-        let subject = if def.kind == DefKind::Function { Subject::Procedure } else { Subject::Other };
-        let params = def.signature.as_deref().map(signature_params).unwrap_or_default();
-        check(&def.name, def.doc.as_deref(), subject, &params, def.span);
-    }
     // The editor's definitions take their docstring as an argument.
+    // Check it by the rules for its kind only.
+    let mut checked = HashSet::new();
     let Ok(forms) = read_syntax(source) else { return out };
     let mut forms: Vec<&Syntax> = forms.iter().collect();
     while let Some(form) = forms.pop() {
@@ -935,11 +932,20 @@ pub fn checkdoc(source: &str, a: &Analysis) -> Vec<(String, Span)> {
         };
         let name = items.get(name_at).map(|n| list(n).and_then(|l| l.first()).unwrap_or(n));
         let (Some((name, span)), Some(doc)) = (name.and_then(ident), items.get(doc_at)) else { continue };
+        checked.insert(span);
         // A docstring computed by code is not checked.
         if let Some(doc) = string_lit(doc) {
             check(&name, Some(&doc), subject, &[], span);
         }
     }
+    for def in
+        a.top_level().filter(|d| exported.contains(d.name.as_str()) && !d.name.starts_with('%') && !d.no_doc && !checked.contains(&d.span))
+    {
+        let subject = if def.kind == DefKind::Function { Subject::Procedure } else { Subject::Other };
+        let params = def.signature.as_deref().map(signature_params).unwrap_or_default();
+        check(&def.name, def.doc.as_deref(), subject, &params, def.span);
+    }
+    out.sort_by_key(|(_, span)| span.0);
     out
 }
 
@@ -1069,6 +1075,14 @@ mod tests {
         // name bound in each is seen by a body after them.
         let (_, _, names) = with_shape("(_ (x ...) (y init) ... body) (bind (x) init) (bind (y) body)", "(m (a) (b a) (c a) (list b c a))");
         assert_eq!(names, ["a"]);
+    }
+
+    #[test]
+    fn options_come_in_any_order() {
+        let shape = "(_ (name x) (optional #:a a) (optional #:b ('one b)) (optional #:b ('two c)) (optional #:d d) body) (define name) (bind (x) body)";
+        let (_, _, mut names) = with_shape(shape, "(m (f x) #:d p #:b (two q) #:a x x) (m (g x) #:a 1 x) (f g)");
+        names.sort();
+        assert_eq!(names, ["p", "q", "x"], "an option does not see the parameter");
     }
 
     /// Two places for one name, one of them in a repeat.
