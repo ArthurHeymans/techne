@@ -26,6 +26,7 @@ use crate::{
 };
 
 mod optimize;
+mod reflect;
 
 type VarId = usize;
 type FnId = usize;
@@ -118,6 +119,7 @@ pub const SPECIAL_FORMS: &[&str] = &[
     "%with-escape",
     "%binding-identity",
     "%define-local",
+    "%closed-code",
 ];
 
 /// How each special form, and `syntax-rules`, is written, and its
@@ -221,6 +223,11 @@ pub const SPECIAL_FORM_DOCS: &[(&str, &str, &str)] = &[
         "%define-local",
         "(%define-local name value)",
         "Define a new module variable NAME or redefine a local variable.\nLike `define`, also accepts a procedure header. Rejects shadowing an\nimport, builtin or macro, and does not predeclare NAME.",
+    ),
+    (
+        "%closed-code",
+        "(%closed-code receiver ([name] param ...) [doc] expression)",
+        "Pass the compiled procedure and its representation to RECEIVER.\nThe remaining arguments are the resolved expression and its captured\ncallees, in order. With DOC, NAME is the procedure itself and local 0.\nThis is a private compiler interface.",
     ),
     // Syntax only within other forms.
     (
@@ -357,6 +364,8 @@ pub(crate) struct Compiler<'v> {
     fn_stack: Vec<FnId>,
     /// Calls being inlined around the current form.
     inlining: usize,
+    /// Keep direct calls intact until the receiver has their identities.
+    reflecting: bool,
     /// The symbol `lambda`, which arguments are checked for (`procedure_arg`).
     lambda_sym: u32,
     /// Meters macro expansion, compiling and constants (`Meter`).
@@ -395,6 +404,7 @@ impl<'v> Compiler<'v> {
             scopes: Vec::new(),
             fn_stack: Vec::new(),
             inlining: 0,
+            reflecting: false,
             lambda_sym: intern("lambda"),
         }
     }
@@ -919,6 +929,7 @@ impl<'v> Compiler<'v> {
                 let args = self.exprs(&items[1..])?;
                 Ok(Expr::LoopCall(l, args))
             }
+            Head::Global(g) if self.reflecting => Ok(Expr::Call(Box::new(Expr::Global(g)), self.exprs(&items[1..])?, pos.into())),
             Head::Global(g) => {
                 if let Some(inlined) = self.inline_call(g, &items[1..], pos)? {
                     return Ok(inlined);
@@ -944,6 +955,7 @@ impl<'v> Compiler<'v> {
                 let expanded = quasi(arg(1)?, 1, &self.meter).map_err(|e| self.halted(e))?;
                 self.expr(&expanded)
             }
+            "%closed-code" => self.closed_code(items, pos),
             "%binding-identity" => {
                 if items.len() != 2 {
                     return err("%binding-identity: expected one identifier");

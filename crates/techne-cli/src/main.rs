@@ -28,6 +28,7 @@ usage: techne [SUBCOMMAND] [ARGS...]
   lock [DIR] [OPTS]        resolve and write techne.lock (--check, --frozen, --update)
   test [ARGS]              run Scheme tests; test --help for options
   check [ARGS]             check Scheme packages and docstrings; check --help for options
+  verify [OPTS] FILE...    prove integer contracts with Lean; verify --help for options
   repl                     a Lisp REPL in this terminal
   tool ROOT [FORM [SESSION]] bounded tools for callers; tool --help to begin
   node [ARGS]              serve the node protocol, or nREPL with --nrepl PORT
@@ -118,6 +119,7 @@ fn main() -> ExitCode {
         "lock" => lock_cmd(args.split_off(1)),
         "test" => test(args.split_off(1)),
         "check" => check(args.split_off(1)),
+        "verify" => scheme_command("verify", "verify-runner.scm", args.split_off(1)),
         "repl" => match rest() {
             none if none.is_empty() => techne_vm::cli::main_with(none, install),
             _ => usage(),

@@ -51,6 +51,7 @@
               cp -r lisp $out/share/techne/lisp
               cp -r packages $out/share/techne/packages
               cp doc/manual.org $out/share/techne/doc/
+              cp verify/lean/README.md $out/share/techne/doc/integer-contracts.md
             '';
             # The window opens these with dlopen.
             postFixup = ''
@@ -134,6 +135,12 @@
                 <dir>${pkgs.dejavu_fonts}/share/fonts</dir>
               </fontconfig>
             '';
+          };
+
+          # Only the opt-in Scheme contract tests need Lean.
+          lean = pkgs.mkShell {
+            packages = [ pkgs.lean4 ];
+            TECHNE_LEAN = "${pkgs.lean4}/bin/lean";
           };
 
           # Verus (unbounded deductive verification) on its own

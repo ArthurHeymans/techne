@@ -23,7 +23,7 @@
 ;;; The natives (`%editor-attach` and the others) are `techne web`'s:
 ;;; crates/techne-cli/src/web.rs.
 
-(require "../http/http.scm")
+(require "../http/http.scm" "viewport.scm")
 (import (srfi 151) (techne crypto))
 
 (provide web-serve sha-1 websocket-accept frame->bytes read-message make-frame-reader
@@ -196,8 +196,6 @@ malformed frame ends the stream: the eof object."
 (define (exactly? d names)
   (and (dict? d) (= (dict-size d) (length names)) (every (lambda (name) (dict-contains? d name)) names)))
 
-(define (clamp x low high) (max low (min high x)))
-
 (define (browser-input text)
   "Return the (generation . input) TEXT, a browser's message, asks for.
 INPUT is the editor's JSON of it, or #f for one that changes nothing (an
@@ -223,7 +221,7 @@ empty text). Return #f for a message no browser sends."
           ((string=? type "edge") (dict "Edge" (dict "view" (get "view") "end" (get "end"))))
           ((string=? type "text") (and (not (string=? (get "text") "")) (dict "Text" (dict "text" (get "text")))))
           ((string=? type "viewport")
-           (dict "Viewport" (dict "columns" (clamp (get "columns") 1 4096) "rows" (clamp (get "rows") 2 4096)
+           (dict "Viewport" (dict "columns" (viewport-size (get "columns") 1) "rows" (viewport-size (get "rows") 2)
                                   "split_gap" (clamp (get "split_gap") 1 64))))
           ((string=? type "focus") (dict "Focus" (dict "focused" (get "focused")))))))
 

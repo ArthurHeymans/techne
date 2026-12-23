@@ -200,6 +200,40 @@
     (run "cargo" '("miri" "test" "-p" "techne-vm" "--lib" "vm::tests") #:environment tree)
     (run "cargo" '("miri" "test" "-p" "techne-vm" "--lib" "api::tests") #:environment tree)))
 
+;; Fail closed on new uses anywhere in the repository. Include untracked
+;; sources locally. Exclude the macro, this driver, negative tests and the
+;; protocol benchmark's generator (the protocol step verifies its output).
+(define (contract-sources)
+  (call-with-process "git" '("grep" "--untracked" "-lzF" "-e" "define-verified-integer" "-e" "define-verified-cell" "-e" "define-total" "-e" "define-theorem"
+                             "--" "*.scm" "*.sld")
+    (lambda (p)
+      (let ((files (string-split (process-read-all p 'stdout) (string (integer->char 0)))))
+        (unless (and (eqv? 0 (process-wait p)) (zero? (process-dropped p)))
+          (error "Could not enumerate Scheme files"))
+        (remove (lambda (path)
+                  (member path '("" "verify.scm" "lisp/techne/verify.sld" "lisp/techne/verify/theory.scm"
+                                 "lisp/tests/verify-tests.scm" "lisp/tests/theorem-tests.scm"
+                                 "verify/lean/tests.scm" "verify/total/tests.scm"
+                                 "verify/lean/cells.scm" "verify/protocol/static.scm")))
+                files)))
+    #:stderr 'inherit))
+
+;; Optional locally: nix develop .#lean --command target/release/techne run verify.scm lean
+(define-step lean "prove declarations and check modular verification (requires Lean 4)"
+  (let ((files (contract-sources)))
+    (when (null? files) (error "No verified sources found"))
+    (for-each (lambda (file) (run techne (list "verify" file))) files))
+  (run techne '("test" "-v" "verify/lean/tests.scm" "verify/lean/cells.scm" "verify/total/tests.scm")))
+
+;; The lean step already proves the theorems about the editor's merge-spans.
+;; These independent checks run it and reject incorrect versions of it.
+(define-step spans "check interval merging and mutations of it"
+  (run techne '("test" "-v" "verify/spans/tests.scm"))
+  (run techne '("test" "lisp/editor/tests/orderless.scm")))
+
+(define-step protocol "frozen protocol verification benchmark (requires Lean 4 and editor support)"
+  (run techne (list "run" "verify/protocol/benchmark.scm" (absolute techne))))
+
 ;; The Kani proofs (`#[kani::proof]`) of every crate declaring cfg(kani):
 ;; each harness checked for every input its assumptions allow. Kani
 ;; brings its own toolchain (`cargo kani setup`).
