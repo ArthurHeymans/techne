@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798056066575,
+  "lastUpdate": 1798056068867,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -85969,6 +85969,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor Lisp loaded",
             "value": 118749,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "fffd36b825736e4fae605a95baee0e19aa61fb9c",
+          "message": "Merge pull request #537 from ArthurHeymans/lisp/proved-sort\n\nsorting: add a proved sort and use it to merge highlight spans",
+          "timestamp": "2026-12-23T20:55:15+01:00",
+          "tree_id": "411dbe1b884db16f3e167ff1cf89d1a9145c603e",
+          "url": "https://github.com/ArthurHeymans/techne/commit/fffd36b825736e4fae605a95baee0e19aa61fb9c"
+        },
+        "date": 1798056068776,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 537845233,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 462130058,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 119122,
             "unit": "data"
           }
         ]
