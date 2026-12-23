@@ -944,12 +944,7 @@ impl<'v> Compiler<'v> {
                     return Ok(inlined);
                 }
                 let args = self.exprs(&items[1..])?;
-                if self.vm.inlinable(g)
-                    && let Some(p) = prim_form(&self.vm.global_name(g), args.len())
-                {
-                    return Ok(fold(build_prim(p, args, pos)));
-                }
-                Ok(Expr::Call(Box::new(Expr::Global(g)), args, pos.into()))
+                Ok(self.global_call(g, args, pos.into()))
             }
             Head::Subst(s) => self.apply(&s.form, &items[1..], pos, Some(&s)),
             Head::Other => self.apply(&items[0], &items[1..], pos, None),
@@ -963,6 +958,14 @@ impl<'v> Compiler<'v> {
             Sexp::Str(self.vm.module_name(self.vm.global_owner(g))),
             Sexp::Sym(reader::intern(&self.vm.global_name(g))),
         ]))
+    }
+
+    /// Call global `g`, or use it in place if it is a primitive.
+    fn global_call(&self, g: u32, args: Vec<Expr>, site: CallSite) -> Expr {
+        match prim_form(&self.vm.global_name(g), args.len()).filter(|_| self.vm.inlinable(g)) {
+            Some(p) => fold(build_prim(p, args, site.pos)),
+            None => Expr::Call(Box::new(Expr::Global(g)), args, site),
+        }
     }
 
     fn special(&mut self, name: &str, form: &Sexp, items: &[Sexp], pos: Pos) -> R<Expr> {
