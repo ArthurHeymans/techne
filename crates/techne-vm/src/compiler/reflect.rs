@@ -147,21 +147,19 @@ impl Compiler<'_> {
                     captures.len() - 1
                 }),
             };
-            let name = self.vm.global_name(g);
-            let native = self.vm.inlinable(g);
-            let mut form = vec![tag("call"), Sexp::Int(i as i64), Sexp::Sym(intern(&name)), Sexp::Bool(native)];
+            let name = Sexp::Sym(intern(&self.vm.global_name(g)));
+            let mut form = vec![tag("call"), Sexp::Int(i as i64), name, Sexp::Bool(self.vm.inlinable(g))];
             for x in xs.iter_mut() {
                 form.push(self.reflect_expr(x, r, depth + 1)?);
             }
             // The receiver has the identity of the callee. The code itself
-            // can use a primitive in place, as `compound` would have.
-            match prim_form(&name, xs.len()).filter(|_| native) {
-                Some(p) => *e = fold(build_prim(p, std::mem::take(xs), site.pos)),
-                None => {
-                    if let Callees::Closed(captures) = &r.callees {
-                        **callee = Expr::Local(captures[i].1);
-                    }
-                }
+            // can now be what `compound` would have made of the call, except
+            // that closed code calls the procedure captured.
+            *e = self.global_call(g, std::mem::take(xs), *site);
+            if let Expr::Call(callee, ..) = e
+                && let Callees::Closed(captures) = &r.callees
+            {
+                **callee = Expr::Local(captures[i].1);
             }
             return Ok(list(form));
         }

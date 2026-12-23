@@ -79,6 +79,55 @@ fn libraries_includes_and_runtime_procedures() {
     assert_eq!(messages, ["cannot find library (no such)", "unbound identifier: nowhere"], "{reply}");
 }
 
+/// A library's own defining form, and a file that only sees what it defined.
+#[test]
+fn a_macro_with_a_declared_shape_defines_across_files() {
+    let dir = std::env::temp_dir().join(format!("techne-lsp-shape-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("acme")).unwrap();
+    let form = "(define-library (acme form) (export define-twice) (import (techne) (techne syntax-shape)) (include \"form.scm\"))";
+    std::fs::write(dir.join("acme/form.sld"), form).unwrap();
+    const FORM: &str = "(define-syntax-shape define-twice (_ (name x) doc body) (define name doc) (bind (x) body))
+(define-syntax define-twice (syntax-rules () \"Define NAME.\" ((_ (name x) doc body) (define (name x) doc (begin body body)))))";
+    std::fs::write(dir.join("acme/form.scm"), FORM).unwrap();
+    // One file includes its definitions, as libraries do.
+    let used = "(import (prefix (acme form) a-)) (provide shout) (a-define-twice (shout x) \"Say X.\" (display x))";
+    std::fs::write(dir.join("used.scm"), used).unwrap();
+    let library = "(define-library (used) (export whisper) (import (techne) (acme form)) (include \"used-body.scm\"))";
+    std::fs::write(dir.join("used.sld"), library).unwrap();
+    std::fs::write(dir.join("used-body.scm"), "(define-twice (whisper y) \"Say Y.\" (display y))").unwrap();
+    // The macro may come from another file that the library includes, or
+    // from the library itself.
+    for (name, own, first) in [("split", "", "(include \"split-form.scm\")"), ("whole", FORM, "")] {
+        let library =
+            format!("(define-library ({name}) (export {name}-said) (import (techne)) {first} (begin {own}) (include \"{name}-use.scm\"))");
+        std::fs::write(dir.join(format!("{name}.sld")), library).unwrap();
+        std::fs::write(dir.join(format!("{name}-use.scm")), format!("(define-twice ({name}-said z) \"Say Z.\" z)")).unwrap();
+    }
+    std::fs::write(dir.join("split-form.scm"), FORM).unwrap();
+    // Files that require each other must not loop.
+    std::fs::write(dir.join("a.scm"), "(require \"b.scm\") (mystery-form a)").unwrap();
+    std::fs::write(dir.join("b.scm"), "(require \"a.scm\") (mystery-form b)").unwrap();
+    let text =
+        "(import (used) (split) (whole)) (require \"used.scm\" \"a.scm\") (shout 1) (whisper 2) (split-said 1) (whole-said 1) (nowhere 3)";
+    let reply = diagnostics(&dir.join("main.scm"), text);
+    let messages: Vec<&str> = reply.split("\"message\":\"").skip(1).map(|m| m.split('"').next().unwrap()).collect();
+    assert_eq!(messages, ["unbound identifier: nowhere"], "{reply}");
+    let reply = diagnostics(&dir.join("used.scm"), used);
+    assert!(reply.contains("\"diagnostics\":[]"), "{reply}");
+    // A file's own macro of that name replaces the imported one, in the
+    // file and in what it includes, wherever of the two it is defined.
+    let own = "(define-syntax define-twice (syntax-rules () ((_ x ...) (begin))))";
+    std::fs::write(dir.join("own.scm"), own).unwrap();
+    std::fs::write(dir.join("uses.scm"), "(define-twice (ghost x) \"No.\" x)").unwrap();
+    for text in [
+        format!("(import (acme form)) {own} (include \"uses.scm\") (ghost 1)"),
+        "(import (acme form)) (include \"own.scm\") (define-twice (ghost x) \"No.\" x) (ghost 1)".to_string(),
+    ] {
+        let reply = diagnostics(&dir.join("main.scm"), &text);
+        assert!(reply.contains("unbound identifier: ghost"), "{text}: {reply}");
+    }
+}
+
 #[test]
 fn a_file_in_a_package_finds_the_packages_libraries() {
     let packages = std::env::temp_dir().join(format!("techne-lsp-packages-{}", std::process::id()));

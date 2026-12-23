@@ -10,14 +10,16 @@
 //! from the plain language and a generated catalog of the runtime libraries.
 
 mod analysis;
+mod shape;
 
+use std::rc::Rc;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Mutex,
 };
 
-use analysis::{Analysis, Def, DefKind, Span, analyze, checkdoc, head, ident, library_name, list, string_lit, unbound};
+use analysis::{Analysis, Def, DefKind, Macros, Span, analyze, checkdoc, head, ident, library_name, list, redefine, string_lit, unbound};
 use techne_vm::reader::Syntax;
 use tower_lsp::{Client, LanguageServer, LspService, Server, jsonrpc::Result, lsp_types::*};
 
@@ -304,10 +306,22 @@ fn range(text: &str, span: Span) -> Range {
 }
 
 /// A definition from another (required) file.
+#[derive(Clone)]
 struct External {
     uri: Url,
-    text: String,
+    text: Rc<str>,
     def: Def,
+}
+
+/// How many files in a row may define names by macros that the next exports.
+const DEEPEST: usize = 100;
+
+/// The files read to analyse one: many are required more than once.
+#[derive(Default)]
+struct Reading {
+    /// Those being read, which may require each other.
+    within: Vec<Url>,
+    done: HashMap<Url, Rc<(Analysis, Vec<External>)>>,
 }
 
 struct Backend {
@@ -334,19 +348,86 @@ impl Backend {
     /// requires (their macros taken into account) and the requires that
     /// were not found.
     fn analysis(&self, uri: &Url, text: &str) -> (Analysis, Vec<External>, Vec<(String, Span)>) {
-        let a = analyze(text, &self.builtin_macros);
-        let (externals, missing) = self.externals(uri, &a);
-        let external_macros: Vec<String> = externals.iter().filter(|e| e.def.kind == DefKind::Macro).map(|e| e.def.name.clone()).collect();
-        if external_macros.is_empty() {
-            return (a, externals, missing);
+        self.analysis_within(uri, text, &mut Reading { within: vec![uri.clone()], ..Reading::default() })
+    }
+
+    fn analysis_within(&self, uri: &Url, text: &str, reading: &mut Reading) -> (Analysis, Vec<External>, Vec<(String, Span)>) {
+        let mut macros = self.macros();
+        let a = analyze(text, &macros);
+        let (mut externals, missing) = self.externals(uri, &a, reading);
+        // What a file includes comes before what it imports.
+        let changed = redefine(&mut macros, externals.iter().map(|e| &e.def));
+        let full = if changed { analyze(text, &macros) } else { a };
+        // Included files use the macros this one imports and its own.
+        redefine(&mut macros, full.top_level());
+        if macros.values().any(Option::is_some) {
+            let base = directory(uri);
+            let includes = full.includes.iter().filter_map(|(name, _)| included(&base, name, &macros));
+            externals.extend(includes.flat_map(|(_, defs)| defs));
         }
-        let macros: HashSet<String> = self.builtin_macros.iter().cloned().chain(external_macros).collect();
-        (analyze(text, &macros), externals, missing)
+        (full, externals, missing)
+    }
+
+    /// The macros that every file can use.
+    fn macros(&self) -> Macros {
+        self.builtin_macros.iter().map(|name| (name.clone(), None)).collect()
+    }
+
+    /// Whether every file knows what `head` means, or it is not a macro.
+    fn is_builtin(&self, head: &str) -> bool {
+        techne_vm::compiler::is_special_form(head) || self.runtime_names.contains(head) || self.builtins.contains_key(head)
+    }
+
+    /// The definitions in a file that others use and in those it includes.
+    /// Names that an imported macro defines need its imports as well. Read
+    /// them only then: this runs on each edit of a file that requires it.
+    fn definitions(&self, uri: &Url, text: &str, reading: &mut Reading) -> Rc<(Analysis, Vec<External>)> {
+        if let Some(known) = reading.done.get(uri) {
+            return known.clone();
+        }
+        let found = Rc::new(self.read_definitions(uri, text, reading));
+        // What a file in progress has so far depends on who asks.
+        if !reading.within.contains(uri) {
+            reading.done.insert(uri.clone(), found.clone());
+        }
+        found
+    }
+
+    fn read_definitions(&self, uri: &Url, text: &str, reading: &mut Reading) -> (Analysis, Vec<External>) {
+        let own = |a: &Analysis| externals_of(a, uri, text);
+        let macros = self.macros();
+        let a = analyze(text, &macros);
+        let mut defs = own(&a);
+        let mut parts = Vec::new();
+        for (b, more) in a.includes.iter().filter_map(|(name, _)| included(&directory(uri), name, &macros)) {
+            parts.push(b);
+            defs.extend(more);
+        }
+        // Names it promises but does not seem to define. Many only pass on
+        // what they require. A file that lists none promises all it defines.
+        let defined: HashSet<&str> = defs.iter().map(|e| e.def.name.as_str()).collect();
+        let exports = a.libraries.iter().flat_map(|(_, e)| e.iter().map(|(inside, _)| inside));
+        let missing: HashSet<&str> = a.provides.iter().chain(exports).map(String::as_str).filter(|n| !defined.contains(n)).collect();
+        let lists = !a.provides.is_empty() || !a.libraries.is_empty();
+        // A macro with a shape may define names in another included file.
+        let shaped: HashSet<&str> = defs.iter().filter(|e| e.def.shape.is_some()).map(|e| e.def.name.as_str()).collect();
+        let known = |h: &str| self.is_builtin(h) || defined.contains(h) && !shaped.contains(h);
+        let complete = lists && missing.is_empty() || !std::iter::once(&a).chain(&parts).any(|f| f.may_define(&missing, known));
+        if complete || reading.within.contains(uri) || reading.within.len() > DEEPEST {
+            return (a, defs);
+        }
+        reading.within.push(uri.clone());
+        let (a, externals, _) = self.analysis_within(uri, text, reading);
+        reading.within.pop();
+        let mut defs = own(&a);
+        let files: Vec<PathBuf> = a.includes.iter().filter_map(|(name, _)| directory(uri).join(name).canonicalize().ok()).collect();
+        defs.extend(externals.into_iter().filter(|e| e.uri.to_file_path().is_ok_and(|p| files.contains(&p))));
+        (a, defs)
     }
 
     /// Exported top-level definitions of the files `a` requires.
-    fn externals(&self, uri: &Url, a: &Analysis) -> (Vec<External>, Vec<(String, Span)>) {
-        let base = uri.to_file_path().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
+    fn externals(&self, uri: &Url, a: &Analysis, reading: &mut Reading) -> (Vec<External>, Vec<(String, Span)>) {
+        let base = directory(uri);
         let mut out = Vec::new();
         let mut missing = Vec::new();
         for (spec, span) in &a.requires {
@@ -356,22 +437,20 @@ impl Backend {
                 continue;
             };
             let Ok(file_uri) = Url::from_file_path(path.canonicalize().unwrap_or(path)) else { continue };
-            let other = analyze(&text, &self.builtin_macros);
-            for def in other.top_level() {
-                if other.provides.is_empty() || other.provides.contains(&def.name) {
-                    out.push(External { uri: file_uri.clone(), text: text.clone(), def: def.clone() });
-                }
-            }
+            let found = self.definitions(&file_uri, &text, reading);
+            let (other, defs) = &*found;
+            let provided = |e: &&External| e.uri == file_uri && (other.provides.is_empty() || other.provides.contains(&e.def.name));
+            out.extend(defs.iter().filter(provided).cloned());
         }
         for (name, span) in &a.includes {
-            match included(&base, name, &self.builtin_macros) {
-                Some(defs) => out.extend(defs),
+            match included(&base, name, &self.macros()) {
+                Some((_, defs)) => out.extend(defs),
                 None => missing.push((format!("cannot find included file {name}"), *span)),
             }
         }
         let here = Here { uri, text: &self.text(uri).unwrap_or_default(), a };
         for set in &a.imports {
-            match self.import_set(&base, &here, set) {
+            match self.import_set(&base, &here, set, reading) {
                 Ok(defs) => out.extend(defs),
                 Err(name) => missing.push((name, set.span)),
             }
@@ -384,10 +463,16 @@ impl Backend {
     /// `TECHNE_LIBRARY_PATH` or among Techne's own. The built-in libraries
     /// (`(scheme ...)`, `(srfi 69)`, `(techne)`) bring builtins, known
     /// anyway. Err: a library not found.
-    fn import_set(&self, base: &std::path::Path, here: &Here, set: &Syntax) -> std::result::Result<Vec<External>, String> {
+    fn import_set(
+        &self,
+        base: &std::path::Path,
+        here: &Here,
+        set: &Syntax,
+        reading: &mut Reading,
+    ) -> std::result::Result<Vec<External>, String> {
         let items = list(set).unwrap_or(&[]);
         let names = |from: usize| -> Vec<String> { items[from.min(items.len())..].iter().filter_map(ident).map(|(n, _)| n).collect() };
-        let inner = || items.get(1).map_or(Ok(vec![]), |s| self.import_set(base, here, s));
+        let mut inner = || items.get(1).map_or(Ok(vec![]), |s| self.import_set(base, here, s, reading));
         let renamed = |defs: Vec<External>, f: &dyn Fn(&str) -> Option<String>| -> Vec<External> {
             defs.into_iter()
                 .filter_map(|mut e| {
@@ -427,12 +512,7 @@ impl Backend {
                 }
                 // A library this file defines: its definitions are here.
                 if let Some((_, exports)) = here.a.libraries.iter().find(|(n, _)| *n == parts) {
-                    let defs: Vec<External> = here
-                        .a
-                        .top_level()
-                        .map(|d| External { uri: here.uri.clone(), text: here.text.to_string(), def: d.clone() })
-                        .collect();
-                    return Ok(exported(exports, defs));
+                    return Ok(exported(exports, &externals_of(here.a, here.uri, here.text)));
                 }
                 // A package's, where the package has it and nowhere else;
                 // any other where the library path finds it.
@@ -442,15 +522,9 @@ impl Backend {
                     .ok_or_else(|| format!("cannot find library {written}"))?;
                 let text = std::fs::read_to_string(&file).map_err(|_| format!("cannot read library {written}"))?;
                 let uri = Url::from_file_path(file.canonicalize().unwrap_or(file)).map_err(|_| written.clone())?;
-                let other = analyze(&text, &self.builtin_macros);
-                let exports = other.libraries.iter().find(|(n, _)| *n == parts).map(|(_, e)| e.clone()).unwrap_or_default();
-                let dir = uri.to_file_path().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
-                let mut defs: Vec<External> =
-                    other.top_level().map(|d| External { uri: uri.clone(), text: text.clone(), def: d.clone() }).collect();
-                for (name, _) in &other.includes {
-                    defs.extend(included(&dir, name, &self.builtin_macros).unwrap_or_default());
-                }
-                exported(&exports, defs)
+                let found = self.definitions(&uri, &text, reading);
+                let (other, defs) = &*found;
+                other.libraries.iter().find(|(n, _)| *n == parts).map(|(_, exports)| exported(exports, defs)).unwrap_or_default()
             }
         })
     }
@@ -476,7 +550,7 @@ impl Backend {
                 ..Diagnostic::default()
             });
         } else {
-            for (spec, span) in missing {
+            for (spec, span) in missing.into_iter().chain(a.faults.iter().cloned()) {
                 diagnostics.push(Diagnostic {
                     range: range(&text, span),
                     severity: Some(DiagnosticSeverity::ERROR),
@@ -522,18 +596,29 @@ struct Here<'a> {
     a: &'a Analysis,
 }
 
-/// The top-level definitions of an included file (relative to `dir`).
-fn included(dir: &std::path::Path, name: &str, macros: &HashSet<String>) -> Option<Vec<External>> {
+fn directory(uri: &Url) -> PathBuf {
+    uri.to_file_path().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default()
+}
+
+/// An included file (relative to `dir`) and its top-level definitions.
+fn included(dir: &std::path::Path, name: &str, macros: &Macros) -> Option<(Analysis, Vec<External>)> {
     let path = dir.join(name);
     let text = std::fs::read_to_string(&path).ok()?;
     let uri = Url::from_file_path(path.canonicalize().unwrap_or(path)).ok()?;
     let a = analyze(&text, macros);
-    Some(a.top_level().map(|d| External { uri: uri.clone(), text: text.clone(), def: d.clone() }).collect())
+    let defs = externals_of(&a, &uri, &text);
+    Some((a, defs))
+}
+
+/// The top-level definitions of the file `uri`, for others.
+fn externals_of(a: &Analysis, uri: &Url, text: &str) -> Vec<External> {
+    let text: Rc<str> = text.into();
+    a.top_level().map(|d| External { uri: uri.clone(), text: text.clone(), def: d.clone() }).collect()
 }
 
 /// The definitions a library's exports `(inside, outside)` name, by the
 /// names importers see.
-fn exported(exports: &[(String, String)], defs: Vec<External>) -> Vec<External> {
+fn exported(exports: &[(String, String)], defs: &[External]) -> Vec<External> {
     exports
         .iter()
         .filter_map(|(inside, outside)| {
@@ -704,7 +789,11 @@ impl LanguageServer for Backend {
     async fn document_symbol(&self, p: DocumentSymbolParams) -> Result<Option<DocumentSymbolResponse>> {
         let uri = p.text_document.uri;
         let Some(text) = self.text(&uri) else { return Ok(None) };
-        let a = analyze(&text, &self.builtin_macros);
+        // Its imports matter only if it uses a macro that may define names.
+        let mut a = analyze(&text, &self.macros());
+        if a.may_define(&HashSet::new(), |h| self.is_builtin(h)) {
+            a = self.analysis(&uri, &text).0;
+        }
         #[allow(deprecated)]
         let symbols = a
             .top_level()

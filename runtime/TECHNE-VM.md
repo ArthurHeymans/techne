@@ -752,7 +752,9 @@ fully hygienic.
     the VM's reader (`read_syntax`, spans on every datum) and analyses them
     without running anything; what the runtime defines comes from a VM
     with the runtime's libraries (processes, nodes, the editor) installed.
-    It follows `require`, `import` (with import sets) and `include`.
+    It follows `require`, `import` (with import sets) and `include`. A
+    library says what its macro's operands mean with `define-syntax-shape`
+    (`(techne syntax-shape)`), which the server reads as data.
   - nREPL: `techne-node --nrepl PORT` (localhost; writes `.nrepl-port`).
     Standard operations work with generic clients (checked with Rail):
     sessions, `eval` with output streamed while it runs, `load-file`,
@@ -1114,9 +1116,9 @@ Stage 1, workstream A.
   PLAN.md step 15), multiple dispatch, method inline caches for generic
   dispatch. Re-entrant continuations are deliberately absent
   ([R7RS.md](R7RS.md)).
-- Tooling: formatter. The language server does not expand macros it does
-  not know: inside their uses it resolves identifiers but does not report
-  unbound ones, since the macro may bind them.
+- Tooling: formatter. The language server does not expand macros. Inside
+  a use of one without a declared shape it resolves identifiers but does
+  not report unbound ones, since the macro may bind them.
 - Runtime: a startup image once the prelude grows (startup is 4 ms now).
 - General-purpose worlds in separate, OS-confined processes for hostile
   code, beyond the deployment workers of `techne-host`: worlds in one

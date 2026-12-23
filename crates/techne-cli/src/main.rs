@@ -28,7 +28,7 @@ usage: techne [SUBCOMMAND] [ARGS...]
   lock [DIR] [OPTS]        resolve and write techne.lock (--check, --frozen, --update)
   test [ARGS]              run Scheme tests; test --help for options
   check [ARGS]             check Scheme packages and docstrings; check --help for options
-  verify [OPTS] FILE...    prove integer contracts with Lean; verify --help for options
+  verify [OPTS] FILE...    prove theorems and contracts with Lean; verify --help for options
   repl                     a Lisp REPL in this terminal
   tool ROOT [FORM [SESSION]] bounded tools for callers; tool --help to begin
   node [ARGS]              serve the node protocol, or nREPL with --nrepl PORT
