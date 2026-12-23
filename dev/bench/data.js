@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798047417906,
+  "lastUpdate": 1798047419809,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -85621,6 +85621,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor Lisp loaded",
             "value": 116342,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4f4a6e0c18652afecaf286ffb0346680c6ed7ffe",
+          "message": "Merge pull request #535 from ArthurHeymans/lisp/catalog-shapes\n\nlsp: read the shapes of the editor's own macros",
+          "timestamp": "2026-12-23T18:29:55+01:00",
+          "tree_id": "e25fbd739e03ffd65f20ac1de43f4e4c3a80c1e1",
+          "url": "https://github.com/ArthurHeymans/techne/commit/4f4a6e0c18652afecaf286ffb0346680c6ed7ffe"
+        },
+        "date": 1798047419745,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 519174892,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 452436058,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 118749,
             "unit": "data"
           }
         ]
