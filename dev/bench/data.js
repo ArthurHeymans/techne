@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798041532680,
+  "lastUpdate": 1798041534842,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -85268,6 +85268,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 434846046,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 116342,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "6352d990d6522d078d0c5b150fdce8689b3f334a",
+          "message": "Merge pull request #534 from ArthurHeymans/fix/envfs-path\n\ntrusted-process: do not trust names that envfs looks up on PATH",
+          "timestamp": "2026-12-23T16:32:01+01:00",
+          "tree_id": "915affc3877d01bcc2317fe7d450ca8f10dd9f52",
+          "url": "https://github.com/ArthurHeymans/techne/commit/6352d990d6522d078d0c5b150fdce8689b3f334a"
+        },
+        "date": 1798041534732,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 501672923,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 434845113,
             "unit": "instructions"
           },
           {
