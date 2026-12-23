@@ -1,7 +1,7 @@
 ;;; Edit journal recovery choices, base-snapshot diffing, and journal listing.
 ;;; Run by `techne test` in the editor environment.
 
-(import (techne test))
+(import (techne test) (techne path))
 (test-file #:environment (quote editor))
 
 (require "../main.scm")
@@ -13,6 +13,7 @@
 (require "../files.scm")
 (require "../operations.scm")
 (require "../recovery.scm")
+(require "../targets.scm")
 
 (define (write-string-file! path text)
   (call-with-output-file path (lambda (p) (write-string text p))))
@@ -118,3 +119,41 @@
          (write-string-file! journal "TXJOURNL-newer-payload")
          (assert-raises (invoke s (choice-command discard) (choice-arguments discard)))
          (assert-true (file-exists? journal)))))))
+
+(define-test "deleting and pruning journals update their list, and only show it if it was shown"
+  (let* ((state (get-environment-variable "XDG_STATE_HOME"))
+         (journals (string-append (or state "") "/techne/journals"))
+         (s (start-session #f "emacs"))
+         (rows (lambda () (document-string (buffer-document (buffer-named "*journals*"))))))
+    ;; The runner gives a state directory of our own. Never prune another.
+    (assert-equal (path-directory (or state "/")) (get-environment-variable "TMPDIR"))
+    (assert-false (buffer-named "*journals*"))
+    (run-command s 'prune-empty-journals 1)
+    (assert-contains "Pruned" (or (sget s 'message) ""))
+    (assert-false (buffer-named "*journals*"))
+    (unless (file-exists? journals)
+      (unless (file-exists? (path-directory journals)) (create-directory (path-directory journals) #o700))
+      (create-directory journals #o700))
+    (call-with-temporary-directory
+     (lambda (dir)
+       (define (journal! name keep)
+         (let* ((file (string-append dir "/" name ".txt")) (scratch (string-append dir "/" name ".journal"))
+                (to (string-append journals "/" name ".journal")))
+           (write-string-file! file "text\n")
+           (view-edit! (make-view (%open-file-pinned file scratch #f) "user") (list (list 0 0 "new ")) "new")
+           (let ((bytes (%read-file-bytes scratch #f)))
+             (call-with-port (open-binary-output-file to) (lambda (p) (write-bytevector (keep bytes) p))))
+           to))
+       (let ((edited (journal! "edited" (lambda (bytes) bytes))))
+         ;; Only the header of the file, before the first record.
+         (journal! "empty" (lambda (bytes) (bytevector-copy bytes 0 56)))
+         (run-command s 'journals 1)
+         (assert-contains "edited.txt" (rows))
+         (assert-contains "empty.journal" (rows))
+         (run-command s 'prune-empty-journals 1)
+         (assert-contains "edited.txt" (rows))
+         (assert-false (string-contains (rows) "empty.journal"))
+         (run-action! s (find (lambda (a) (eq? (action-name a) 'delete-journal-entry)) (actions-for 'journal))
+                      (target 'journal (dict "journal" edited)))
+         (assert-false (file-exists? edited))
+         (assert-contains "No edit journals" (rows)))))))

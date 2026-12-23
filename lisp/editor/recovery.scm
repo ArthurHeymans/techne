@@ -395,11 +395,11 @@ unlocked journal. \\[prune-empty-journals] removes empty unlocked ones."
         (message! s "Cannot delete an active locked journal")
         (begin
           (delete-journal! jpath)
-          (refresh-views! s)
+          (refresh-view! s "*journals*")
           (message! s (string-append "Deleted journal " (file-name jpath)))))))
 
 (define-command (prune-empty-journals s n)
   "Delete all unlocked edit journals with no unsaved transactions."
   (let ((removed (prune-empty-journals!)))
-    (refresh-views! s)
+    (refresh-view! s "*journals*")
     (message! s (string-append "Pruned " (number->string removed) " empty journal(s)"))))

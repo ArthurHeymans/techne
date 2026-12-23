@@ -489,7 +489,7 @@
       "is_macro": false
     },
     "define-view": {
-      "description": "define-view: macro, @lisp@/editor/views.scm:170\n\nDefine the command NAME showing a view of the rows BODY gives.\nDOC documents it. RET does the default action on a row's target and\n\\[view-refresh] shows the rows again.",
+      "description": "define-view: macro, @lisp@/editor/views.scm:181\n\nDefine the command NAME showing a view of the rows BODY gives.\nDOC documents it. RET does the default action on a row's target and\n\\[view-refresh] shows the rows again.",
       "is_macro": true
     },
     "delete-path-and-buffers!": {
@@ -1669,7 +1669,7 @@
       "is_macro": false
     },
     "pop-to-buffer!": {
-      "description": "(pop-to-buffer! s b)  procedure, @lisp@/editor/views.scm:146\n\nShow the buffer B in a pane of S and focus it, keeping source panes.\nReuse the output pane or open one below, which \\[quit-window] closes.",
+      "description": "(pop-to-buffer! s b)  procedure, @lisp@/editor/views.scm:157\n\nShow the buffer B in a pane of S and focus it, keeping source panes.\nReuse the output pane or open one below, which \\[quit-window] closes.",
       "is_macro": false
     },
     "present!": {

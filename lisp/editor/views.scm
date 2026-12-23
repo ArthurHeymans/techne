@@ -21,7 +21,7 @@
 (require "buffers.scm")
 
 (provide row row? row-columns row-target excerpt present! row-at
-         define-view show-view! view-data view-refresh pop-to-buffer! quit-window)
+         define-view show-view! refresh-view! view-data view-refresh pop-to-buffer! quit-window)
 
 (define-record-type row
   (%row key columns target)
@@ -142,6 +142,17 @@ Its mode is MODE, `rows-mode` or one extending it, keeping DATA."
               (begin (set-buffer-state! old view) (pop-to-buffer! s old))
               (pop-to-buffer! s (make-generated-buffer! name p mode #:state view)))
           (when (null? rows) (message! s "Nothing to show"))))))
+
+(define (refresh-view! s name)
+  "Make the rows of the view NAME again for S, if there is such a view.
+It stays where it is, shown or not."
+  (let* ((b (buffer-named name))
+         (v (and b (buffer-state b)))
+         (rows (and (rows-view? v) ((rows-view-make-rows v) s))))
+    (when rows
+      (set-buffer-state! b (make-rows-view (rows-view-make-rows v)
+                                           (present! (buffer-document b) (labelled rows))
+                                           (rows-view-data v))))))
 
 (define (pop-to-buffer! s b)
   "Show the buffer B in a pane of S and focus it, keeping source panes.
