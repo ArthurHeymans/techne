@@ -73,10 +73,15 @@ fn libraries_includes_and_runtime_procedures() {
 (define-library (here) (export f) (import (scheme base)) (begin (define (f) "Return 1." 1)))
 (import (rename (here) (f g)))
 (list (t:twice t:shown) (g) (process-spawn "true" '()) (make-document "x") (tcp-connect "localhost" 1) nowhere)
-(define-command (hello s n) "Hello." (message! s "hi"))"#;
+(define-command (hello s n) "Hello." (message! s "hi" unknown)) (hello #f 1)
+(define-command (pick s a) "Pick A." #:arguments (list s) (list a))"#;
     let reply = diagnostics(&main, text);
     let messages: Vec<&str> = reply.split("\"message\":\"").skip(1).map(|m| m.split('"').next().unwrap()).collect();
-    assert_eq!(messages, ["cannot find library (no such)", "unbound identifier: nowhere"], "{reply}");
+    assert_eq!(
+        messages,
+        ["cannot find library (no such)", "unbound identifier: nowhere", "unbound identifier: unknown", "unbound identifier: s"],
+        "{reply}"
+    );
 }
 
 /// A library's own defining form, and a file that only sees what it defined.
@@ -114,6 +119,19 @@ fn a_macro_with_a_declared_shape_defines_across_files() {
     assert_eq!(messages, ["unbound identifier: nowhere"], "{reply}");
     let reply = diagnostics(&dir.join("used.scm"), used);
     assert!(reply.contains("\"diagnostics\":[]"), "{reply}");
+    // A part of a file sees what that file imports, defines and includes.
+    std::fs::write(dir.join("whole-file.scm"), "(import (acme form)) (define outer 1) (include \"part.scm\" \"other-part.scm\")").unwrap();
+    std::fs::create_dir_all(dir.join("below")).unwrap();
+    std::fs::write(dir.join("other-part.scm"), "(include \"below/deep.scm\")").unwrap();
+    std::fs::write(dir.join("below/deep.scm"), "(define sibling 2) (list outer nowhere)").unwrap();
+    let part = "(define-twice (inner x) \"Use X.\" (list x outer sibling nowhere)) (inner 1) (include \"part-of-part.scm\")";
+    std::fs::write(dir.join("part.scm"), part).unwrap();
+    std::fs::write(dir.join("part-of-part.scm"), "(list outer inner nowhere)").unwrap();
+    for name in ["part.scm", "part-of-part.scm", "below/deep.scm"] {
+        let reply = diagnostics(&dir.join(name), &std::fs::read_to_string(dir.join(name)).unwrap());
+        let messages: Vec<&str> = reply.split("\"message\":\"").skip(1).map(|m| m.split('"').next().unwrap()).collect();
+        assert_eq!(messages, ["unbound identifier: nowhere"], "{name}: {reply}");
+    }
     // A file's own macro of that name replaces the imported one, in the
     // file and in what it includes, wherever of the two it is defined.
     let own = "(define-syntax define-twice (syntax-rules () ((_ x ...) (begin))))";
@@ -309,6 +327,9 @@ fn missing_unreadable_and_invalid_catalogs_fail_clearly() {
     failed("cannot read runtime catalog");
     std::fs::write(&catalog, "not JSON").unwrap();
     failed("invalid runtime catalog");
+    let bad = r#"{"bindings": {"m": {"description": "", "is_macro": true, "shape": "(define-syntax-shape m (_ x) (bind (y) x))"}}, "root_names": []}"#;
+    std::fs::write(&catalog, bad).unwrap();
+    failed("Expected a variable of the pattern");
     std::fs::remove_file(&catalog).unwrap();
     std::fs::create_dir(&catalog).unwrap();
     failed("cannot read runtime catalog");

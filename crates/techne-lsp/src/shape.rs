@@ -16,13 +16,29 @@ use techne_vm::reader::{Sexp, Syntax, SyntaxKind, symbol_name};
 
 use crate::analysis::{Span, head, ident, list};
 
+#[derive(Debug, PartialEq, Eq)]
+enum Word {
+    Symbol(String),
+    Keyword(String),
+}
+
+impl Word {
+    fn of(form: &Syntax) -> Option<Self> {
+        match &form.kind {
+            SyntaxKind::Atom(Sexp::Sym(s)) => Some(Self::Symbol(symbol_name(*s).to_string())),
+            SyntaxKind::Atom(Sexp::Keyword(k)) => Some(Self::Keyword(symbol_name(*k).to_string())),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 enum Pattern {
     Ignored,
     /// A variable, by the number of its place in the shape.
     Var(usize),
     /// A quoted symbol or a keyword, as written in the use.
-    Word(Sexp),
+    Word(Word),
     List(Operands),
 }
 
@@ -218,9 +234,9 @@ impl Shape {
         match &p.kind {
             SyntaxKind::Atom(Sexp::Sym(s)) if &*symbol_name(*s) == "_" => Ok(Pattern::Ignored),
             SyntaxKind::Atom(Sexp::Sym(s)) => Ok(Pattern::Var(self.place(symbol_name(*s).to_string(), within))),
-            SyntaxKind::Atom(k @ Sexp::Keyword(_)) => Ok(Pattern::Word(k.clone())),
-            SyntaxKind::List(items, None) if head(items).as_deref() == Some("quote") => match items.get(1).map(|w| &w.kind) {
-                Some(SyntaxKind::Atom(w @ Sexp::Sym(_))) => Ok(Pattern::Word(w.clone())),
+            SyntaxKind::Atom(Sexp::Keyword(k)) => Ok(Pattern::Word(Word::Keyword(symbol_name(*k).to_string()))),
+            SyntaxKind::List(items, None) if head(items).as_deref() == Some("quote") => match items.get(1).and_then(Word::of) {
+                Some(word @ Word::Symbol(_)) => Ok(Pattern::Word(word)),
                 _ => Err(("Expected a quoted symbol".into(), p.span)),
             },
             SyntaxKind::List(items, tail) => Ok(Pattern::List(self.operands(items, tail.as_deref(), within)?)),
@@ -292,7 +308,7 @@ fn needed(items: &[Item]) -> usize {
 }
 
 /// The word that starts `item`, if one must.
-fn first_word(item: &Item) -> Option<&Sexp> {
+fn first_word(item: &Item) -> Option<&Word> {
     match item {
         Item::One(Pattern::Word(w)) => Some(w),
         Item::Optional(group) => first_word(group.first()?),
@@ -300,22 +316,33 @@ fn first_word(item: &Item) -> Option<&Sexp> {
     }
 }
 
-fn is_word(form: &Syntax, word: &Sexp) -> bool {
-    match (&form.kind, word) {
-        (SyntaxKind::Atom(Sexp::Sym(a)), Sexp::Sym(b)) | (SyntaxKind::Atom(Sexp::Keyword(a)), Sexp::Keyword(b)) => a == b,
-        _ => false,
-    }
+fn is_word(form: &Syntax, word: &Word) -> bool {
+    Word::of(form).as_ref() == Some(word)
 }
 
 /// Match `items` with the start of `input`. Return the rest of it, and
 /// whether it had something for every item that needs it.
 fn sequence<'a>(items: &[Item], mut input: &'a [Syntax], m: &mut Match<'a>) -> Option<(&'a [Syntax], bool)> {
     let mut complete = true;
-    for (i, item) in items.iter().enumerate() {
-        let later = &items[i + 1..];
+    let mut i = 0;
+    while let Some(item) = items.get(i) {
+        // Neighbouring options that start with a keyword come in any order.
+        let options: Vec<&[Item]> = items[i..].iter().map_while(keyword_option).collect();
+        i += options.len().max(1);
+        let later = &items[i..];
         // A word that comes later in the pattern is not an operand here.
         let is_later = |form: &Syntax| later.iter().filter_map(first_word).any(|w| is_word(form, w));
         match item {
+            _ if !options.is_empty() => {
+                let mut left = options;
+                while !input.is_empty()
+                    && let Some((n, (rest, whole))) = left.iter().enumerate().find_map(|(n, group)| Some((n, attempt(group, input, m)?)))
+                {
+                    input = rest;
+                    complete &= whole;
+                    left.remove(n);
+                }
+            }
             Item::One(p) => {
                 let Some((first, rest)) = input.split_first() else { return Some((input, false)) };
                 complete &= single(p, first, m)?;
@@ -344,25 +371,37 @@ fn sequence<'a>(items: &[Item], mut input: &'a [Syntax], m: &mut Match<'a>) -> O
                 // Only a word tells such a group from a later operand. If
                 // both would not fit, the later one is there.
                 let absent = input.len() < needed(group) + needed(later) || input.first().is_some_and(is_later);
-                if first_word(item).is_none() && absent {
+                if input.is_empty() || first_word(item).is_none() && absent {
                     continue;
                 }
-                let mark = (m.runs.len(), m.headers.len(), m.repeats.len());
-                match sequence(group, input, m) {
-                    Some((rest, whole)) if !input.is_empty() => {
-                        input = rest;
-                        complete &= whole;
-                    }
-                    _ => {
-                        m.runs.truncate(mark.0);
-                        m.headers.truncate(mark.1);
-                        m.repeats.truncate(mark.2);
-                    }
+                if let Some((rest, whole)) = attempt(group, input, m) {
+                    input = rest;
+                    complete &= whole;
                 }
             }
         }
     }
     Some((input, complete))
+}
+
+/// The operands of an option that a keyword starts.
+fn keyword_option(item: &Item) -> Option<&[Item]> {
+    match item {
+        Item::Optional(group) if matches!(first_word(item), Some(Word::Keyword(_))) => Some(group),
+        _ => None,
+    }
+}
+
+/// Match a group as `sequence` does, or leave `m` as it was.
+fn attempt<'a>(group: &[Item], input: &'a [Syntax], m: &mut Match<'a>) -> Option<(&'a [Syntax], bool)> {
+    let mark = (m.runs.len(), m.headers.len(), m.repeats.len());
+    let found = sequence(group, input, m);
+    if found.is_none() {
+        m.runs.truncate(mark.0);
+        m.headers.truncate(mark.1);
+        m.repeats.truncate(mark.2);
+    }
+    found
 }
 
 /// Match one form. None: it does not fit. Some(false): it ends early.

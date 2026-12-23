@@ -16,11 +16,12 @@ use std::rc::Rc;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
 use analysis::{Analysis, Def, DefKind, Macros, Span, analyze, checkdoc, head, ident, library_name, list, redefine, string_lit, unbound};
-use techne_vm::reader::Syntax;
+use shape::Shape;
+use techne_vm::reader::{Syntax, read_syntax};
 use tower_lsp::{Client, LanguageServer, LspService, Server, jsonrpc::Result, lsp_types::*};
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -103,7 +104,7 @@ fn is_inside_store(path: &Path) -> bool {
 /// `(package ...)` form elements if valid.
 fn read_manifest_forms(dir: &Path) -> Option<Vec<Syntax>> {
     let text = std::fs::read_to_string(dir.join("techne-package.scm")).ok()?;
-    let forms = techne_vm::reader::read_syntax(&text).ok()?;
+    let forms = read_syntax(&text).ok()?;
     let manifest = list(forms.first()?)?;
     if head(manifest).as_deref() != Some("package") {
         return None;
@@ -157,7 +158,7 @@ fn find_project_root(dir: &Path, pkg_root: &Path, workspace_roots: &[PathBuf]) -
 /// reading the lockfile as pure data without evaluating anything.
 fn locked_package_dir(lock_root: &Path, workspace_roots: &[PathBuf], owner: &str, pkg: &str) -> Option<PathBuf> {
     let text = std::fs::read_to_string(lock_root.join("techne.lock")).ok()?;
-    let forms = techne_vm::reader::read_syntax(&text).ok()?;
+    let forms = read_syntax(&text).ok()?;
     let lock = list(forms.first()?)?;
     if head(lock).as_deref() != Some("lock") {
         return None;
@@ -330,7 +331,7 @@ struct Backend {
     workspace_roots: Mutex<Vec<PathBuf>>,
     builtins: HashMap<String, String>,
     /// The runtime's macros (from `builtins`).
-    builtin_macros: HashSet<String>,
+    builtin_macros: Macros,
     /// Every name the runtime defines, internal ones included: not unbound.
     runtime_names: HashSet<String>,
 }
@@ -348,7 +349,53 @@ impl Backend {
     /// requires (their macros taken into account) and the requires that
     /// were not found.
     fn analysis(&self, uri: &Url, text: &str) -> (Analysis, Vec<External>, Vec<(String, Span)>) {
-        self.analysis_within(uri, text, &mut Reading { within: vec![uri.clone()], ..Reading::default() })
+        self.analysis_in_place(uri, text, &mut Reading::default())
+    }
+
+    fn analysis_in_place(&self, uri: &Url, text: &str, reading: &mut Reading) -> (Analysis, Vec<External>, Vec<(String, Span)>) {
+        reading.within.push(uri.clone());
+        let (a, mut externals, missing) = self.analysis_within(uri, text, reading);
+        // A part of another file uses what that file defines and imports.
+        let part = a.error.is_none() && a.imports.is_empty() && a.requires.is_empty() && a.libraries.is_empty();
+        let Some((outer, outer_text)) = part.then(|| self.includer(uri)).flatten() else { return (a, externals, missing) };
+        // Which may be a part itself.
+        if reading.within.contains(&outer) {
+            return (a, externals, missing);
+        }
+        let (whole, more, _) = self.analysis_in_place(&outer, &outer_text, reading);
+        externals.extend(externals_of(&whole, &outer, &outer_text));
+        // This file as the outer one names it, perhaps through a link.
+        let own = canonical(uri);
+        let files: HashSet<Url> = more.iter().map(|e| e.uri.clone()).collect();
+        let same: HashSet<Url> = files.into_iter().filter(|file| file == uri || canonical(file) == own).collect();
+        externals.extend(more.into_iter().filter(|e| !same.contains(&e.uri)));
+        let mut macros = self.macros();
+        redefine(&mut macros, externals.iter().map(|e| &e.def));
+        (analyze(text, &macros), externals, missing)
+    }
+
+    /// The file that includes this one, from its directory or the one above.
+    fn includer(&self, uri: &Url) -> Option<(Url, String)> {
+        let path = uri.to_file_path().ok()?;
+        let own = path.canonicalize().ok()?;
+        let name = format!("{}\"", path.file_name()?.to_str()?);
+        let includes_it = |outer: &Path, text: &str| {
+            let a = analyze(text, &Macros::new());
+            a.includes.iter().any(|(file, _)| outer.parent().is_some_and(|dir| dir.join(file).canonicalize().is_ok_and(|p| p == own)))
+        };
+        for dir in path.ancestors().skip(1).take(2) {
+            let mut files: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.filter_map(|e| Some(e.ok()?.path())).collect();
+            files.sort();
+            for file in files.into_iter().filter(|f| f.extension().is_some_and(|e| e == "scm" || e == "sld")) {
+                let Ok(outer) = Url::from_file_path(&file) else { continue };
+                let Some(text) = self.text(&outer).or_else(|| std::fs::read_to_string(&file).ok()) else { continue };
+                // Most files do not even mention it.
+                if text.contains("(include") && text.contains(&name) && includes_it(&file, &text) {
+                    return Some((outer, text));
+                }
+            }
+        }
+        None
     }
 
     fn analysis_within(&self, uri: &Url, text: &str, reading: &mut Reading) -> (Analysis, Vec<External>, Vec<(String, Span)>) {
@@ -370,7 +417,7 @@ impl Backend {
 
     /// The macros that every file can use.
     fn macros(&self) -> Macros {
-        self.builtin_macros.iter().map(|name| (name.clone(), None)).collect()
+        self.builtin_macros.clone()
     }
 
     /// Whether every file knows what `head` means, or it is not a macro.
@@ -596,17 +643,37 @@ struct Here<'a> {
     a: &'a Analysis,
 }
 
+/// The shape that the text of a `define-syntax-shape` form declares.
+fn declared_shape(text: &str) -> std::result::Result<Arc<Shape>, String> {
+    let forms = read_syntax(text).map_err(|e| e.message)?;
+    let form = forms.first().ok_or("expected a form")?;
+    Shape::declared(list(form).unwrap_or(&[]), form.span).map(|(_, shape)| Arc::new(shape)).map_err(|(message, _)| message)
+}
+
+fn canonical(uri: &Url) -> Option<PathBuf> {
+    uri.to_file_path().ok()?.canonicalize().ok()
+}
+
 fn directory(uri: &Url) -> PathBuf {
     uri.to_file_path().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default()
 }
 
-/// An included file (relative to `dir`) and its top-level definitions.
+/// An included file (relative to `dir`), and the top-level definitions in it
+/// and in those it includes.
 fn included(dir: &std::path::Path, name: &str, macros: &Macros) -> Option<(Analysis, Vec<External>)> {
+    included_within(dir, name, macros, 8)
+}
+
+fn included_within(dir: &std::path::Path, name: &str, macros: &Macros, levels: usize) -> Option<(Analysis, Vec<External>)> {
     let path = dir.join(name);
     let text = std::fs::read_to_string(&path).ok()?;
     let uri = Url::from_file_path(path.canonicalize().unwrap_or(path)).ok()?;
     let a = analyze(&text, macros);
-    let defs = externals_of(&a, &uri, &text);
+    let mut defs = externals_of(&a, &uri, &text);
+    if levels > 0 {
+        let inner = a.includes.iter().filter_map(|(name, _)| included_within(&directory(&uri), name, macros, levels - 1));
+        defs.extend(inner.flat_map(|(_, defs)| defs));
+    }
     Some((a, defs))
 }
 
@@ -828,6 +895,14 @@ struct Catalog {
 struct Binding {
     description: String,
     is_macro: bool,
+    /// Its `define-syntax-shape` form, if its file has one.
+    #[serde(default, deserialize_with = "shape_from_text")]
+    shape: Option<Arc<Shape>>,
+}
+
+fn shape_from_text<'de, D: serde::Deserializer<'de>>(text: D) -> std::result::Result<Option<Arc<Shape>>, D::Error> {
+    let text = <String as serde::Deserialize>::deserialize(text)?;
+    declared_shape(&text).map(Some).map_err(serde::de::Error::custom)
 }
 
 fn read_catalog(path: &Path) -> std::result::Result<Catalog, String> {
@@ -878,13 +953,13 @@ async fn serve(catalog: Catalog) {
     let mut builtins = builtin_descriptions(&mut vm);
     let mut runtime_names: HashSet<String> = vm.root_names().iter().map(|n| n.to_string()).collect();
     drop(vm);
-    // The hosts' macros: the analysis does not know their shapes, so it
-    // does not report names inside their uses. The plain language's are
-    // understood by the analysis, or checked as calls.
-    let mut builtin_macros = HashSet::new();
+    // The hosts' macros: the analysis does not report names inside uses of
+    // one without a shape. The plain language's are understood by the
+    // analysis, or checked as calls.
+    let mut builtin_macros = Macros::new();
     for (name, binding) in catalog.bindings {
         if binding.is_macro {
-            builtin_macros.insert(name.clone());
+            builtin_macros.insert(name.clone(), binding.shape);
         }
         builtins.insert(name, binding.description);
     }

@@ -143,7 +143,7 @@ documentation with warnings denied and checks spelling with `typos`.
 
 The language server reads `lisp/runtime-catalog.json` for the names,
 descriptions and macros the node, network and editor libraries add to
-the plain language.
+the plain language, with the shapes that the macros' files declare.
 It does not link those hosts or run their code. The editor tests check
 that the committed catalog agrees with a VM with those libraries and
 `editor/api.scm` loaded. After changing that interface, refresh it with:
