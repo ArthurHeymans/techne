@@ -315,9 +315,91 @@
           (check "untrusted PATH direnv never executed" #f (file-exists? hijack-marker))
           (check "untrusted PATH direnv & bogus delta rejected; credentials fail closed"
                  "(#f #f #f #t #t #t #t #t #t)" out)))
+      ;; envfs (NixOS) looks a name in /usr/bin up on the PATH that the
+      ;; asking process started with. Elsewhere this passes trivially.
+      (let ((planted-ran (string-append tmp "/planted-ran"))
+            (probe-planted (string-append tmp "/probe-planted.scm")))
+        (make-script (string-append evil-bin "/direnv")
+                     (string-append "#!/bin/sh\n: > " planted-ran "\necho '{\"DIRENV_DIR\":null}'\n"))
+        (make-script (string-append evil-bin "/planted-helper") "#!/bin/sh\necho TROJAN\n")
+        (write-text probe-planted
+          (string-append
+           "(import (techne) (techne trusted-process))\n"
+           "(write (map (lambda (p) (resolve-trusted-program p #:strict-baseline #f))\n"
+           "            (list \"planted-helper\" \"/usr/bin/planted-helper\" \"" tmp "/linked-helper\")))\n"))
+        ;; A trusted link may lead there too.
+        (call-with-process "ln" (list "-s" "/usr/bin/planted-helper" (string-append tmp "/linked-helper")) process-wait)
+        (let ((out (call-with-process techne-bin (list "run" probe-planted)
+                     (lambda (p)
+                       (let ((s (process-read-all p 'stdout)))
+                         (process-wait p)
+                         (string-trim s)))
+                     ;; A user without a profile, so that direnv is looked
+                     ;; for in the system directories.
+                     #:environment (list (cons "DIRENV_DIR" (string-append "-" dirty-proj))
+                                         (cons "DIRENV_DIFF" "bogus")
+                                         (cons "USER" "techne-no-such-user")
+                                         (cons "PATH" (string-append evil-bin ":/usr/bin:/bin")))
+                     #:stdin 'null)))
+          (check "direnv planted on PATH is not found through /usr/bin" #f (file-exists? planted-ran))
+          (check "nor is a helper, by name, by path or by a link" "(#f #f #f)" out))
+        ;; direnv writes an absolute path here. PATH is no better if not.
+        (let ((out (call-with-process techne-bin (list "run" probe-planted)
+                     (lambda (p) (let ((s (process-read-all p 'stdout))) (process-wait p) (string-trim s)))
+                     #:environment (list (cons "DIRENV_DIR" "-odd") (cons "DIRENV_DIFF" "bogus")
+                                         (cons "USER" "techne-no-such-user")
+                                         (cons "PATH" (string-append evil-bin ":/usr/bin:/bin")))
+                     #:stdin 'null)))
+          (check "nor with an odd DIRENV_DIR" "(#f #f #f)" out)))
+      ;; The rule itself, on any system: SERVED stands for an envfs mount.
+      (let ((served (string-append tmp "/served")) (links (string-append tmp "/links")))
+        (define (link! target name)
+          (call-with-process "ln" (list "-s" target (string-append links "/" name)) process-wait))
+        (create-directory served #o700)
+        (create-directory (string-append served "/dir") #o700)
+        (create-directory links #o700)
+        (make-script (string-append served "/tool") "#!/bin/sh\n")
+        (make-script (string-append served "/dir/tool") "#!/bin/sh\n")
+        (make-script (string-append links "/own") "#!/bin/sh\n")
+        (link! (string-append served "/tool") "absolute")
+        (link! "../served/tool" "relative")
+        (link! "relative" "chain")
+        (link! served "directory")
+        (link! (string-append served "/dir") "inside")
+        (link! "loop" "loop")
+        (link! "own" "harmless")
+        ;; A name that is not UTF-8, which only the kernel can follow.
+        (call-with-process "sh" (list "-c" "ln -s \"$(printf '../served/\\377')\" \"$0/bytes\"" links) process-wait)
+        ;; We read that name as another, which is a harmless directory here.
+        (call-with-process "sh" (list "-c" "cd \"$0\" && b=$(printf '\\377') && ln -s ../served \"$b\" && ln -s \"$b/tool\" lossy" links) process-wait)
+        (create-directory (string-append links "/\xFFFD;") #o700)
+        (make-script (string-append links "/\xFFFD;/tool") "#!/bin/sh\n")
+        (check "a path through envfs is refused, however it gets there" '()
+               (filter (lambda (path) (not (passes-through? (string-append tmp path) (list (file-truename served)))))
+                       '("/served/tool" "/served//tool" "/links/../served/tool" "/served/dir/tool" "/links/absolute" "/links/relative"
+                         "/links/chain" "/links/directory/tool" "/links/inside/tool" "/links/loop" "/links/bytes" "/links/lossy" "/links/missing")))
+        (check "and no other" '(#f #f #f)
+               (list (passes-through? (string-append tmp "/links/own") (list (file-truename served)))
+                     (passes-through? (string-append tmp "/links/harmless") (list (file-truename served)))
+                     (passes-through? (string-append tmp "/links/loop") '()))))
+      (check "envfs is expected if the mounts cannot be read" '("/usr/bin" "/bin") (envfs-mount-points #f))
+      (check "a mount whose name is not UTF-8 hides no other" '("/usr/bin")
+             (envfs-mount-points
+              (bytevector-append (string->utf8 "88 41 0:60 / /tmp/m") (bytevector 255) (string->utf8 " rw shared:90 - tmpfs none rw\n")
+                                 (string->utf8 "53 41 0:48 / /usr/bin ro shared:89 - fuse envfs ro\n"))))
+      ;; Lines of /proc/self/mountinfo on NixOS.
+      (check "envfs mounts are recognized" '("/usr/bin" "/bin" "/tmp/review-envfs2/root/my dir")
+             (envfs-mount-points
+              (string->utf8 (string-append
+               "41 2 0:37 / / rw,relatime shared:1 - btrfs /dev/nvme0n1p2 rw,ssd\n"
+               "53 41 0:48 / /usr/bin ro,nosuid,nodev,relatime shared:89 - fuse envfs ro,user_id=0,group_id=0,default_permissions,allow_other\n"
+               "56 41 0:48 / /bin ro,nosuid,nodev,relatime shared:89 - fuse envfs ro,user_id=0,group_id=0,default_permissions,allow_other\n"
+               "347 346 0:48 / /tmp/review-envfs2/root/my\\040dir ro,nosuid,nodev,relatime - fuse envfs ro,user_id=0,group_id=0,default_permissions,allow_other\n"))))
       (let ((trojan-helper (string-append evil-bin "/trojan-cred-helper"))
             (child-probe (string-append tmp "/child-path-probe")))
         (make-script trojan-helper "#!/bin/sh\necho TROJAN\n")
+        ;; envfs would also give a trusted script this for /bin/sh.
+        (make-script (string-append evil-bin "/sh") (string-append "#!" techne-bin "\n"))
         (make-script child-probe "#!/bin/sh\nprintf '%s' \"${PATH:-}\"\n")
         (write-text probe-scrub
           (string-append
@@ -337,7 +419,8 @@
            "       (baseline-path (trusted-baseline-path))\n"
            "       (env-path-after (trusted-environment-variable \"PATH\"))\n"
            "       (child-res (run-trusted-tool \"" child-probe "\" '())))\n"
-           "  (write (list clean? resolved-trojan baseline-path env-path-after (cadr child-res))))\n"))
+           "  (write (list clean? resolved-trojan (string? (resolve-trusted-program \"env\"))\n"
+           "               baseline-path env-path-after (cadr child-res))))\n"))
         (let ((out (call-with-process techne-bin (list "run" probe-scrub)
                      (lambda (p)
                        (let ((s (process-read-all p 'stdout)))
@@ -348,8 +431,17 @@
                                          (cons "DIRENV_CONFIG" "/tmp/evil-direnv-cfg")
                                          (cons "PATH" (string-append evil-bin ":/usr/bin:/bin")))
                      #:stdin 'null)))
-          (check "cleanup omitting PATH & mutating baseline readers keeps resolver & child on safe PATH"
-                 "(#t #f \"/usr/bin:/bin\" \"/usr/bin:/bin\" \"/usr/bin:/bin\")" out)
+          ;; The safe PATH has more directories where envfs serves /usr/bin.
+          (let ((found (read (open-input-string out))))
+            (check "cleanup omitting PATH & mutating baseline readers keeps resolver on safe PATH, with system tools"
+                   '(#t #f #t) (take found 3))
+            (check "and the child, without the inherited directory" '(#t #t #f)
+                   (let ((path (list-ref found 3))
+                         (envfs? (and (file-exists? "/proc/self/mountinfo")
+                                      (string-contains (file->string "/proc/self/mountinfo") " envfs "))))
+                     (list (every (lambda (p) (equal? p path)) (drop found 3))
+                           (if envfs? (string-suffix? "/usr/bin:/bin" path) (string=? "/usr/bin:/bin" path))
+                           (and (string-contains path evil-bin) #t)))))
           (check "cleanup direnv launched with scrubbed LD_PRELOAD, DIRENV_CONFIG, and PATH"
                  "LD_PRELOAD=|DIRENV_CONFIG=/dev/null|PATH=/usr/bin:/bin"
                  (file->string env-dump)))))))

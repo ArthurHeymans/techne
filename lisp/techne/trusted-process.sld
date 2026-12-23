@@ -12,7 +12,7 @@
   (export executable-file?
           trusted-baseline-environment trusted-baseline-clean? trusted-baseline-path
           trusted-environment-variable
-          resolve-trusted-program set-trusted-direnv-program-hook!
+          resolve-trusted-program set-trusted-direnv-program-hook! envfs-mount-points passes-through?
           trusted-home expand-trusted-home trusted-cwd
           run-bounded-process run-trusted-tool run-trusted-tool-bytes)
   (import (techne) (techne path) (techne task) (techne trusted-process params))

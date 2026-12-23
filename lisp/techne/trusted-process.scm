@@ -43,12 +43,86 @@
            (string-split (or path-str "") ":"))
    ":"))
 
+;; envfs, which NixOS can mount on /usr/bin and /bin, looks a name up on the
+;; PATH that the asking process started with. No fixed list of directories
+;; is safe from that PATH there, whatever PATH we pass on ourselves. Where
+;; we cannot tell, expect the worst.
+(define (envfs-mount-points mountinfo)
+  "Return the directories where envfs is mounted.
+MOUNTINFO is the bytes of the file, as in proc(5), or #f if it could not
+be read. We then expect envfs where NixOS has it."
+  ;; Spaces and such are octal, as in \\040.
+  (define (unescape name)
+    (let loop ((cs (string->list name)) (bytes '()))
+      (match cs
+        ['() (let ((bytes (apply bytevector (reverse bytes)))) (guard (e (#t name)) (utf8->string bytes)))]
+        [(list #\\ a b c rest ...) (loop rest (cons (string->number (string a b c) 8) bytes))]
+        [(cons c rest) (loop rest (cons (char->integer c) bytes))])))
+  ;; One character for each byte: names need not be UTF-8.
+  (define (text bytes)
+    (list->string (map (lambda (i) (integer->char (bytevector-u8-ref bytes i))) (iota (bytevector-length bytes)))))
+  (if (not mountinfo) '("/usr/bin" "/bin")
+      (filter-map
+       (lambda (line)
+         (let ((end (string-contains line " - ")))
+           (and end
+                (let ((mount (string-split (substring line 0 end) " "))
+                      (source (string-split (substring line (+ end 3) (string-length line)) " ")))
+                  (and (> (length mount) 4) (> (length source) 1)
+                       (or (string=? (car source) "fuse.envfs")
+                           (and (string=? (car source) "fuse") (string=? (cadr source) "envfs")))
+                       (unescape (list-ref mount 4)))))))
+       (string-split (text mountinfo) "\n"))))
+
+(define (read-bytes path)
+  "Return the bytes of the file PATH, or #f if it cannot be read."
+  (guard (e (#t #f))
+    (call-with-port (open-binary-input-file path)
+      (lambda (port)
+        (let loop ((parts '()))
+          (let ((part (read-bytevector 65536 port)))
+            (if (eof-object? part)
+                (apply bytevector-append (reverse parts))
+                (loop (cons part parts)))))))))
+
+(define (current-envfs-mounts)
+  (cond-expand
+    (linux (envfs-mount-points (read-bytes "/proc/self/mountinfo")))
+    (else '())))
+
+(define (passes-through? path mounts)
+  "Return #t if looking up the absolute PATH may use a directory in MOUNTS.
+Follow each part of it as the kernel does. Return #t too if a part is
+missing or cannot be read."
+  (and (pair? mounts)
+       (let loop ((dir "/") (parts (string-split path "/")) (links 40))
+         (match parts
+           ['() #f]
+           [(cons (or "" ".") rest) (loop dir rest links)]
+           [(cons ".." rest) (loop (path-directory dir) rest links)]
+           [(cons name rest)
+            (let* ((next (path-join dir name)) (attrs (guard (e (#t #f)) (file-attributes next))))
+              (cond ((or (not attrs) (zero? links) (any (lambda (mount) (path-under-dir? dir mount)) mounts)) #t)
+                    ((not (eq? (car attrs) 'symlink)) (loop next rest links))
+                    (else
+                     (let ((target (list-ref attrs 4)))
+                       ;; U+FFFD may stand for bytes that are not UTF-8. The
+                       ;; kernel then follows another name than we would.
+                       (or (string-contains target "\xFFFD;")
+                           (loop (if (string-prefix? "/" target) "/" dir)
+                                 (append (string-split target "/") rest) (- links 1)))))))]))))
+
+(define (inherited-path-untrusted?)
+  (let ((dir (get-environment-variable "DIRENV_DIR")))
+    (and (string? dir) (> (string-length dir) 0))))
+
 (define (resolve-safe-executable path dirty-root)
   (and (string? path)
        (> (string-length path) 0)
        (string-prefix? "/" path)
        (or (not dirty-root)
            (not (path-under-dir? path dirty-root)))
+       (not (and (inherited-path-untrusted?) (passes-through? path (current-envfs-mounts))))
        (let* ((real (guard (e (#t #f)) (file-truename path)))
               (attrs (and real (guard (e (#t #f)) (file-attributes real)))))
          (and real
@@ -95,7 +169,7 @@
 (define (trusted-system-bin-dirs)
   (let ((user (get-environment-variable "USER")))
     (append
-     (list "/run/current-system/sw/bin")
+     (list "/run/wrappers/bin" "/run/current-system/sw/bin")
      (if (safe-username? user)
          (list (string-append "/etc/profiles/per-user/" user "/bin"))
          '())
@@ -104,6 +178,14 @@
            "/usr/bin"
            "/bin"
            "/opt/homebrew/bin"))))
+
+;; Where to look for programs when direnv does not say what PATH was. With
+;; envfs, /usr/bin has only what our inherited PATH leads to.
+(define (default-safe-path)
+  (string-join
+   (if (null? (current-envfs-mounts)) '("/usr/bin" "/bin")
+       (filter (lambda (dir) (guard (e (#t #f)) (file-attributes dir))) (trusted-system-bin-dirs)))
+   ":"))
 
 (define (resolve-cleanup-executable prog dirty-root)
   (cond ((not (and (string? prog) (> (string-length prog) 0))) #f)
@@ -114,6 +196,22 @@
          (find-executable-in-path prog
                                   (string-join (trusted-system-bin-dirs) ":")
                                   dirty-root))))
+
+;; The kernel looks up the interpreter of a script, such as /bin/sh, before
+;; the script has its environment. envfs then sees our inherited PATH. Let
+;; `env` start it instead: that process has the clean PATH already.
+(define (command-with-clean-path program args)
+  "Return the command, as a list, that runs PROGRAM with ARGS."
+  (define (script?)
+    (let ((start (guard (e (#t #f)) (call-with-port (open-binary-input-file program) (lambda (port) (read-bytevector 2 port))))))
+      (or (not start) (equal? start (string->utf8 "#!")))))
+  (if (or (not (inherited-path-untrusted?)) (null? (current-envfs-mounts)) (not (script?)))
+      (cons program args)
+      (let ((env (resolve-cleanup-executable "env" (startup-dirty-root))))
+        (unless env (error "trusted-process: no env to run a script with a clean PATH" program))
+        (when (string-contains program "=")
+          (error "trusted-process: env cannot run a script with = in its path" program))
+        (cons env (cons program args)))))
 
 (define (drain-stream-keeping p stream keep)
   (let loop ((chunks '()) (kept 0) (truncated? #f))
@@ -195,7 +293,8 @@ is true. Returns `(ok STATUS STDOUT STDERR-HEAD)`, `(timeout)`,
               (#t (list 'error (if (error-object? e)
                                    (error-object-message e)
                                    "process execution failed"))))
-      (call-with-process program args
+      (define command (command-with-clean-path program args))
+      (call-with-process (car command) (cdr command)
         (lambda (p)
           (let ((err-task (spawn
                            (lambda ()
@@ -278,7 +377,8 @@ is true. Returns `(ok STATUS STDOUT STDERR-HEAD)`, `(timeout)`,
   (with-tool-timeout
    timeout-ms label
    (lambda ()
-     (call-with-process program args
+     (define command (command-with-clean-path program args))
+     (call-with-process (car command) (cdr command)
        (lambda (p)
          (let ((write-task
                 (and stdin-data
@@ -449,7 +549,7 @@ is true. Returns `(ok STATUS STDOUT STDERR-HEAD)`, `(timeout)`,
               ;; back to the inherited dirty PATH, and sanitize any PATH
               ;; restored by `unloaded`.
               (let* ((merged (append %cleanup-baseline-prefix unloaded))
-                     (raw-path (env-lookup-last merged "PATH" "/usr/bin:/bin"))
+                     (raw-path (env-lookup-last unloaded "PATH" (default-safe-path)))
                      (clean-path (if (string? raw-path)
                                      (filter-safe-path raw-path dirty-root)
                                      #f)))
@@ -513,7 +613,11 @@ empty, relative, or startup-project `PATH` components."
   "Resolve trusted executable PROGRAM against the clean host `PATH`.
 Rejects relative paths containing `/` and executables whose canonical target
 lies under an inherited startup `DIRENV_DIR` project root (including symlinks
-on `PATH`). When STRICT-BASELINE? is true (the default), returns #f if an
+on `PATH`). With such a root it also rejects names in a directory that
+envfs serves, which answers from the inherited `PATH`. Where envfs is
+mounted, a script is then started through `env`, which cannot run one with
+`=` in its path: running it is an error.
+When STRICT-BASELINE? is true (the default), returns #f if an
 inherited startup `DIRENV_DIR` overlay could not be cleanly unloaded.
 Returns the validated executable path or #f if bare PROGRAM is not found on
 `trusted-baseline-path` (honoring DIRENV-PROG for baseline cleanup)."
