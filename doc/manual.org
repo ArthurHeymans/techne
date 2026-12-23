@@ -957,3 +957,14 @@ literals of its ~syntax-rules~, a variable's after its value:
 
 \[checkdoc] shows what is wrong in the code loaded, each problem at its
 definition.
+
+If your macro defines or binds names, say which, so that a language
+server can find them. It reads this and does not run your code:
+
+#+begin_src scheme
+(import (techne syntax-shape))
+(define-syntax-shape define-twice
+  (_ (name x) doc body)
+  (define name doc)
+  (bind (x) body))
+#+end_src

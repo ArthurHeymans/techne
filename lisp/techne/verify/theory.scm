@@ -363,6 +363,11 @@ A total gives (variables types result body measure), a theorem gives
           lemmas)
         #f))))
 
+(define-syntax-shape define-total
+  (_ (name (x type) ...) result doc (optional #:forall (a ...)) (optional #:measure m) body)
+  (define name doc)
+  (bind (a ...) type result)
+  (bind (x ...) m body))
 (define-syntax define-total
   (syntax-rules ()
     "Define a procedure that the prover can reason about.
@@ -387,6 +392,13 @@ that recursive calls decrease while it is positive."
              (types (let ((a (list 'var 'a)) ...) (list result type ...))))
          (%add-total (car code) get 'name '(x ...) '(a ...) (cdr types) (car types) code smaller))))))
 
+(define-syntax-shape define-theorem
+  (_ (name (x type) ...) doc (optional #:forall (a ...))
+     (optional #:by ('recursion followed target ...)) (optional #:by ('induction target ...))
+     (optional #:use (lemma ...)) statement)
+  (define name doc)
+  (bind (a ...) type)
+  (bind (x ...) target statement))
 (define-syntax define-theorem
   (syntax-rules ()
     "Define a predicate and claim that it holds for every argument.

@@ -47,6 +47,10 @@
   (let ((others (remove (lambda (sig) (= (car (signature-id sig)) (car id))) (scope-signatures scope))))
     (set-scope-signatures! scope (cons (signature id getter inputs output) others))))
 
+(define-syntax-shape define-types
+  (_ scope (plain ...) (optional #:affine (affine ...)) (proc signature) ...)
+  (define scope)
+  (ignore plain affine signature))
 (define-syntax define-types
   (syntax-rules (->)
     "Define SCOPE with reusable types, affine types and trusted signatures.
@@ -119,6 +123,11 @@ moves its value. The trusted procedures must have module bindings."
   (for-each bind! (iota (length params)) params inputs)
   (expect 'return output (infer tree)))
 
+(define-syntax-shape define-checked
+  (_ scope (name param ...) signature body ...)
+  (define name body)
+  (bind (param ...) body)
+  (ignore signature))
 (define-syntax define-checked
   (syntax-rules (->)
     "Check a first-order procedure at load time, then define it normally.

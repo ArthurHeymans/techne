@@ -9,7 +9,7 @@
           procedure-contract contract-kind contract-exception contract-theory
           contract-name contract-parameters contract-result contract-before contract-body contract-after
           integer-contract-violation?)
-  (import (techne))
+  (import (techne) (techne syntax-shape))
   (begin
     (define %contracts (make-weak-hash-table))
     (define %collect (make-parameter #f))
@@ -197,6 +197,14 @@ Reject a definition replaced during collection. For trusted build tools."
               token)))))
 
 
+    (define-syntax-shape define-verified-cell
+      (_ (name cell arg ...) doc #:modifies (old new) #:requires pre #:ensures (result) post #:raises exceptional body)
+      (define name doc)
+      (bind (arg ...) pre post exceptional body)
+      (bind (cell) body)
+      (bind (old) pre post exceptional)
+      (bind (new) post exceptional)
+      (bind (result) post))
     (define-syntax define-verified-cell
       (syntax-rules ()
         "Define a procedure over one private integer box and integer arguments.
@@ -229,6 +237,11 @@ snapshots. No other task may access the box during the call."
                      value)))
                (%attach name get 'name '(cell arg ...) 'result before code after token failed '(old new))))))))
 
+    (define-syntax-shape define-verified-integer
+      (_ (name arg ...) doc #:requires pre #:ensures (result) post body)
+      (define name doc)
+      (bind (arg ...) pre post body)
+      (bind (result) post))
     (define-syntax define-verified-integer
       (syntax-rules ()
         "Define a fixed-arity integer procedure with checked entry and exit.

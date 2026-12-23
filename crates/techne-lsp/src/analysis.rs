@@ -3,12 +3,37 @@
 //! reader (`read_syntax`, with spans), so it parses exactly as the VM does.
 //! Nothing is evaluated (a language server must not run user code), so
 //! macros are not expanded: the core binding forms and the prelude's binding
-//! macros are understood directly, and identifiers inside other macro uses
-//! are resolved but not reported as unbound.
+//! macros are understood directly, a library's as it declares them
+//! (`shape.rs`), and identifiers inside other macro uses are resolved but
+//! not reported as unbound.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use techne_vm::reader::{Sexp, Syntax, SyntaxKind, read_syntax, symbol_name};
+
+use crate::shape::{Fit, Match, Shape, Use};
+
+/// Macros by the name a file uses them under, with the shapes of those
+/// that declare one.
+pub type Macros = HashMap<String, Option<Rc<Shape>>>;
+
+/// Give names the meaning that `defs` has for them, the first for each.
+/// Whether any was or is now a macro.
+pub fn redefine<'d>(macros: &mut Macros, defs: impl Iterator<Item = &'d Def>) -> bool {
+    let mut seen = HashSet::new();
+    let mut changed = false;
+    for def in defs.filter(|d| seen.insert(d.name.as_str())) {
+        changed |= match def.kind {
+            DefKind::Macro => {
+                macros.insert(def.name.clone(), def.shape.clone());
+                true
+            }
+            _ => macros.remove(&def.name).is_some(),
+        };
+    }
+    changed
+}
 
 pub type Span = (u32, u32);
 
@@ -33,6 +58,10 @@ pub struct Def {
     /// Header such as `(greet name #:greeting [greeting "hello"])`.
     pub signature: Option<String>,
     pub doc: Option<String>,
+    /// A macro's, if its file declares one.
+    pub shape: Option<Rc<Shape>>,
+    /// Defined by a form that has no place for a docstring.
+    pub no_doc: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +95,11 @@ pub struct Analysis {
     pub libraries: Vec<(Vec<String>, Vec<Export>)>,
     /// Files `include`d, at top level or by a library, relative to the file.
     pub includes: Vec<(String, Span)>,
+    /// Top-level forms with a head that this file does not define, and that
+    /// head. It may be an imported macro that defines names.
+    pub foreign_forms: Vec<(String, Span)>,
+    /// Faults in `define-syntax-shape` declarations.
+    pub faults: Vec<(String, Span)>,
 }
 
 impl Analysis {
@@ -83,6 +117,15 @@ impl Analysis {
             return Some((&r.name, def));
         }
         self.defs.iter().find(|d| d.span.0 <= pos && pos <= d.span.1).map(|d| (d.name.as_str(), Some(d)))
+    }
+
+    /// Whether a top-level form headed by a name that is not `known`
+    /// mentions one of `names`, and so may define it. All names if empty.
+    pub fn may_define(&self, names: &HashSet<&str>, known: impl Fn(&str) -> bool) -> bool {
+        self.foreign_forms.iter().filter(|(head, _)| !known(head)).any(|(_, form)| {
+            let within = |r: &Ref| form.0 <= r.span.0 && r.span.1 <= form.1;
+            names.is_empty() || self.refs.iter().any(|r| r.target == Target::Unresolved && names.contains(r.name.as_str()) && within(r))
+        })
     }
 
     /// Bindings visible at `pos` (locals in scope and top-level definitions).
@@ -171,26 +214,78 @@ struct Walker<'s> {
     /// Innermost last: (name, def index).
     env: Vec<(String, usize)>,
     top: Vec<(String, usize)>,
-    /// Macros defined elsewhere (required files, the runtime).
-    macros: &'s HashSet<String>,
+    /// Macros defined elsewhere (required files, the runtime) and those of
+    /// this file that declare a shape.
+    macros: Macros,
     /// Inside a use of a macro the walker does not know: references are
     /// resolved but not checked, since the macro may bind them.
     in_macro: usize,
 }
 
-/// Analyse `source`; `macros` names the macros it can use from elsewhere.
-pub fn analyze(source: &str, macros: &HashSet<String>) -> Analysis {
+/// Call `f` on `e` or, for `begin` and a library's body, the forms inside.
+fn top_forms<'a>(e: &'a Syntax, f: &mut impl FnMut(&'a [Syntax], Span)) {
+    let Some(items) = list(e) else { return };
+    match head(items).as_deref() {
+        Some("begin") => from(items, 1).iter().for_each(|e| top_forms(e, f)),
+        Some("define-library") => {
+            let bodies = from(items, 2).iter().filter(|d| list(d).and_then(head).as_deref() == Some("begin"));
+            bodies.for_each(|e| top_forms(e, f));
+        }
+        _ => f(items, e.span),
+    }
+}
+
+/// Analyse `source`; `macros` has the macros it can use from elsewhere.
+pub fn analyze(source: &str, macros: &Macros) -> Analysis {
     let exprs = match read_syntax(source) {
         Ok(e) => e,
         Err(e) => return Analysis { error: Some((e.message, e.pos.unwrap_or(0))), ..Analysis::default() },
     };
-    let mut w = Walker { source, a: Analysis::default(), env: Vec::new(), top: Vec::new(), macros, in_macro: 0 };
+    let mut w = Walker { source, a: Analysis::default(), env: Vec::new(), top: Vec::new(), macros: Macros::new(), in_macro: 0 };
     let whole = (0, source.len() as u32);
-    // Top-level definitions are visible everywhere in the file.
+    let mut own: HashMap<String, Rc<Shape>> = HashMap::new();
+    let mut declared = Vec::new();
+    for e in &exprs {
+        top_forms(e, &mut |items, span| {
+            if head(items).as_deref() == Some("define-syntax-shape") {
+                match Shape::declared(items, span) {
+                    Ok((name, shape)) => {
+                        declared.push((name.clone(), items[1].span));
+                        own.insert(name, Rc::new(shape));
+                    }
+                    Err(fault) => w.a.faults.push(fault),
+                }
+            }
+        });
+    }
+    // Top-level definitions are visible everywhere in the file. Those of the
+    // language come first: one may have the name of an imported macro.
     for e in &exprs {
         w.collect_defs(e, whole, true);
     }
+    w.macros = macros.clone();
+    redefine(&mut w.macros, w.a.defs.iter());
+    w.macros.extend(own.iter().map(|(n, s)| (n.clone(), Some(s.clone()))));
+    if w.macros.values().any(Option::is_some) {
+        w.a.defs.clear();
+        for e in &exprs {
+            w.collect_defs(e, whole, true);
+        }
+    }
+    for def in w.a.defs.iter_mut().filter(|d| d.kind == DefKind::Macro) {
+        def.shape = own.get(&def.name).cloned();
+    }
+    for (name, span) in declared {
+        if !w.a.defs.iter().any(|d| d.kind == DefKind::Macro && d.name == name) {
+            w.a.faults.push((format!("Declare the shape of {name} in the file that defines the macro"), span));
+        }
+    }
     w.top = w.a.defs.iter().enumerate().map(|(i, d)| (d.name.clone(), i)).collect();
+    for e in &exprs {
+        top_forms(e, &mut |items, span| {
+            w.a.foreign_forms.extend(head(items).filter(|h| !w.top.iter().any(|(n, _)| n == h)).map(|h| (h, span)));
+        });
+    }
     for e in &exprs {
         w.walk(e);
     }
@@ -203,7 +298,7 @@ impl Walker<'_> {
     }
 
     fn add_def(&mut self, name: &str, span: Span, scope: Span, kind: DefKind, signature: Option<String>, doc: Option<String>) -> usize {
-        self.a.defs.push(Def { name: name.to_string(), span, scope, kind, signature, doc });
+        self.a.defs.push(Def { name: name.to_string(), span, scope, kind, signature, doc, shape: None, no_doc: false });
         self.a.defs.len() - 1
     }
 
@@ -215,7 +310,7 @@ impl Walker<'_> {
         let kind_var = if top { DefKind::Variable } else { DefKind::Local };
         let mut out = Vec::new();
         match head(items).as_deref() {
-            Some("define" | "define-verified-integer" | "define-verified-cell" | "define-total" | "define-theorem") => match items.get(1) {
+            Some("define") => match items.get(1) {
                 Some(x) if x.sym().is_some() => {
                     let (n, s) = ident(x).unwrap();
                     let is_lambda = items.get(2).and_then(list).and_then(head).as_deref() == Some("lambda");
@@ -233,9 +328,7 @@ impl Walker<'_> {
                         name = inner.first();
                     }
                     if let Some((n, s)) = name.and_then(ident) {
-                        // A total procedure's result type precedes its docstring.
-                        let at = if head(items).as_deref() == Some("define-total") { 3 } else { 2 };
-                        let doc = if items.len() > 3 { items.get(at).and_then(string_lit) } else { None };
+                        let doc = if items.len() > 3 { items.get(2).and_then(string_lit) } else { None };
                         out.push(self.add_def(&n, s, scope, kind_fn, Some(self.text(sig.span)), doc));
                     }
                 }
@@ -302,9 +395,88 @@ impl Walker<'_> {
                     out.extend(self.collect_defs(decl, scope, top));
                 }
             }
-            _ => {}
+            Some(name) => {
+                let Some(shape) = self.shape(name) else { return out };
+                let (m, _) = shape.matched(items);
+                self.define_by_shape(&shape, &mut Use::new(&shape, &m), scope, top, &mut out);
+            }
+            None => {}
         }
         out
+    }
+
+    /// The shape of the macro that `name` means here, if it declares one.
+    fn shape(&self, name: &str) -> Option<Rc<Shape>> {
+        let shape = self.macros.get(name)?.as_ref()?;
+        match self.env.iter().rev().chain(self.top.iter().rev()).find(|(n, _)| n == name) {
+            Some((_, i)) => self.a.defs[*i].shape.clone(),
+            None => Some(shape.clone()),
+        }
+    }
+
+    /// Record what a macro use defines, in each of its repeats.
+    fn define_by_shape(&mut self, shape: &Shape, use_: &mut Use, scope: Span, top: bool, out: &mut Vec<usize>) {
+        let m = use_.here();
+        for (var, doc_var) in &shape.defines {
+            let doc = doc_var.as_ref().and_then(|d| {
+                let run = use_.seen(d).into_iter().next()?;
+                // A string alone in a body is its value, not a docstring.
+                if run.many && run.forms.len() == 1 { None } else { string_lit(run.forms.first()?) }
+            });
+            for run in m.runs.iter().filter(|r| shape.name_of(r) == var) {
+                let header = m.headers.iter().find(|(place, _)| *place == run.place).map(|(_, span)| self.text(*span));
+                let kind = match (top, &header) {
+                    (false, _) => DefKind::Local,
+                    (true, Some(_)) => DefKind::Function,
+                    (true, None) => DefKind::Variable,
+                };
+                for (n, s) in run.forms.iter().filter_map(|e| ident(e)) {
+                    let i = self.add_def(&n, s, scope, kind, header.clone(), doc.clone());
+                    self.a.defs[i].no_doc = doc_var.is_none();
+                    out.push(i);
+                }
+            }
+        }
+        use_.each_repeat(|use_| self.define_by_shape(shape, use_, scope, top, out));
+    }
+
+    /// Walk the code in a macro use. Each form sees what binds in it, in
+    /// the same repeats. `bound` has the definitions made for binders.
+    fn walk_by_shape(&mut self, shape: &Shape, use_: &mut Use, bound: &mut HashMap<Span, Vec<(String, usize)>>) {
+        let m = use_.here();
+        for run in m.runs.iter().filter(|r| !r.forms.is_empty() && shape.is_code(shape.name_of(r))) {
+            let mark = self.env.len();
+            let scope = (run.forms[0].span.0, run.forms[run.forms.len() - 1].span.1);
+            let binders =
+                shape.binds.iter().filter(|(_, seen_by)| seen_by.iter().any(|v| v == shape.name_of(run))).flat_map(|(binders, _)| binders);
+            for binder in binders.flat_map(|b| use_.seen(b)) {
+                for e in &binder.forms {
+                    // One definition, however many forms see it.
+                    if let Some(names) = bound.get(&e.span) {
+                        for (_, i) in names {
+                            let seen = &mut self.a.defs[*i].scope;
+                            *seen = (seen.0.min(scope.0), seen.1.max(scope.1));
+                        }
+                        self.env.extend(names.iter().cloned());
+                        continue;
+                    }
+                    let first = self.env.len();
+                    if binder.many {
+                        self.bind_params(std::slice::from_ref(*e), scope)
+                    } else {
+                        self.bind_formals(e, scope)
+                    }
+                    bound.insert(e.span, self.env[first..].to_vec());
+                }
+            }
+            if run.many {
+                self.body(run.forms.iter().copied(), scope);
+            } else {
+                self.walk(run.forms[0]);
+            }
+            self.env.truncate(mark);
+        }
+        use_.each_repeat(|use_| self.walk_by_shape(shape, use_, bound));
     }
 
     fn reference(&mut self, name: &str, span: Span, checked: bool) {
@@ -361,14 +533,14 @@ impl Walker<'_> {
     }
 
     /// A body: internal definitions are visible to the whole body.
-    fn body(&mut self, forms: &[Syntax], scope: Span) {
+    fn body<'e>(&mut self, forms: impl IntoIterator<Item = &'e Syntax> + Clone, scope: Span) {
         let mark = self.env.len();
-        let defs: Vec<usize> = forms.iter().flat_map(|f| self.collect_defs(f, scope, false)).collect();
+        let defs: Vec<usize> = forms.clone().into_iter().flat_map(|f| self.collect_defs(f, scope, false)).collect();
         for i in defs {
             let name = self.a.defs[i].name.clone();
             self.env.push((name, i));
         }
-        self.walk_all(forms);
+        forms.into_iter().for_each(|f| self.walk(f));
         self.env.truncate(mark);
     }
 
@@ -403,7 +575,7 @@ impl Walker<'_> {
         let local = self.env.iter().rev().chain(self.top.iter().rev()).find(|(n, _)| n == name);
         match local {
             Some((_, i)) => self.a.defs[*i].kind == DefKind::Macro,
-            None => self.macros.contains(name),
+            None => self.macros.contains_key(name),
         }
     }
 
@@ -411,7 +583,9 @@ impl Walker<'_> {
         let mark = self.env.len();
         let h = head(items);
         match h.as_deref() {
-            Some("quote" | "quasiquote" | "define-syntax" | "let-syntax" | "letrec-syntax" | "syntax-rules" | "help") => {}
+            Some(
+                "quote" | "quasiquote" | "define-syntax" | "define-syntax-shape" | "let-syntax" | "letrec-syntax" | "syntax-rules" | "help",
+            ) => {}
             Some("include" | "include-ci") => self.include(from(items, 1)),
             Some("import") => self.a.imports.extend(from(items, 1).iter().cloned()),
             Some("require") => {
@@ -459,66 +633,6 @@ impl Walker<'_> {
             Some("cond-expand") => {
                 for clause in from(items, 1).iter().filter_map(list) {
                     self.walk_all(from(clause, 1));
-                }
-            }
-            Some("define-total" | "define-theorem") => {
-                let [vars, hint, lemmas, measure] = ["#:forall", "#:by", "#:use", "#:measure"]
-                    .map(|name| items.windows(2).find(|w| self.text(w[0].span) == name).map(|w| &w[1]));
-                // Type variables scope the parameter types, which cannot refer
-                // to the parameters.
-                if let Some(vars) = vars {
-                    self.bind_formals(vars, span);
-                }
-                // Nor can lemmas or a procedure whose recursion a proof follows.
-                // The name of a proof method is not a reference at all.
-                let hint = hint.and_then(list).unwrap_or(&[]);
-                let callees = if head(hint).as_deref() == Some("recursion") { 1 } else { 0 };
-                let (followed, targets) = from(hint, 1).split_at(callees.min(from(hint, 1).len()));
-                self.walk_all(followed);
-                self.walk_all(lemmas.and_then(list).unwrap_or(&[]));
-                let params: Vec<_> = from(items.get(1).and_then(list).unwrap_or(&[]), 1).iter().filter_map(list).collect();
-                let result = items.get(2).filter(|_| head(items).as_deref() == Some("define-total"));
-                params.iter().filter_map(|p| p.get(1)).chain(result).for_each(|t| self.walk(t));
-                for name in params.iter().filter_map(|p| p.first()) {
-                    self.bind_local(name, span);
-                }
-                self.walk_all(targets);
-                for e in [measure, items.last()].into_iter().flatten() {
-                    self.walk(e);
-                }
-            }
-            Some("define-verified-cell") => {
-                if let [_, snapshots, _, pre, _, result, post, _, raised, body] = from(items, 3)
-                    && let Some([old, new]) = list(snapshots)
-                    && let Some([_, cell, args @ ..]) = items.get(1).and_then(list)
-                {
-                    self.bind_params(args, span);
-                    let inputs = self.env.len();
-                    self.bind_local(cell, body.span);
-                    self.walk(body);
-                    self.env.truncate(inputs);
-                    self.bind_local(old, (pre.span.0, raised.span.1));
-                    self.walk(pre);
-                    self.bind_local(new, (post.span.0, raised.span.1));
-                    self.walk(raised);
-                    self.bind_formals(result, post.span);
-                    self.walk(post);
-                }
-            }
-            Some("define-verified-integer") => {
-                if let Some(sig) = items.get(1) {
-                    self.bind_formals_after_name(sig, span);
-                }
-                // The result binder scopes only the postcondition.
-                if let [_, pre, _, result, post, body] = from(items, 3) {
-                    self.walk(pre);
-                    let params = self.env.len();
-                    if let Some([r]) = list(result) {
-                        self.bind_local(r, post.span);
-                    }
-                    self.walk(post);
-                    self.env.truncate(params);
-                    self.walk(body);
                 }
             }
             Some("define") => match items.get(1) {
@@ -712,12 +826,18 @@ impl Walker<'_> {
                 }
             }
             Some(name) if self.is_macro(name) => {
-                // The head is a known macro; what it binds is unknown.
                 let (n, s) = ident(&items[0]).unwrap();
                 self.reference(&n, s, false);
-                self.in_macro += 1;
-                self.walk_all(from(items, 1));
-                self.in_macro -= 1;
+                let shape = self.shape(name);
+                let (m, fit) = shape.as_ref().map_or((Match::default(), Fit::Misfit), |s| s.matched(items));
+                // What it binds is unknown, or not all typed yet.
+                let unsure = usize::from(fit != Fit::Complete);
+                self.in_macro += unsure;
+                match shape {
+                    Some(shape) if fit != Fit::Misfit => self.walk_by_shape(&shape, &mut Use::new(&shape, &m), &mut HashMap::new()),
+                    _ => self.walk_all(from(items, 1)),
+                }
+                self.in_macro -= unsure;
             }
             _ => self.walk_all(items),
         }
@@ -792,7 +912,7 @@ pub fn checkdoc(source: &str, a: &Analysis) -> Vec<(String, Span)> {
         None => out.push((format!("Document `{name}` with a docstring."), span)),
         Some(doc) => out.extend(problems(doc, subject, &param_names(params)).into_iter().map(|p| (format!("{name}: {p}"), span))),
     };
-    for def in a.top_level().filter(|d| exported.contains(d.name.as_str()) && !d.name.starts_with('%')) {
+    for def in a.top_level().filter(|d| exported.contains(d.name.as_str()) && !d.name.starts_with('%') && !d.no_doc) {
         let subject = if def.kind == DefKind::Function { Subject::Procedure } else { Subject::Other };
         let params = def.signature.as_deref().map(signature_params).unwrap_or_default();
         check(&def.name, def.doc.as_deref(), subject, &params, def.span);
@@ -841,46 +961,160 @@ mod tests {
         a.at(pos).and_then(|(_, d)| d)
     }
 
-    #[test]
-    fn integer_contract_scope() {
-        let src = r#"(define-verified-integer (gap a b) "Distance." #:requires (<= a b) #:ensures (r) (>= r 0) (- b a)) (gap 1 3)"#;
-        let a = analyze(src, &HashSet::new());
-        let d = def_at(&a, src, "gap", 1).unwrap();
-        assert_eq!(d.signature.as_deref(), Some("(gap a b)"));
-        assert_eq!(d.doc.as_deref(), Some("Distance."));
-        assert_eq!(def_at(&a, src, "r 0", 0).unwrap().kind, DefKind::Local);
-        assert_eq!(def_at(&a, src, "b a", 0).unwrap().name, "b");
+    /// The macros of Techne's own libraries that declare shapes.
+    fn library_macros() -> Macros {
+        let sources = [
+            include_str!("../../../lisp/techne/verify.sld"),
+            include_str!("../../../lisp/techne/verify/theory.scm"),
+            include_str!("../../../lisp/techne/types.scm"),
+        ];
+        let mut macros = Macros::new();
+        for source in sources {
+            let a = analyze(source, &Macros::new());
+            assert_eq!(a.faults, vec![]);
+            macros.extend(a.defs.into_iter().filter(|d| d.shape.is_some()).map(|d| (d.name, d.shape)));
+        }
+        macros
     }
 
     #[test]
-    fn cell_and_theorem_scope() {
+    fn library_macros_scope_as_declared() {
+        let macros = library_macros();
+        let read = |src: &str| analyze(src, &macros);
+        let src = r#"(define-verified-integer (gap a b) "Distance." #:requires (<= a b) #:ensures (r) (>= r 0) (- b a)) (gap 1 3)"#;
+        let a = read(src);
+        let d = def_at(&a, src, "gap", 1).unwrap();
+        assert_eq!((d.signature.as_deref(), d.doc.as_deref()), (Some("(gap a b)"), Some("Distance.")));
+        assert_eq!(def_at(&a, src, "r 0", 0).unwrap().kind, DefKind::Local);
+        assert_eq!(def_at(&a, src, "b a", 0).unwrap().name, "b");
+
         let src = include_str!("../../../verify/lean/withdraw.scm");
-        let a = analyze(src, &HashSet::new());
+        let a = read(src);
         assert_eq!(def_at(&a, src, "old cost", 0).unwrap().name, "old");
         assert_eq!(def_at(&a, src, "balance)", 0).unwrap().name, "balance");
+
         let src = r#"(define-total (same (xs (List A)) (n Integer)) (List A) "Return XS." #:forall (A) #:measure n xs)
-(define-theorem (same-is-same (ys (List A)) (n Integer)) "Obvious." #:forall (A) #:by (recursion same ys n)
+(define-theorem (t (same Integer) (ys (List B)) (n Integer)) "Doc." #:forall (B) #:by (recursion same ys n) #:use (same)
   (equal? (same ys n) ys))"#;
-        let a = analyze(src, &HashSet::new());
-        let same = def_at(&a, src, "same ys", 0).unwrap();
-        assert_eq!((same.name.as_str(), same.doc.as_deref()), ("same", Some("Return XS.")));
+        let a = read(src);
+        let same = def_at(&a, src, "same ys n) #:use", 0).unwrap();
+        assert_eq!((same.kind, same.doc.as_deref()), (DefKind::Function, Some("Return XS.")));
+        assert_eq!(def_at(&a, src, "same)\n", 0).unwrap().kind, DefKind::Function, "a lemma cannot be a parameter");
+        assert_eq!(def_at(&a, src, "same ys n) ys", 0).unwrap().kind, DefKind::Local);
+        assert_eq!(def_at(&a, src, "ys n) #:use", 0).unwrap().kind, DefKind::Local);
         assert_eq!(def_at(&a, src, "A)) (n", 0).unwrap().name, "A");
         assert_eq!(def_at(&a, src, "n xs", 0).unwrap().name, "n");
-        assert_eq!(def_at(&a, src, "ys n)\n", 0).unwrap().kind, DefKind::Local);
-        // A parameter may share the name of the procedure a proof follows.
-        let src = r#"(define (f x) x)
-(define-theorem (t (f Integer) (x Integer)) "Doc." #:by (recursion f x) #:use (f) (= f x))"#;
-        let a = analyze(src, &HashSet::new());
-        assert_eq!(def_at(&a, src, "f x) #:use", 0).unwrap().kind, DefKind::Function);
-        assert_eq!(def_at(&a, src, "f) (=", 0).unwrap().kind, DefKind::Function);
-        assert_eq!(def_at(&a, src, "x) #:use", 0).unwrap().kind, DefKind::Local);
-        assert_eq!(def_at(&a, src, "f x))", 0).unwrap().kind, DefKind::Local);
         // A parameter may share its type variable's name.
         let src = r#"(define-total (id (A A)) A "Return A." #:forall (A) A)"#;
-        let a = analyze(src, &HashSet::new());
+        let a = read(src);
         let (variable, value) = (def_at(&a, src, "A \"", 0).unwrap(), def_at(&a, src, "A)", 2).unwrap());
         assert_eq!(def_at(&a, src, "A))", 0).unwrap().span, variable.span);
         assert_ne!(variable.span, value.span);
+
+        let src = r#"(define-types s (Thing) (display (Thing -> Thing)))
+(define-checked s (show x) (Thing -> Thing) "Show X." (define y x) (display y))
+(define-checked s (one) (-> String) "a value") (show one)"#;
+        let a = read(src);
+        assert_eq!(def_at(&a, src, "show one", 0).unwrap().doc.as_deref(), Some("Show X."));
+        assert_eq!(def_at(&a, src, "one)", 1).unwrap().doc, None);
+        assert_eq!(def_at(&a, src, "x) (display", 0).unwrap().kind, DefKind::Local);
+        assert_eq!(def_at(&a, src, "y))", 0).unwrap().kind, DefKind::Local);
+        assert_eq!(def_at(&a, src, "s (show", 0).unwrap().name, "s");
+        assert!(!a.refs.iter().any(|r| r.name == "Thing" || r.name == "->"), "types are not references");
+    }
+
+    #[test]
+    fn a_use_being_typed_still_defines_and_a_misfit_reports_nothing_unbound() {
+        let macros = library_macros();
+        let a = analyze("(define-total (f (x Integer)) Integer)", &macros);
+        assert_eq!(a.top_level().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["f"]);
+        let a = analyze("(define-total (f (x Integer)) Integer \"Doc.\" x mystery)", &macros);
+        assert!(a.refs.iter().all(|r| !r.checked || r.name != "mystery"));
+        // An operand may be missing in the middle, so its neighbours are too.
+        for src in ["(define-total (f (x Integer)) Integer x)", "(define-theorem (t (x Integer)) (= x x))"] {
+            let a = analyze(src, &macros);
+            assert!(a.refs.iter().all(|r| !r.checked || r.name != "x"), "{src}");
+        }
+        // Not a variable, nothing to repeat, and no such macro here.
+        for bad in ["(_ x) (bind (y) x)", "(_ ... x)", "(_ ((optional x) ...))", "(_ x)"] {
+            let macro_ = if bad == "(_ x)" { "" } else { "(define-syntax m (syntax-rules ()))" };
+            let a = analyze(&format!("{macro_} (define-syntax-shape m {bad})"), &Macros::new());
+            assert_eq!(a.faults.len(), 1, "{bad}");
+        }
+    }
+
+    /// The analysis of USE with a macro `m` of the shape, and the names it
+    /// reports as unbound.
+    fn with_shape(shape: &str, use_: &str) -> (Analysis, String, Vec<String>) {
+        let src = format!("(define-syntax m (syntax-rules ()))\n(define-syntax-shape m {shape})\n{use_}");
+        let a = analyze(&src, &Macros::new());
+        assert_eq!(a.faults, vec![]);
+        let known = HashSet::from(["list".to_string()]);
+        let names = unbound(&a, &known).map(|r| r.name.clone()).collect();
+        (a, src, names)
+    }
+
+    #[test]
+    fn each_repeat_of_an_operand_has_its_own_names() {
+        let (a, src, _) = with_shape("(_ (name value doc) ...) (define name doc)", "(m (one 1 \"First.\") (two 2 \"Second.\")) one two");
+        let doc = |nth| def_at(&a, &src, if nth == 1 { "one two" } else { "two" }, if nth == 1 { 0 } else { 1 }).unwrap().doc.clone();
+        assert_eq!((doc(1).as_deref(), doc(2).as_deref()), (Some("First."), Some("Second.")));
+
+        let clauses = "(_ ((x ...) body ...) ...) (bind (x) body)";
+        let (a, src, names) = with_shape(clauses, "(m ((a) a) ((a b) a) (() b))");
+        assert_eq!(names, ["b"], "a clause does not see another's names");
+        assert_eq!(def_at(&a, &src, "a) ((a b)", 0).unwrap().span.0 as usize, src.find("a) a)").unwrap());
+
+        // A name bound outside the repeats is seen in all of them, and a
+        // name bound in each is seen by a body after them.
+        let (_, _, names) = with_shape("(_ (x ...) (y init) ... body) (bind (x) init) (bind (y) body)", "(m (a) (b a) (c a) (list b c a))");
+        assert_eq!(names, ["a"]);
+    }
+
+    /// Two places for one name, one of them in a repeat.
+    #[test]
+    fn a_name_with_places_at_two_depths_binds_from_both() {
+        let shape = "(_ (optional #:self s) ((optional #:own s) body) ...) (bind (s) body)";
+        let (_, _, names) = with_shape(shape, "(m #:self a (a) (#:own b b) (#:own c a) (b))");
+        assert_eq!(names, ["b"], "an own name is seen in its repeat only");
+    }
+
+    #[test]
+    fn operands_with_a_tail_a_default_and_a_later_keyword() {
+        let (_, _, names) =
+            with_shape("(_ (name . formals) body ...) (define name) (bind (formals) body)", "(m (f a [b nope] . r) (list a b r) b)");
+        assert_eq!(names, ["nope"], "a default is read once");
+        let (_, _, names) = with_shape("(_ (name x ...) body) (define name) (bind (x) body)", "(m (f a . r) r)");
+        assert_eq!(names, Vec::<String>::new(), "a tail the pattern lacks is a misfit");
+        let (_, _, names) = with_shape("(_ (x) . body) (bind (x) body)", "(m (a) (define b a) (list a b c))");
+        assert_eq!(names, ["c"], "the operands can have a tail as well");
+        // An optional operand is there only if the others are too.
+        let (a, src, _) = with_shape("(_ (optional doc) name) (define name doc)", "(m foo) (m \"Doc.\" bar) foo bar");
+        assert_eq!(def_at(&a, &src, "foo bar", 0).unwrap().name, "foo");
+        assert_eq!(def_at(&a, &src, "bar", 1).unwrap().doc.as_deref(), Some("Doc."));
+        let (_, _, names) = with_shape("(_ name (optional type) value) (define name) (ignore type)", "(m foo nope) (m foo type 1)");
+        assert_eq!(names, ["nope"]);
+        // Nor does one take a word that comes later in the pattern.
+        let words = "(_ name ... 'in (optional doc) (optional #:k k) body) (define name doc)";
+        let (_, _, names) = with_shape(words, "(m foo bar in #:k 1 nope) foo bar in");
+        assert_eq!(names, ["nope", "in"]);
+        let keyword = "(_ name clause ... (optional #:doc d) body) (define name d)";
+        let (a, src, _) = with_shape(keyword, "(m f 1 2 #:doc \"Doc.\" 3) (f)");
+        assert_eq!(def_at(&a, &src, "f)", 0).unwrap().doc.as_deref(), Some("Doc."));
+    }
+
+    #[test]
+    fn a_shape_belongs_to_the_macro_and_not_to_its_name() {
+        let macros = library_macros();
+        for src in [
+            "(define (h define-types) (define-types ghost (1)) (list ghost))",
+            "(let ((define-types list)) (define-types ghost (1)) (list ghost))",
+            "(define-syntax define-types (syntax-rules ())) (define-types ghost (1)) (list ghost)",
+        ] {
+            let a = analyze(src, &macros);
+            assert!(!a.defs.iter().any(|d| d.name == "ghost"), "{src}");
+            assert!(a.refs.iter().any(|r| r.checked && r.name == "ghost"), "{src}");
+        }
     }
 
     #[test]
@@ -894,7 +1128,7 @@ mod tests {
 (match-let ([(list p q) (list 1 2)]) (+ p q))
 (help undefined-but-quoted)
 (unknown-thing 1)"#;
-        let a = analyze(src, &HashSet::new());
+        let a = analyze(src, &Macros::new());
         assert!(a.error.is_none());
         let greet = def_at(&a, src, "greeting name", 0).unwrap();
         assert_eq!(greet.kind, DefKind::Local);
@@ -922,7 +1156,7 @@ mod tests {
         // Syntax Steel's lexer got wrong: `fn` is an ordinary name, `+x` one
         // identifier, `|a b|` one symbol; datum comments and labels read.
         let src = "(define (fn +x) (list +x '|a b| #;(ignored) '#0=(1 . #0#)))\n(fn 1)";
-        let a = analyze(src, &HashSet::new());
+        let a = analyze(src, &Macros::new());
         assert!(a.error.is_none(), "{:?}", a.error);
         let (_, d) = a.at(src.rfind("fn 1").unwrap() as u32).unwrap();
         assert_eq!(d.unwrap().name, "fn");
@@ -938,7 +1172,7 @@ mod tests {
         // they can but are not reported.
         let src =
             "(define-syntax with-it (syntax-rules () \"Bind IT.\" ((_ e body) (let ((it e)) body))))\n(with-it 1 (+ it 1))\n(my-macro y)";
-        let macros: HashSet<String> = ["my-macro".to_string()].into();
+        let macros = Macros::from([("my-macro".to_string(), None)]);
         let a = analyze(src, &macros);
         let known: HashSet<String> = ["+"].iter().map(|s| s.to_string()).collect();
         assert_eq!(unbound(&a, &known).map(|r| r.name.as_str()).collect::<Vec<_>>(), Vec::<&str>::new());
@@ -951,7 +1185,7 @@ mod tests {
     fn checkdoc_finds_what_is_provided_without_a_docstring() {
         let src = "(provide f g h)\n(define (f x) \"Return X.\" x)\n(define (g x) x)\n(define (h a [b 1]) \"returns A\" a)\n(define (k) 1)\n\
                    (define-command (save-it s n) \"Saves it.\" #t)";
-        let a = analyze(src, &HashSet::new());
+        let a = analyze(src, &Macros::new());
         let found: Vec<String> = checkdoc(src, &a).into_iter().map(|(m, _)| m).collect();
         assert_eq!(
             found,
@@ -970,7 +1204,7 @@ mod tests {
     fn libraries() {
         let src =
             "(define-library (lib) (export f (rename g h)) (import (scheme base)) (begin (define (f) (g)) (define (g) 1)))\n(import (lib))";
-        let a = analyze(src, &HashSet::new());
+        let a = analyze(src, &Macros::new());
         let known: HashSet<String> = HashSet::new();
         assert_eq!(unbound(&a, &known).map(|r| r.name.as_str()).collect::<Vec<_>>(), Vec::<&str>::new());
         assert!(a.top_level().any(|d| d.name == "g"));
@@ -978,7 +1212,7 @@ mod tests {
 
     #[test]
     fn reports_reader_errors() {
-        let a = analyze("(define (f x)\n  (+ x 1)", &HashSet::new());
+        let a = analyze("(define (f x)\n  (+ x 1)", &Macros::new());
         let (msg, pos) = a.error.unwrap();
         assert!(msg.contains("expected )"), "{msg}");
         assert!(msg.contains("opened at 1:1"), "{msg}");
