@@ -1,8 +1,9 @@
-;;; merge-runs returns separate, nonempty runs in ascending order that
+;;; merge-spans returns separate, nonempty runs in ascending order that
 ;;; cover the same positions as its input, whatever its order.
-(import (techne verify))
+(import (techne verify) (techne sorting))
 (require "../../lisp/editor/merge-spans.scm")
-(provide covers? separated? runs-are-separated runs-cover-the-input)
+(require "../sorting/theorems.scm")
+(provide spans-are-separated spans-cover-the-input)
 
 (define Span (Tuple Integer Integer))
 
@@ -27,7 +28,7 @@
   (implies (and (<= j k) (starts-after? k runs)) (starts-after? j runs)))
 
 (define-theorem (insert-starts-after (k Integer) (a Integer) (b Integer) (runs (List Span)))
-  "Inserting a span that starts after K cannot make the runs start earlier."
+  "Inserting a span that starts after K leaves the runs starting after K."
   #:by (induction runs) #:use (starts-after-less)
   (implies (and (< k a) (starts-after? k runs) (separated? runs))
            (starts-after? k (insert-span a b runs))))
@@ -62,16 +63,31 @@
 
 (define-theorem (add-covers-both (spans (List Span)) (runs (List Span)) (x Integer))
   "Adding spans adds their positions and no others."
-  #:by (induction spans) #:use (one-covers-both one-keeps-separate)
+  #:by (induction spans) #:use (one-covers-both add-keeps-separate)
   (implies (separated? runs)
            (equal? (covers? (add-spans spans runs) x) (or (covers? spans x) (covers? runs x)))))
 
-(define-theorem (runs-are-separated (spans (List Span)))
-  "merge-runs returns separate runs for any input."
-  #:use (add-keeps-separate)
-  (separated? (merge-runs spans)))
+(define-theorem (one-is-covered (span Span) (spans (List Span)) (x Integer))
+  "Spans cover the positions in each of them."
+  #:by (induction spans)
+  (implies (and (has? span spans) (covers? (list span) x)) (covers? spans x)))
 
-(define-theorem (runs-cover-the-input (spans (List Span)) (x Integer))
-  "merge-runs covers a position exactly when its input does."
-  #:use (add-covers-both)
-  (equal? (covers? (merge-runs spans) x) (covers? spans x)))
+(define-theorem (more-cover-more (xs (List Span)) (ys (List Span)) (x Integer))
+  "If each of XS is one of YS, then YS cover the positions that XS do."
+  #:by (induction xs) #:use (one-is-covered)
+  (implies (and (all-in? xs ys) (covers? xs x)) (covers? ys x)))
+
+(define-theorem (sorted-cover-the-same (spans (List Span)) (x Integer))
+  "Sorting spans does not change which positions they cover."
+  #:use (more-cover-more nothing-lost nothing-added)
+  (equal? (covers? (sort-by-key spans) x) (covers? spans x)))
+
+(define-theorem (spans-are-separated (spans (List Span)))
+  "merge-spans returns separate runs for any input."
+  #:use (add-keeps-separate)
+  (separated? (merge-spans spans)))
+
+(define-theorem (spans-cover-the-input (spans (List Span)) (x Integer))
+  "merge-spans covers a position exactly when its input does."
+  #:use (add-covers-both sorted-cover-the-same)
+  (equal? (covers? (merge-spans spans) x) (covers? spans x)))

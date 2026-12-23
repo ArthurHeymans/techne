@@ -225,10 +225,11 @@
     (for-each (lambda (file) (run techne (list "verify" file))) files))
   (run techne '("test" "-v" "verify/lean/tests.scm" "verify/lean/cells.scm" "verify/total/tests.scm")))
 
-;; The lean step already proves the theorems about the editor's merge-spans.
-;; These independent checks run it and reject incorrect versions of it.
-(define-step spans "check interval merging and mutations of it"
-  (run techne '("test" "-v" "verify/spans/tests.scm"))
+;; The lean step already proves the theorems about sort-by-key and the
+;; editor's merge-spans. These independent checks run them and reject
+;; incorrect versions of them.
+(define-step spans "check sorting, interval merging and mutations of them"
+  (run techne '("test" "-v" "verify/sorting/tests.scm" "verify/spans/tests.scm"))
   (run techne '("test" "lisp/editor/tests/orderless.scm")))
 
 (define-step protocol "frozen protocol verification benchmark (requires Lean 4 and editor support)"
