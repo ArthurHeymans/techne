@@ -119,8 +119,40 @@ theorem on many small inputs, which usually finds the arguments that make a
 false one fail. The search stops after five seconds. A false theorem it
 misses is only reported as unproved.
 
-A total procedure does not check its arguments. The proofs only cover
-arguments of the declared types.
+`#:requires` gives a total procedure a condition on its arguments:
+
+```scheme
+(define-total (item (xs (List A)) (i Integer)) A
+  "Return item I of XS, from 0." #:forall (A)
+  #:requires (and (<= 0 i) (< i (length xs)))
+  (match xs
+    ['() (error "No such item")]
+    [(cons x rest) (if (= i 0) x (item rest (- i 1)))]))
+```
+
+The body may rely on it: `(car xs)` is allowed after `#:requires (pair?
+xs)`, and recursion may end because of it. `(error "message")` marks a case
+that cannot happen. The verifier proves, as the goal `(calls NAME)`, that no
+`error` is reached and that each call of a total procedure meets its
+precondition, on the path that leads to it. This includes recursive calls
+and calls in theorems, so `(or (null? xs) (= (head xs) (car xs)))` is fine
+and the same with the operands swapped is not. If a caller needs a theorem
+for this, such as that its argument is sorted, it names it with `#:use`. A
+precondition may call a procedure that has one, if that is met for all
+arguments: `(and (pair? xs) (< 0 (head xs)))`.
+
+Loading the file already decides where `car` and `cdr` are allowed, so it
+has to see the test itself, as `(pair? xs)`. If a procedure such as
+`nonempty?` hides it, match on the list and put an `error` in the case for
+the empty one. `error` takes one literal string, and the other branches or
+the declared result have to give its type. The theorems of `#:use` may also
+show that an `error` is not reached. They do not help to prove that
+recursion ends. If that needs a fact, test for it and put an `error` in the
+other branch. The hint `#:by` of a theorem is not used for its calls.
+
+A total procedure checks neither its arguments nor its precondition when it
+runs. The proofs only cover arguments of the declared types that meet it.
+Code that is not proved has to see to that itself.
 
 `(techne sorting)` has `sort-by-key`, a stable sort of lists of
 `(KEY ITEM)` by integer key. `verify/sorting/theorems.scm` proves that its
@@ -205,8 +237,8 @@ one on up to 40 sample inputs, which include the constants in the code and
 those next to them. It leaves out slow runs and prints `(not-sampled NAME)`
 if none are left. This and the search for counterexamples run even
 if the proof is cached, since they depend on the VM and not only on Lean.
-Equality is `equal?`. A type variable stands for any type whose equality
-agrees with `equal?`.
+Equality is `equal?`. A type variable stands for any type with elements and
+an equality that agrees with `equal?`.
 
 Lean checks groups of obligations with a 60-second deadline per process.
 A single obligation is never split. Only `propext`, `Classical.choice` and

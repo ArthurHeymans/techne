@@ -4,7 +4,7 @@
 ;;; global name.
 (define-library (techne verify)
   (export define-verified-integer define-verified-cell define-total define-theorem
-          Integer Boolean List Tuple sample-runs find-counterexample
+          Integer Boolean List Tuple sample-runs find-counterexample find-failure
           implies integer-contract collect-integer-contracts
           procedure-contract contract-kind contract-exception contract-theory
           contract-name contract-parameters contract-result contract-before contract-body contract-after

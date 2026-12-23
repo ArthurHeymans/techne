@@ -24,26 +24,34 @@
     [(cons 'Tuple (? pair? ts)) (for-each (lambda (t) (%type t variables)) ts) t]
     [_ (error "Expected a type" t)]))
 
+;; REQUIRES is the precondition, #t if there is none. ADMITS? runs it, or is
+;; #f if there is none. CONDITIONS is a term that is true if every call that the
+;; body makes meets the precondition of the procedure it calls.
 (define-record-type total-terms
-  (%total variables types result body measure)
+  (%total variables types result body measure requires admits? lemmas conditions)
   %total?
   (variables %total-variables) (types %total-types) (result %total-result)
-  (body %total-body) (measure %total-measure))
+  (body %total-body) (measure %total-measure) (requires %total-requires)
+  (admits? %total-admits?) (lemmas %total-lemmas) (conditions %total-conditions))
 (define-record-type theorem-terms
-  (%theorem variables types body hint lemmas)
+  (%theorem variables types body hint lemmas conditions)
   %theorem?
   (variables %theorem-variables) (types %theorem-types)
-  (body %theorem-body) (hint %theorem-hint) (lemmas %theorem-lemmas))
+  (body %theorem-body) (hint %theorem-hint) (lemmas %theorem-lemmas)
+  (conditions %theorem-conditions))
 
 (define (contract-theory c)
   "Return the typed terms of total procedure or theorem C as a list.
-A total gives (variables types result body measure), a theorem gives
-(variables types statement hint lemmas). Terms call procedure values."
+A total gives (variables types body lemmas conditions result measure
+requires), a theorem gives (variables types statement lemmas conditions
+hint). Terms call procedure values."
   (let ((t (%terms c)))
     (%copy
       (if (%total? t)
-          (list (%total-variables t) (%total-types t) (%total-result t) (%total-body t) (%total-measure t))
-          (list (%theorem-variables t) (%theorem-types t) (%theorem-body t) (%theorem-hint t) (%theorem-lemmas t))))))
+          (list (%total-variables t) (%total-types t) (%total-body t) (%total-lemmas t) (%total-conditions t)
+                (%total-result t) (%total-measure t) (%total-requires t))
+          (list (%theorem-variables t) (%theorem-types t) (%theorem-body t) (%theorem-lemmas t) (%theorem-conditions t)
+                (%theorem-hint t))))))
 
 ;; ----- Types of calls
 ;; Instantiating a signature turns its variables into (flex A), so they
@@ -71,13 +79,17 @@ A total gives (variables types result body measure), a theorem gives
 ;; ----- From resolved expressions to typed, total terms
 ;; Terms: integers, booleans, (local N), (let N value body), (if c a b),
 ;; (case list N M empty nonempty) binding the head and tail, (nil type),
-;; (cons a b), (tuple a ...), (first t), (rest t), (equal a b), (unit), (length a),
+;; (cons a b), (tuple a ...), (first t), (rest t), (only t) for the first of
+;; a tuple of one, (equal a b), (unit), (length a),
 ;; (compare op a ...), (arith op a ...), (not a), (and a b), (or a b),
-;; (call procedure a ...) and (self a ...). Parameters are numbered from
-;; 0 and other bindings from -1 downwards.
+;; (call procedure a ...) and (self a ...). (unreachable type) is where a
+;; precondition is false or the source has `error`, and (meets procedure a ...) is the precondition
+;; of a call. Parameters are numbered from 0 and other bindings from -1
+;; downwards.
 ;;
 ;; car and cdr have no value on the empty list. They are accepted only
-;; where a test on the same list has excluded it. FACTS maps each list that
+;; where a test on the same list has excluded it, or the precondition GIVEN
+;; for the parameters has. FACTS maps each list that
 ;; the enclosing tests decided to (nil type) or (cons head tail).
 ;;
 ;; A test whose answer the types already give disappears from the term, but
@@ -89,10 +101,10 @@ A total gives (variables types result body measure), a theorem gives
 (define %projections '((car car) (cdr cdr) (cadr cdr car) (cddr cdr cdr) (caddr cdr cdr car)))
 (define %list-ops
   `((car . ,car) (cdr . ,cdr) (cadr . ,cadr) (cddr . ,cddr) (caddr . ,caddr) (cons . ,cons)
-    (list . ,list) (null? . ,null?) (pair? . ,pair?) (equal? . ,equal?) (length . ,length) (%match-error . #t)))
+    (list . ,list) (error . ,error) (null? . ,null?) (pair? . ,pair?) (equal? . ,equal?) (length . ,length) (%match-error . #t)))
 
 (define (%path? term)
-  (match term [(or '(unit) (list 'local _)) #t] [(list (or 'first 'rest) t) (%path? t)] [_ #f]))
+  (match term [(or '(unit) (list 'local _)) #t] [(list (or 'first 'rest 'only) t) (%path? t)] [_ #f]))
 (define (%empty? x) (equal? x '(literal ())))
 (define (%resolve term facts)
   (cond ((and (%path? term) (assoc term facts))
@@ -103,7 +115,7 @@ A total gives (variables types result body measure), a theorem gives
 ;; Every nested pattern repeats the branch for values it does not match.
 (define %largest-definition 4000)
 
-(define (%elaborate piece names types self result)
+(define (%elaborate piece names types self result #:given [given #f] #:measured [measured? #f])
   (define callees (caddr piece))
   (define last-local 0)
   (define steps 0)
@@ -189,7 +201,7 @@ A total gives (variables types result body measure), a theorem gives
        (match (assoc path facts)
          [(cons _ (list 'cons head tail)) (if (eq? op 'car) (cons t head) (cons type tail))]
          [_ (error "List may be empty here" x)])]
-      [(list 'Tuple t) (if (eq? op 'car) (cons t path) (cons '(Tuple) '(unit)))]
+      [(list 'Tuple t) (if (eq? op 'car) (cons t (list 'only path)) (cons '(Tuple) '(unit)))]
       [(cons 'Tuple (cons t ts)) (if (eq? op 'car) (cons t (list 'first path)) (cons (cons 'Tuple ts) (list 'rest path)))]
       [_ (error "Expected a list or tuple" type x)]))
   ;; Apply OPS, innermost first, to X.
@@ -285,6 +297,10 @@ A total gives (variables types result body measure), a theorem gives
                     (let ((p (project-all (cdr (assq op %projections)) (car args) env facts)))
                       (expect want (car p) (cdr p) x)))
                    ((null? pair?) (arity #f))
+                   ((error)
+                    (unless (match args [(list (list 'literal (? string?))) #t] [_ #f]) (error "Expected (error \"message\")" x))
+                    (unless want (error "Cannot infer the type that error stands for here" x))
+                    (cons want (list 'unreachable want)))
                    ((length)
                     (arity (= n 1))
                     (match (check (car args) env facts #f)
@@ -317,38 +333,121 @@ A total gives (variables types result body measure), a theorem gives
       [_ (error "Unsupported expression in a total definition" x)]))
 
   (unless (and (every symbol? names) (equal? names (delete-duplicates names))) (error "Duplicate or invalid parameter" names))
-  (let ((params (map (lambda (type i) (cons type (list 'local i))) types (iota (length types)))))
-    (cdr (check (cadr piece)
-                (if self
-                    (cons (cons 0 'self) (map cons (iota (length types) 1) params))
-                    (map cons (iota (length types)) params))
-                '() result))))
+  (let* ((params (map (lambda (type i) (cons type (list 'local i))) types (iota (length types))))
+         (plain (map cons (iota (length types)) params))
+         (env (if self (cons (cons 0 'self) (map cons (iota (length types) 1) params)) plain)))
+    (define (body facts) (check (cadr piece) env facts result))
+    ;; Each piece numbers its callees on its own.
+    (define (within other thunk)
+      (let ((outer callees))
+        (set! callees (caddr other))
+        (let ((r (thunk))) (set! callees outer) r)))
+    ;; What was given has to be in the term where the types or termination
+    ;; depend on it. Elsewhere it would only be in the way of proofs.
+    (cdr (if (and given (or measured? (within given (lambda () (list-test? (cadr given))))))
+             (within given
+               (lambda ()
+                 (branch (cadr given) plain '()
+                   (lambda (facts) (within piece (lambda () (body facts))))
+                   (lambda (facts) (cons result (list 'unreachable result))))))
+             (body '())))))
+
+;; ----- Preconditions
+
+(define (%requires proc) (%total-requires (%terms (hash-table-ref/default %contracts proc #f))))
+
+(define (%both a b) (cond ((eq? a #t) b) ((eq? b #t) a) (else (list 'and a b))))
+(define (%call-conditions term self)
+  "Return a term that is true if each call TERM makes meets its precondition.
+SELF is the procedure that TERM calls as itself, if it has one."
+  (define (choose test yes no)
+    (cond ((and (eq? yes #t) (eq? no #t)) #t)
+          ((eq? no #t) (list 'or (list 'not test) yes))
+          ((eq? yes #t) (list 'or test no))
+          (else (list 'if test yes no))))
+  (define (all xs) (fold-right (lambda (x k) (%both (visit x) k)) #t xs))
+  (define (visit x)
+    (match x
+      [(list 'unreachable _) #f]
+      [(list (or 'local 'nil) _) #t]
+      [(list 'let i v body) (%both (visit v) (let ((b (visit body))) (if (eq? b #t) #t (list 'let i v b))))]
+      [(list 'if c a b) (%both (visit c) (choose c (visit a) (visit b)))]
+      [(list 'and a b) (%both (visit a) (choose a (visit b) #t))]
+      [(list 'or a b) (%both (visit a) (choose a #t (visit b)))]
+      [(list 'case s h t a b)
+       (%both (visit s) (let ((a (visit a)) (b (visit b))) (if (and (eq? a #t) (eq? b #t)) #t (list 'case s h t a b))))]
+      [(cons 'call (cons f args)) (%both (all args) (if (eq? (%requires f) #t) #t (cons 'meets (cons f args))))]
+      [(cons 'self args) (%both (all args) (if self (cons 'meets (cons self args)) #t))]
+      [(cons (or 'compare 'arith) (cons _ args)) (all args)]
+      [(cons (or 'cons 'tuple 'first 'rest 'only 'length 'equal 'not) args) (all args)]
+      [(or (? exact-integer?) (? boolean?) '(unit)) #t]))
+  (visit term))
+
+(define (%evaluate term args self)
+  "Return the value of TERM for ARGS, where it calls SELF as itself."
+  (define (value x env)
+    (define (v x) (value x env))
+    (match x
+      [(list 'local i) (cdr (assv i env))]
+      [(or '(unit) (list 'nil _)) '()]
+      [(list 'let i a body) (value body (cons (cons i (v a)) env))]
+      [(list 'if c a b) (if (v c) (v a) (v b))]
+      [(list 'and a b) (and (v a) (v b))]
+      [(list 'or a b) (or (v a) (v b))]
+      [(list 'not a) (not (v a))]
+      [(list 'case s h t a b)
+       (let ((s (v s))) (if (null? s) (v a) (value b (cons (cons h (car s)) (cons (cons t (cdr s)) env)))))]
+      [(list 'cons a b) (cons (v a) (v b))]
+      [(cons 'tuple xs) (map v xs)]
+      [(list (or 'first 'only) a) (car (v a))]
+      [(list 'rest a) (cdr (v a))]
+      [(list 'length a) (length (v a))]
+      [(list 'equal a b) (equal? (v a) (v b))]
+      [(cons (or 'compare 'arith) (cons op xs)) (apply (cdr (assq op %ops)) (map v xs))]
+      [(cons 'call (cons f xs)) (apply f (map v xs))]
+      [(cons 'self xs) (apply self (map v xs))]
+      [(cons 'meets (cons f xs)) (apply (%total-admits? (%terms (hash-table-ref/default %contracts f #f))) (map v xs))]
+      [(or (? exact-integer?) (? boolean?)) x]))
+  (value term (map cons (iota (length args)) args)))
 
 ;; ----- Definitions
 
 ;; Pairs are mutable. Keep the types that were checked, not the caller's.
 (define (%own-type t variables) (%type (%copy t) variables))
-(define (%add-total proc getter name params variables types result code measure)
-  (let ((types (map (lambda (t) (%own-type t variables)) types)) (result (%own-type result variables)))
+(define (%add-total proc getter name params variables types result code measure requires lemmas)
+  (let* ((types (map (lambda (t) (%own-type t variables)) types)) (result (%own-type result variables))
+         (body (%elaborate code params types name result #:given requires #:measured (and measure #t)))
+         (smaller (and measure (%elaborate measure params types #f 'Integer #:given requires)))
+         (needs (if requires (%elaborate requires params types #f 'Boolean) #t))
+         (own? (not (eq? needs #t)))
+         (made (%call-conditions (if smaller (list 'tuple body smaller) body) (and own? proc)))
+         (met (cons 'meets (cons proc (map (lambda (i) (list 'local i)) (iota (length types))))))
+         ;; The precondition itself has to make sense for all arguments.
+         (conditions (%both (%call-conditions needs #f)
+                            (if (and own? (not (eq? made #t))) (list 'or (list 'not met) made) made))))
+    (when (and measure (not (%calls-itself? body))) (error "Only recursion needs a #:measure" name))
+    (when (and (pair? lemmas) (eq? conditions #t)) (error "Only calls with a precondition need #:use" name))
+    (%check-lemmas name lemmas)
     (%register proc getter
       (%declaration name params
-        (let ((body (%elaborate code params types name result)))
-          (when (and measure (not (%calls-itself? body))) (error "Only recursion needs a #:measure" name))
-          (%total variables types result body (and measure (%elaborate measure params types #f 'Integer))))
+        (%total variables types result body smaller needs (and own? (car requires)) lemmas conditions)
         #f))))
+(define (%check-lemmas name lemmas)
+  (for-each (lambda (l)
+              (let ((c (hash-table-ref/default %contracts l #f)))
+                (unless (and c (%theorem? (%terms c))) (error "Expected a theorem" name l))))
+            lemmas))
 (define (%calls-itself? term)
   (and (pair? term) (or (eq? (car term) 'self) (any %calls-itself? (filter pair? term)))))
 
 (define (%add-theorem proc getter name params variables caller-types code hint lemmas)
   (define types (map (lambda (t) (%own-type t variables)) caller-types))
-  (for-each (lambda (l)
-              (let ((c (hash-table-ref/default %contracts l #f)))
-                (unless (and c (%theorem? (%terms c))) (error "Expected a theorem" name l))))
-            lemmas)
+  (define statement (%elaborate code params types #f 'Boolean))
+  (%check-lemmas name lemmas)
   (let ((parameter (lambda (x) (or (list-index (lambda (p) (eq? p x)) params) (error "Unknown parameter in proof hint" name x)))))
     (%register proc getter
       (%declaration name params
-        (%theorem variables types (%elaborate code params types #f 'Boolean)
+        (%theorem variables types statement
           (match hint
             [#f #f]
             [(list 'induction x)
@@ -360,37 +459,48 @@ A total gives (variables types result body measure), a theorem gives
                  (error "Expected a call to a total procedure" name f)))
              (cons 'recursion (cons f (map parameter xs)))]
             [_ (error "Expected (induction xs) or (recursion f x ...)" name hint)])
-          lemmas)
+          lemmas (%call-conditions statement #f))
         #f))))
 
 (define-syntax-shape define-total
-  (_ (name (x type) ...) result doc (optional #:forall (a ...)) (optional #:measure m) body)
+  (_ (name (x type) ...) result doc (optional #:forall (a ...)) (optional #:requires p)
+     (optional #:measure m) (optional #:use (lemma ...)) body)
   (define name doc)
   (bind (a ...) type result)
-  (bind (x ...) m body))
+  (bind (x ...) p m body))
 (define-syntax define-total
   (syntax-rules ()
     "Define a procedure that the prover can reason about.
 Write (define-total (name (x type) ...) result-type doc body). BODY uses
 integers, booleans, lists, tuples, if, let, match, and, or, equal?, length
-and calls to total procedures, including NAME. Options go before BODY:
+and calls to total procedures, including NAME. (error \"message\") marks a
+case that the prover must show to be impossible. Options go before BODY:
 #:forall (A ...) declares type variables, and #:measure gives an integer
-that recursive calls decrease while it is positive."
-    ((_ (name (x type) ...) result doc #:forall vars #:measure m body)
-     (%define-total (name (x type) ...) result doc vars (%closed-code %part (x ...) m) body))
-    ((_ (name (x type) ...) result doc #:forall vars body)
-     (%define-total (name (x type) ...) result doc vars #f body))
-    ((_ (name (x type) ...) result doc #:measure m body)
-     (%define-total (name (x type) ...) result doc () (%closed-code %part (x ...) m) body))
-    ((_ (name (x type) ...) result doc body)
-     (%define-total (name (x type) ...) result doc () #f body))))
+that recursive calls decrease while it is positive. #:requires gives a
+condition on the arguments. BODY may rely on it, and the prover checks it
+for each call, using the theorems that the caller names with #:use
+(theorem ...). Running NAME does not check it."
+    ((_ head result doc . rest) (%define-total head result doc #f () () #f . rest))))
+;; #f and () stand for options that were not given.
 (define-syntax %define-total
   (syntax-rules ()
-    ((_ (name (x type) ...) result doc (a ...) measure body)
+    ((_ head result doc #f m p ls #:forall x . rest) (%define-total head result doc x m p ls . rest))
+    ((_ head result doc vars () p ls #:measure x . rest) (%define-total head result doc vars (x) p ls . rest))
+    ((_ head result doc vars m () ls #:requires x . rest) (%define-total head result doc vars m (x) ls . rest))
+    ((_ head result doc vars m p #f #:use x . rest) (%define-total head result doc vars m p x . rest))
+    ((_ head result doc #f m p ls body) (%define-total head result doc () m p ls body))
+    ((_ head result doc vars m p #f body) (%define-total head result doc vars m p () body))
+    ((_ (name (x type) ...) result doc (a ...) measure requires (lemma ...) body)
      (define name
-       (let ((code (%closed-code %part (name x ...) doc body)) (smaller measure) (get (lambda () name))
+       (let ((code (%closed-code %part (name x ...) doc body)) (get (lambda () name))
+             (smaller (%optional-code (x ...) measure)) (given (%optional-code (x ...) requires))
              (types (let ((a (list 'var 'a)) ...) (list result type ...))))
-         (%add-total (car code) get 'name '(x ...) '(a ...) (cdr types) (car types) code smaller))))))
+         (%add-total (car code) get 'name '(x ...) '(a ...) (cdr types) (car types) code smaller given (list lemma ...)))))
+    ((_ head result doc vars m p ls option x . rest) (error "define-total: Unknown or repeated option" 'option 'head))))
+(define-syntax %optional-code
+  (syntax-rules ()
+    ((_ params ()) #f)
+    ((_ params (x)) (%closed-code %part params x))))
 
 (define-syntax-shape define-theorem
   (_ (name (x type) ...) doc (optional #:forall (a ...))
@@ -403,31 +513,29 @@ that recursive calls decrease while it is positive."
   (syntax-rules ()
     "Define a predicate and claim that it holds for every argument.
 Write (define-theorem (name (x type) ...) doc statement). Options go
-before STATEMENT, in this order: #:forall (A ...) declares type variables.
+before STATEMENT: #:forall (A ...) declares type variables.
 #:by (induction xs) proves it by induction on the list XS, and
 #:by (recursion f x ...) follows the recursive calls of (f x ...).
 #:use (theorem ...) names earlier theorems the proof may use."
-    ((_ head doc #:forall vars . rest) (%define-theorem head doc vars . rest))
-    ((_ head doc . rest) (%define-theorem head doc () . rest))))
+    ((_ head doc . rest) (%define-theorem head doc #f () #f . rest))))
 (define-syntax %define-theorem
   (syntax-rules (recursion)
-    ((_ head doc vars #:by (recursion f . xs) . rest) (%theorem-uses head doc vars (cons 'recursion (cons f 'xs)) . rest))
-    ((_ head doc vars #:by hint . rest) (%theorem-uses head doc vars 'hint . rest))
-    ((_ head doc vars . rest) (%theorem-uses head doc vars #f . rest))))
-(define-syntax %theorem-uses
-  (syntax-rules ()
-    ((_ head doc vars hint #:use (lemma ...) statement) (%finish-theorem head doc vars hint (list lemma ...) statement))
-    ((_ head doc vars hint statement) (%finish-theorem head doc vars hint '() statement))))
-(define-syntax %finish-theorem
-  (syntax-rules ()
-    ((_ (name (x type) ...) doc (a ...) hint lemmas statement)
+    ((_ head doc #f by ls #:forall x . rest) (%define-theorem head doc x by ls . rest))
+    ((_ head doc vars () ls #:by (recursion f . xs) . rest)
+     (%define-theorem head doc vars ((cons 'recursion (cons f 'xs))) ls . rest))
+    ((_ head doc vars () ls #:by hint . rest) (%define-theorem head doc vars ('hint) ls . rest))
+    ((_ head doc vars by #f #:use x . rest) (%define-theorem head doc vars by x . rest))
+    ((_ head doc #f by ls statement) (%define-theorem head doc () by ls statement))
+    ((_ head doc vars by #f statement) (%define-theorem head doc vars by () statement))
+    ((_ (name (x type) ...) doc (a ...) (hint ...) (lemma ...) statement)
      (define name
-       (let ((code (%closed-code %part (x ...) statement)) (by hint) (uses lemmas) (get (lambda () name))
+       (let ((code (%closed-code %part (x ...) statement)) (by (or hint ... #f)) (uses (list lemma ...)) (get (lambda () name))
              (types (let ((a (list 'var 'a)) ...) (list type ...))))
          (unless (string? 'doc) (error "Expected a literal docstring" 'name))
          (let ((run (car code)))
            (define (name x ...) doc (run x ...))
-           (%add-theorem name get 'name '(x ...) '(a ...) types code by uses)))))))
+           (%add-theorem name get 'name '(x ...) '(a ...) types code by uses)))))
+    ((_ head doc vars by ls option x . rest) (error "define-theorem: Unknown or repeated option" 'option 'head))))
 
 ;; ----- Running definitions on inputs of their declared types
 
@@ -469,14 +577,15 @@ Without them, samples would rarely reach a branch on a large constant."
   (define (visit x)
     (match x
       [(? exact-integer? n) (set! found (append (list (- n 1) n (+ n 1)) found))]
-      [(list (or 'local 'nil) _) #f]
+      [(list (or 'local 'nil 'unreachable) _) #f]
       [(list 'let _ value body) (visit value) (visit body)]
       [(list 'case tested _ _ empty nonempty) (for-each visit (list tested empty nonempty))]
       [(cons 'call (cons f args))
        (for-each visit args)
        (unless (memq f seen)
          (set! seen (cons f seen))
-         (visit (%total-body (%terms (hash-table-ref/default %contracts f #f)))))]
+         (visit (%total-body (%terms (hash-table-ref/default %contracts f #f))))
+         (visit (%requires f)))]
       [(cons (or 'compare 'arith) (cons _ args)) (for-each visit args)]
       [(cons _ args) (for-each visit args)]
       [_ #f]))
@@ -502,27 +611,49 @@ Any other error would contradict the type checker, so let it through."
 
 (define (sample-runs proc)
   "Run total PROC on up to 40 samples, for at most two seconds.
-Return a list of pairs of arguments and result. Leave out slow runs."
+Return a list of pairs of arguments and result. Leave out slow runs and
+arguments that do not meet its precondition."
   (let* ((c (hash-table-ref/default %contracts proc #f)) (t (and c (%terms c))) (runs '()))
     (unless (%total? t) (error "Expected a total procedure" proc))
-    (let ((sample (%argument-samples (%total-types t) (%near-literals (%total-body t)))))
+    (let ((sample (%argument-samples (%total-types t) (%near-literals (list 'and (%total-body t) (%total-requires t)))))
+          (admits? (%total-admits? t)))
       (%time-limit 2000
         (lambda ()
-          (do ((i (if (null? (%total-types t)) 1 40) (- i 1))) ((zero? i))
-            (let* ((args (sample)) (start (current-jiffy)) (result (%run proc args)))
-              (when (and result (< (- (current-jiffy) start) (quotient (jiffies-per-second) 50)))
-                (set! runs (cons (cons args (car result)) runs))))))))
+          ;; Few samples may meet a precondition.
+          (let loop ((left (if (null? (%total-types t)) 1 40)) (tries (if admits? 4000 40)))
+            (when (and (positive? left) (positive? tries))
+              (let ((args (sample)))
+                (if (and admits? (not (equal? (%run admits? args) '(#t))))
+                    (loop left (- tries 1))
+                    (let* ((start (current-jiffy)) (result (%run proc args)))
+                      (when (and result (< (- (current-jiffy) start) (quotient (jiffies-per-second) 50)))
+                        (set! runs (cons (cons args (car result)) runs)))
+                      (loop (- left 1) (- tries 1))))))))))
     (delete-duplicates runs)))
 
-(define (find-counterexample theorem)
-  "Return arguments for which THEOREM is false, or #f if none were found.
-Try all small arguments first, then a fixed sequence of larger ones, for at
-most five seconds. So #f does not establish the theorem."
-  (let* ((c (hash-table-ref/default %contracts theorem #f)) (t (and c (%terms c))))
-    (unless (%theorem? t) (error "Expected a theorem" theorem))
-    (define types (%theorem-types t))
+(define (find-failure proc)
+  "Search for arguments that show an error in theorem or total PROC.
+Return (false . ARGUMENTS) if a theorem is false for them. Return
+(calls . ARGUMENTS) if PROC accepts them but breaks the precondition of a
+call or reaches an `error`, itself or in a procedure it calls. Try all
+small arguments first, then a fixed sequence of larger ones, for at most
+five seconds. So #f proves nothing."
+  (let* ((c (hash-table-ref/default %contracts proc #f)) (t (and c (%terms c))) (theorem? (%theorem? t)))
+    (unless (or theorem? (%total? t)) (error "Expected a theorem or total procedure" proc))
+    (define types (if theorem? (%theorem-types t) (%total-types t)))
+    (define conditions (if theorem? (%theorem-conditions t) (%total-conditions t)))
+    ;; A procedure that is called may have the fault. The types rule out
+    ;; other errors.
+    (define (failure args)
+      (guard (e (#t (cons 'calls args))) (checked args)))
+    (define (checked args)
+      (cond ((and (not (eq? conditions #t))
+                  (equal? (%run (lambda args (%evaluate conditions args proc)) args) '(#f)))
+             (cons 'calls args))
+            ((and theorem? (equal? (%run proc args) '(#f))) (cons 'false args))
+            (else #f)))
     (define (search return)
-      (define (try args) (when (equal? (%run theorem args) '(#f)) (return args)))
+      (define (try args) (let ((f (failure args))) (when f (return f))))
       (for-each
         (lambda (size)
           (call/cc
@@ -534,8 +665,15 @@ most five seconds. So #f does not establish the theorem."
                     (set! left (- left 1))
                     (try args)))))))
         '(1 2 3))
-      (let ((sample (%argument-samples types (%near-literals (%theorem-body t)))))
+      (let ((sample (%argument-samples types (%near-literals (if theorem? (%theorem-body t) (list 'and (%total-body t) (%total-requires t)))))))
         (do ((i 0 (+ i 1))) ((= i 20000) #f) (try (sample)))))
-    (%time-limit 5000
-      (lambda ()
-        (if (null? types) (and (equal? (%run theorem '()) '(#f)) '()) (call/cc search))))))
+    (and (or theorem? (not (eq? conditions #t)))
+         (%time-limit 5000
+           (lambda ()
+             (if (null? types) (failure '()) (call/cc search)))))))
+
+(define (find-counterexample proc)
+  "Return arguments for which theorem PROC is false, or #f.
+Also return those with which a theorem or a total procedure breaks the
+precondition of a call, as `find-failure` does. #f proves nothing."
+  (let ((f (find-failure proc))) (and f (cdr f))))

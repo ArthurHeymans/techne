@@ -1,10 +1,12 @@
 (define (numbered prefix i) (string-append prefix (number->string i)))
 (define (binder i) (numbered "_x" i))
+;; KIND is scalar for contracts, definition for a total procedure, or claim
+;; for theorems and calls. REPLAY looks for a witness of a scalar goal.
 (define-record-type obligation
-  (make-goal name vars statement proof proc replay assumptions context)
+  (make-goal name vars statement proof proc kind replay assumptions context)
   obligation?
   (name goal-name) (vars goal-vars) (statement goal-statement)
-  (proof goal-proof) (proc goal-proc) (replay goal-replay)
+  (proof goal-proof) (proc goal-proc) (kind goal-kind) (replay goal-replay)
   (assumptions goal-assumptions) (context goal-context))
 
 ;; Each syntactic call receives an independent, universally quantified
@@ -34,7 +36,7 @@
            (predicate (if cell? (string-append "CellValid " (car vars) " " (lean-list (cdr vars)))
                            (string-append "Valid " (lean-list vars))))
            (statement (string-append signature " : " predicate " " (string-join terms " "))))
-      (make-goal (contract-name spec) (map cons vars params) statement arithmetic-proof proc replay
+      (make-goal (contract-name spec) (map cons vars params) statement arithmetic-proof proc 'scalar replay
                  (if cell? '(exclusive-cell) '()) ""))))
 
 (define (obligations roots)
@@ -43,12 +45,14 @@
       (unless (memq proc seen)
         (set! seen (cons proc seen))
         (let* ((spec (procedure-contract proc))
-               (goal (case (contract-kind spec)
+               (kind (contract-kind spec))
+               (goal (case kind
                        ((integer cell) (scalar-goal proc spec visit))
                        ((total) (total-goal proc spec visit))
                        ((theorem) (theorem-goal proc spec visit))
-                       (else (error "Unknown contract" spec)))))
-          (set! out (cons goal out)))))
+                       (else (error "Unknown contract" spec))))
+               (calls (and (memq kind '(total theorem)) (calls-goal proc spec visit))))
+          (set! out (append (if (and calls (eq? kind 'total)) (list calls goal) (if calls (list goal calls) (list goal))) out)))))
     (for-each visit roots)
     (reverse out)))
 
@@ -65,13 +69,13 @@
 ")
 
 (define-record-type replay
-  (make-replay inputs message)
+  (make-replay name inputs message)
   replay?
-  (inputs replay-inputs) (message replay-message))
+  (name replay-name) (inputs replay-inputs) (message replay-message))
 
-(define (report-replay goal replay)
-  (let ((bindings (map cons (map cdr (goal-vars goal)) (replay-inputs replay))))
-    (write (list 'counterexample (goal-name goal) bindings (replay-message replay)) (current-error-port))
+(define (report-replay proc replay)
+  (let ((bindings (map cons (contract-parameters (procedure-contract proc)) (replay-inputs replay))))
+    (write (list 'counterexample (replay-name replay) bindings (replay-message replay)) (current-error-port))
     (newline (current-error-port))))
 
 ;; A tactic failure alone proves nothing. Report a counterexample only if
@@ -81,7 +85,7 @@
   ((goal-replay goal)
    (lambda (input args)
      (guard (e ((integer-contract-violation? proc e)
-                (make-replay input (error-object-message e)))
+                (make-replay (goal-name goal) input (error-object-message e)))
                (#t #f))
        (apply proc args) #f))))
 
@@ -94,12 +98,11 @@
                   (write (list 'unproved (goal-name goal)) (current-error-port))
                   (newline (current-error-port))
                   (unless (typed? goal)
-                    (cond ((witness goal) => (lambda (w) (report-replay goal w))))))))
+                    (cond ((witness goal) => (lambda (w) (report-replay (goal-proc goal) w))))))))
             goals (iota (length goals))))
-(define (kind goal) (contract-kind (procedure-contract (goal-proc goal))))
-(define (total? goal) (eq? (kind goal) 'total))
-(define (theorem? goal) (eq? (kind goal) 'theorem))
-(define (typed? goal) (or (total? goal) (theorem? goal)))
+(define (definition? goal) (eq? (goal-kind goal) 'definition))
+(define (claim? goal) (eq? (goal-kind goal) 'claim))
+(define (typed? goal) (or (definition? goal) (claim? goal)))
 
 (define (binary-digest path)
   (call-with-port (open-binary-input-file path)
@@ -172,22 +175,23 @@
           (check-samples rest))))
     (let*-values (((todo) (remove hit? goals))
                   ((typed contracts) (partition typed? todo))
-                  ((theorems totals) (partition theorem? typed)))
+                  ((totals claims) (partition definition? typed)))
       (check-all contracts)
       (check-definitions totals)
-      ;; Procedures are now known to terminate, so they can run on samples.
-      ;; A cached proof says nothing about the VM running them now, so these
-      ;; checks include cached goals.
-      (check-samples (filter total? goals))
-      ;; Report a false theorem directly instead of waiting for tactics.
+      ;; Procedures are now known to terminate, so they can run. Report a
+      ;; false claim directly instead of waiting for tactics.
       (for-each
-        (lambda (goal)
-          (let ((replay ((goal-replay goal) #f)))
+        (lambda (proc)
+          (let ((replay (refute proc)))
             (when replay
-              (report-replay goal replay)
-              (error "Theorem is false" (goal-name goal)))))
-        (filter theorem? goals))
-      (check-all theorems)
+              (report-replay proc replay)
+              (error (replay-message replay) (replay-name replay)))))
+        (delete-duplicates (map goal-proc (filter claim? goals))))
+      (check-all claims)
+      ;; No call breaks a precondition now, so no sample can fail. A cached
+      ;; proof says nothing about the VM running them now, so these checks
+      ;; include cached goals.
+      (check-samples (filter definition? goals))
       ;; Never publish a caller if any of its dependencies failed.
       (when (and cache (pair? todo))
         (unless (string=? digest (binary-digest lean)) (error "Lean executable changed during verification"))
