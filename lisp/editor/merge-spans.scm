@@ -1,7 +1,7 @@
-;;; Highlight runs. verify/spans/theorems.scm states what merge-runs
+;;; Highlight runs. verify/spans/theorems.scm proves what merge-spans
 ;;; guarantees for every list, in any order.
-(import (techne verify))
-(provide merge-spans merge-runs add-spans add-span insert-span)
+(import (techne verify) (techne sorting))
+(provide merge-spans add-spans add-span insert-span)
 
 (define Span (Tuple Integer Integer))
 
@@ -20,18 +20,12 @@
     [(list start end) (if (< start end) (insert-span start end runs) runs)]))
 
 (define-total (add-spans (spans (List Span)) (runs (List Span))) (List Span)
-  "Add the positions in each of SPANS to the separate runs RUNS."
-  (match spans ['() runs] [(cons span rest) (add-spans rest (add-span span runs))]))
+  "Add the positions in SPANS, the last first, to the runs RUNS."
+  (match spans ['() runs] [(cons span rest) (add-span span (add-spans rest runs))]))
 
-(define-total (merge-runs (spans (List Span))) (List Span)
-  "Return separate runs covering exactly the positions in SPANS."
-  (add-spans spans '()))
-
-;; Sorting is only for speed: with later spans first, each goes in front of
-;; the runs so far. The runs are separate whatever order it gives. They
-;; cover the same positions as long as it returns the same spans.
-(define (merge-spans spans)
+;; Sorting is only for speed: from the last span to the first, each goes in
+;; front of the runs so far or joins the first ones. A few spans are not
+;; worth it.
+(define-total (merge-spans (spans (List Span))) (List Span)
   "Return SPANS merged into separate runs in ascending order."
-  (merge-runs (if (or (null? spans) (null? (cdr spans)))
-                  spans
-                  (sort spans (lambda (a b) (> (car a) (car b)))))))
+  (add-spans (if (<= (length spans) 16) spans (sort-by-key spans)) '()))

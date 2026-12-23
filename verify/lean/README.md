@@ -109,7 +109,12 @@ A proof tries one search after the hint given with `#:by`:
 - `(recursion f x ...)` to follow the recursive calls of `(f x ...)`.
 
 `#:use (lemma ...)` names earlier theorems it may use. If a proof fails,
-state the missing step as another theorem. The verifier first runs every
+state the missing step as another theorem. Lean's `grind` applies a lemma
+where it finds terms that look like parts of it. It may choose a comparison
+as such a part and then miss places where the lemma would help. If so, write
+the comparison last: `(implies (all-from? k xs) (or (all-from? j xs)
+(< k j)))`, not `(implies (and (<= j k) (all-from? k xs)) (all-from? j xs))`.
+The verifier first runs every
 theorem on many small inputs, which usually finds the arguments that make a
 false one fail. The search stops after five seconds. A false theorem it
 misses is only reported as unproved.
@@ -117,12 +122,15 @@ misses is only reported as unproved.
 A total procedure does not check its arguments. The proofs only cover
 arguments of the declared types.
 
-`lisp/editor/merge-spans.scm` merges highlight spans with total
-procedures. `verify/spans/theorems.scm` proves that `merge-runs` returns
-separate, nonempty runs covering the same positions as any input. Nothing
-in the verifier knows about spans. The editor sorts the spans first. That
-is for speed: the runs are separate whatever `sort` returns, and they cover
-the same positions as long as it returns the same spans.
+`(techne sorting)` has `sort-by-key`, a stable sort of lists of
+`(KEY ITEM)` by integer key. `verify/sorting/theorems.scm` proves that its
+keys ascend and that, for each key, the entries are those of the input in
+the same order. A total procedure cannot take a procedure such as `<`.
+
+`lisp/editor/merge-spans.scm` uses it to merge highlight spans.
+`verify/spans/theorems.scm` proves that `merge-spans` returns separate,
+nonempty runs covering the same positions as any input. Nothing in the
+verifier knows about sorting or spans.
 
 ## Checking a build
 

@@ -24,6 +24,18 @@
   (assert-equal '((-2 9007199254740993)) (merge-spans '((0 9007199254740993) (-2 0))))
   (assert-equal '((1 2)) (merge-spans '((5 5) (1 2) (4 3))))
   (define many (map (lambda (i) (list (* 3 i) (+ 1 (* 3 i)))) (iota 2000)))
+  (assert-equal many (merge-spans (reverse many)))
+  ;; Spans in no order, on both sides of the length where sorting starts.
+  (for-each
+    (lambda (n)
+      (let* ((xs (map (lambda (i) (let ((k (modulo (* i 37) 101))) (list k (+ k (modulo i 4))))) (iota n))) (out (merge-spans xs)))
+        (assert-true (separate? out))
+        (assert-true (every (lambda (p) (eq? (covers? xs p) (covers? out p))) (iota 110 -2)))))
+    '(8 15 16 17 18 40 100)))
+
+;; Without the sort each span would walk past all of the runs before it.
+(define-test "merging many spans does not take quadratic time" #:timeout 10
+  (define many (map (lambda (i) (list (* 3 i) (+ 1 (* 3 i)))) (iota 50000)))
   (assert-equal many (merge-spans (reverse many))))
 
 ;; Change the production source once. Running the same theorems, without a
@@ -32,7 +44,9 @@
   (define here (test-file-directory))
   (define (put path text) (call-with-output-file path (lambda (port) (display text port))))
   (let ((parts (string-split (file->string (path-join here "../../lisp/editor/merge-spans.scm")) old))
-        (theorems (string-split (file->string (path-join here "theorems.scm")) "../../lisp/editor/merge-spans.scm")))
+        (theorems (string-split
+                    (string-join (string-split (file->string (path-join here "theorems.scm")) "../sorting/") (path-join here "../sorting/"))
+                    "../../lisp/editor/merge-spans.scm")))
     (assert-equal '(2 2) (map length (list parts theorems)))
     (call-with-temporary-directory
       (lambda (dir)
@@ -44,7 +58,7 @@
 
 (define-test "the theorems notice touching, nested, widened and dropped runs"
   (for-each (lambda (m) (apply mutate m))
-    '(("(< end a)" "(<= end a)" runs-are-separated)
-      ("(max end b)" "end" runs-cover-the-input)
-      ("(min start a)" "(- (min start a) 1)" runs-cover-the-input)
-      ("(cons (list a b) (insert-span start end rest))" "(insert-span start end rest)" runs-cover-the-input))))
+    '(("(< end a)" "(<= end a)" spans-are-separated)
+      ("(max end b)" "end" spans-cover-the-input)
+      ("(min start a)" "(- (min start a) 1)" spans-cover-the-input)
+      ("(cons (list a b) (insert-span start end rest))" "(insert-span start end rest)" spans-cover-the-input))))
