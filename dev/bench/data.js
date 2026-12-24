@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798097160631,
+  "lastUpdate": 1798097162565,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -86660,6 +86660,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 470945082,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 119123,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "780c82cbc24fc19fee8f6a10b813badcda00a2c3",
+          "message": "Merge pull request #538 from ArthurHeymans/fix/node-hop-reason\n\nnode: say why a hop failed, whatever notices it first",
+          "timestamp": "2026-12-24T08:10:42+01:00",
+          "tree_id": "ce3041cfcd0b9edad56c5cf179ee16eb3c9d1af3",
+          "url": "https://github.com/ArthurHeymans/techne/commit/780c82cbc24fc19fee8f6a10b813badcda00a2c3"
+        },
+        "date": 1798097162502,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 546677963,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 470955301,
             "unit": "instructions"
           },
           {
