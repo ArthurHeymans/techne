@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798149384048,
+  "lastUpdate": 1798149385796,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -87008,6 +87008,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 470955301,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 119123,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "c9e0c4f51356aa88227670d177f8f42b2258f3ed",
+          "message": "Merge pull request #540 from ArthurHeymans/fix/node-interrupt-race\n\nnode: order evaluations and interrupts so early interrupts are not lost",
+          "timestamp": "2026-12-24T22:51:15+01:00",
+          "tree_id": "1e45ee0a689a511b89cbdb9b15f67e875f0c016d",
+          "url": "https://github.com/ArthurHeymans/techne/commit/c9e0c4f51356aa88227670d177f8f42b2258f3ed"
+        },
+        "date": 1798149385697,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 546723015,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 470968609,
             "unit": "instructions"
           },
           {
