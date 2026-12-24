@@ -108,3 +108,89 @@
   (assert-raises "Expected a call" (let () (define-theorem (t (x Integer)) "Doc." #:by (recursion ordinary x) #t) #f))
   (assert-raises "Expected (induction xs)" (let () (define-theorem (t (x Integer)) "Doc." #:by (guess x) #t) #f))
   (assert-raises "Expected a theorem" (let () (define-theorem (t (x Integer)) "Doc." #:use (append2) #t) #f)))
+
+(define-total (head (xs (List A))) A "Return the first of XS." #:forall (A) #:requires (pair? xs) (car xs))
+(define-total (never (n Integer)) Integer "Return N." #:requires #f n)
+(define-total (less (n Integer)) Integer "Return N - 1." #:requires (< 0 n) (- n 1))
+(define-total (boom (n Integer)) Integer "Fail at 0." (if (= n 0) (error "No") 1))
+(define-total (calls-boom (n Integer)) Integer "Call BOOM." (boom n))
+
+(define-test "a body may rely on its precondition, and running it does not check it"
+  (assert-equal 1 (head '(1 2)))
+  (assert-equal 3 (never 3))
+  (assert-raises "expected pair" (head '()))
+  (define-total (item (xs (List A)) (i Integer)) A "Return item I of XS." #:forall (A)
+    #:requires (and (<= 0 i) (< i (length xs)))
+    (match xs ['() (error "No such item")] [(cons x rest) (if (= i 0) x (item rest (- i 1)))]))
+  (assert-equal 'c (item '(a b c) 2))
+  (assert-raises "Type mismatch" (let () (define-total (f (n Integer)) Integer "Doc." #:requires n n) #f))
+  (assert-raises "List may be empty"
+    (let () (define-total (f (xs (List Integer)) (ys (List Integer))) Integer "Doc." #:requires (pair? xs) (car ys)) #f)))
+
+(define-test "options come in any order, and only where they do something"
+  (define-total (down (n Integer)) Integer "Return 0." #:measure n #:requires (<= 0 n) (if (= n 0) 0 (down (- n 1))))
+  (assert-equal 0 (down 3))
+  (define-theorem (fact) "Trivial." #t)
+  (assert-raises "Only calls with a precondition" (let () (define-total (f (n Integer)) Integer "Doc." #:use (fact) n) #f))
+  (assert-raises "Expected a theorem" (let () (define-total (f (n Integer)) Integer "Doc." #:use (head) (never n)) #f))
+  (assert-raises "repeated option"
+    (let () (define-total (f (n Integer)) Integer "Doc." #:requires #t #:requires #f n) #f))
+  (assert-raises "Unknown or repeated option" (let () (define-total (f (n Integer)) Integer "Doc." #:by (induction n) n) #f))
+  (assert-raises "Unknown or repeated option"
+    (let () (define-total (f (n Integer)) Integer "Doc." #:forall () #:forall () n) #f))
+  (assert-raises "Unknown or repeated option" (let () (define-theorem (t (n Integer)) "Doc." #:use () #:use (head) #t) #f))
+  (define-theorem (any-order (xs (List A))) "Doc." #:use (fact) #:by (induction xs) #:forall (A) (equal? xs xs))
+  (assert-true (any-order '(1)))
+  (assert-raises "Unknown or repeated option" (let () (define-theorem (t (n Integer)) "Doc." #:requires #f #t) #f))
+  (assert-raises "Unknown or repeated option" (let () (define-theorem (t (n Integer)) "Doc." #:use (fact) #:use () #t) #f)))
+
+(define-test "small inputs find a call that breaks a precondition"
+  (define-syntax finds
+    (syntax-rules () ((_ expected (x type) result body)
+                      (let () (define-total (f (x type)) result "Doc." body) (assert-equal expected (find-counterexample f))))))
+  (finds #f (xs (List Integer)) Integer (if (null? xs) 0 (head xs)))
+  (finds '(()) (xs (List Integer)) Integer (head xs))
+  (finds '(()) (xs (List Integer)) Integer (let ((x (head xs))) 1))
+  (finds '((())) (xs (List (List Integer))) Integer (if (null? xs) 0 (head (head xs))))
+  (finds '(0) (n Integer) Integer (never n))
+  (finds #f (n Integer) Integer (if (< n n) (never n) 0))
+  (finds '(77777) (n Integer) Integer (if (= n 77777) (error "Not this one") 0))
+  ;; What was tested before a call counts, and calls can be anywhere.
+  (finds #f (n Integer) Boolean (and (< 0 n) (<= 0 (less n))))
+  (finds '(0) (n Integer) Boolean (and (<= 0 (less n)) (< 0 n)))
+  (finds #f (n Integer) Boolean (or (<= n 0) (<= 0 (less n))))
+  (finds '(0) (n Integer) Integer (if (= 5 (less n)) 1 2))
+  (finds '(1) (n Integer) Integer (if (< 0 n) (less (less n)) 0))
+  (finds '(0) (n Integer) (List Integer) (append2 (list (never n)) '()))
+  (define-total (h (n Integer)) Integer "Doc." #:measure (less n) (if (< n 2) 0 (h (- n 1))))
+  (assert-equal '(0) (find-counterexample h))
+  ;; Its own precondition holds first, but not for its recursive call.
+  (define-total (g (n Integer)) Integer "Doc." #:requires (< 0 n) #:measure n (if (< n 0) 0 (g (- n 1))))
+  (assert-equal '(1) (find-counterexample g))
+  ;; A precondition may use another, if it does so for all arguments.
+  (define-total (up (xs (List Integer))) Integer "Doc." #:requires (< 0 (head xs)) 1)
+  (assert-equal '(()) (find-counterexample up))
+  (define-total (up2 (xs (List Integer))) Integer "Doc." #:requires (and (pair? xs) (< 0 (head xs))) (less (head xs)))
+  (assert-false (find-counterexample up2))
+  ;; A list of one is not its element.
+  (define-total (one (x (Tuple Boolean))) Integer "Doc." #:requires (not (car x)) (if (car x) (error "No") 0))
+  (assert-false (find-counterexample one))
+  (define-total (last-of (x (Tuple Integer Integer))) Integer "Doc." (if (= 5 (cadr x)) (less (cadr x)) 0))
+  (assert-false (find-counterexample last-of))
+  ;; The fault may be in a procedure that is called.
+  (define-theorem (boom-1 (n Integer)) "Doc." (= 1 (calls-boom n)))
+  (assert-equal '(calls 0) (find-failure boom-1))
+  ;; The search tells a broken call from a false theorem.
+  (define-theorem (wrong (n Integer)) "False at 1." (or (<= n 0) (< (less n) 0)))
+  (assert-equal '(false 1) (find-failure wrong))
+  (assert-equal '(calls 1) (find-failure g))
+  ;; A theorem says nothing about calls outside a precondition.
+  (define-theorem (late (xs (List Integer))) "Too late." (or (= (head xs) (head xs)) (null? xs)))
+  (assert-equal '(()) (find-counterexample late))
+  (define-theorem (first (xs (List Integer))) "In time." (or (null? xs) (= (head xs) (car xs))))
+  (assert-false (find-counterexample first)))
+
+(define-test "samples meet the precondition"
+  (assert-true (every (lambda (run) (pair? (caar run))) (sample-runs head)))
+  (assert-true (> (length (sample-runs head)) 5))
+  (assert-equal '() (sample-runs never)))

@@ -1,6 +1,6 @@
 ;;; Proofs of total procedures and theorems, and claims Lean must reject.
 (import (techne test) (techne path))
-(test-file #:environment 'host)
+(test-file #:environment 'host #:timeout 900)
 
 ;; Verify a file of FORMS. Return the exit status and all output.
 (define (verify . forms)
@@ -141,8 +141,63 @@
       (call-with-output-file path
         (lambda (port)
           (write '(import (techne verify)) port)
-          (write '(define-total (twice (n Integer)) Integer "Double." (* 2 n)) port)))
+          (write '(define-total (twice (n Integer)) Integer "Double." (* 2 n)) port)
+          ;; The check that runs procedures says so if it cannot.
+          (write '(define-total (never (n Integer)) Integer "Return N." #:requires #f n) port)))
       (assert-equal 0 (car (run)))
       (let ((again (run)))
         (assert-equal 0 (car again))
-        (assert-true (string-contains (cadr again) "(proved 0 cached 1)") (cadr again))))))
+        (assert-true (string-contains (cadr again) "(proved 0 cached 2)") (cadr again))
+        (assert-true (string-contains (cadr again) "(not-sampled never)") (cadr again))))))
+
+(define head
+  '(define-total (head (xs (List A))) A "First." #:forall (A) #:requires (pair? xs) (car xs)))
+
+(define-test "calls meet preconditions, by the path to them or by a theorem" #:timeout 120
+  (accept "(proved 18 cached 0)" head
+    '(define-total (head-or-0 (xs (List Integer))) Integer "First or 0." (if (null? xs) 0 (head xs)))
+    '(define-total (item (xs (List A)) (i Integer)) A "Item I." #:forall (A)
+       #:requires (and (<= 0 i) (< i (length xs)))
+       (match xs ['() (error "No such item")] [(cons x rest) (if (= i 0) x (item rest (- i 1)))]))
+    '(define-total (from? (k Integer) (xs (List Integer))) Boolean "K is at most the first."
+       (match xs ['() #t] [(cons x _) (<= k x)]))
+    '(define-total (sorted? (xs (List Integer))) Boolean "Ascending."
+       (match xs ['() #t] [(cons x rest) (and (from? x rest) (sorted? rest))]))
+    '(define-total (insert (x Integer) (xs (List Integer))) (List Integer) "Insert X." #:requires (sorted? xs)
+       (match xs ['() (list x)] [(cons y rest) (if (<= x y) (cons x xs) (cons y (insert x rest)))]))
+    '(define-theorem (insert-sorted (x Integer) (xs (List Integer))) "Order is kept." #:by (induction xs)
+       (implies (sorted? xs) (sorted? (insert x xs))))
+    '(define-total (ones (xs (List Integer))) (List Integer) "As many ones."
+       (match xs ['() '()] [(cons _ rest) (cons 1 (ones rest))]))
+    '(define-theorem (ones-sorted (xs (List Integer))) "They are equal." #:by (induction xs) (sorted? (ones xs)))
+    '(define-total (add (x Integer) (xs (List Integer))) (List Integer) "Insert X in ones." #:use (ones-sorted)
+       (insert x (ones xs)))
+    '(define-theorem (head-is-first (x A) (xs (List A))) "What it returns." #:forall (A) (equal? x (head (cons x xs))))))
+
+(define-test "recursion may end only because of the precondition" #:timeout 60
+  (accept "(proved 4 cached 0)"
+    '(define-total (down (n Integer)) Integer "0." #:requires (<= 0 n) #:measure n (if (= n 0) 0 (down (- n 1))))
+    '(define-theorem (down-0 (n Integer)) "It is 0." #:by (recursion down n) (implies (<= 0 n) (= 0 (down n))))))
+
+;; Lean's functions have some value for every argument. For head and an
+;; empty list of integers that is 0. Nothing may be proved from that.
+(define-test "nothing is proved about a call outside the precondition" #:timeout 200
+  (for-each (lambda (statement)
+              (refuse "(counterexample (calls claim) ((xs)) \"A precondition fails or an error is reached\")" head
+                `(define-theorem (claim (xs (List Integer))) "False." ,statement)))
+    '((implies (null? xs) (= 0 (head xs)))
+      (= (head xs) (head xs))
+      (or (= (head xs) (head xs)) (null? xs))))
+  (refuse "(counterexample (calls g)" head
+    '(define-total (g (xs (List Integer))) Integer "Hidden." (let ((x (head xs))) 1))
+    '(define-theorem (g-1 (xs (List Integer))) "Not if G fails." (= 1 (g xs))))
+  (refuse "(counterexample (calls g)"
+    '(define-total (never (n Integer)) Integer "Not to be called." #:requires #f n)
+    '(define-total (g (n Integer)) Integer "Calls it." (never n))))
+
+(define-test "a broken call that the search misses stays unproved" #:timeout 80
+  (refuse "(unproved (calls g))"
+    '(define-total (g (n Integer)) Integer "Fails at 1001." (if (= (* n n) 1002001) (error "No") 1)))
+  (refuse "(unproved (calls claim))"
+    '(define-total (safe (n Integer)) Integer "Return N." #:requires (not (= (* n n) 1002001)) n)
+    '(define-theorem (claim (n Integer)) "True where SAFE may be called." (= (safe n) (safe n)))))
