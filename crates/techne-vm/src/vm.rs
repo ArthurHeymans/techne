@@ -482,7 +482,7 @@ impl std::fmt::Display for Description {
     }
 }
 
-pub use crate::stop::{ExecId, INTERRUPTED, InterruptHandle, KILLED, Stop, TASK_KILLED};
+pub use crate::stop::{ExecId, INTERRUPTED, InterruptHandle, KILLED, PendingExecution, Stop, TASK_KILLED};
 
 impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -6570,6 +6570,44 @@ impl Vm {
         self.stops.run(self.running_execution());
     }
 
+    /// Run `f` as the reserved top-level execution `exec`
+    /// (`InterruptHandle::new_execution`), preserving panic containment,
+    /// poison checks and memory-growth refusal.
+    pub fn run_execution<T>(&mut self, exec: PendingExecution, f: impl FnOnce(&mut Vm) -> Result<T, Error>) -> Result<T, Error> {
+        if self.poisoned().is_some() {
+            return Err(self.poison_error());
+        }
+        assert!(self.active.is_empty(), "run_execution requires no active execution");
+        let id = exec.take(&self.stops);
+        self.run_execution_id(id, f)
+    }
+
+    fn run_execution_id<T>(&mut self, id: ExecId, f: impl FnOnce(&mut Vm) -> Result<T, Error>) -> Result<T, Error> {
+        self.enter_execution(id);
+        // A panic in the execution — a native's, called by the
+        // interpreter (`call_native_running`), or the VM's own — unwinds
+        // to here and retires the world: what it left half done (a task's
+        // stack swapped in, frames pushed) is never run again, only
+        // dropped. Compiled code's natives and helpers contain theirs at
+        // their `extern "C"` boundary, which a panic cannot cross.
+        let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.poll_interrupt()?;
+            f(self)
+        })) {
+            Ok(result) => result,
+            Err(panic) => Err(self.contain_panic(panic)),
+        };
+        // Ending well, refused for what it grew all the same — and a
+        // completion on a meanwhile-poisoned world is no completion.
+        let result = match result {
+            Ok(_) if self.poisoned().is_some() => Err(self.poison_error()),
+            Ok(v) => self.growth_stop(id).map_or(Ok(v), Err),
+            other => other,
+        };
+        self.leave_execution(id);
+        result
+    }
+
     /// Run `f` as an execution of its own if the host calls it, else as
     /// part of the running one.
     fn as_execution<T>(&mut self, f: impl FnOnce(&mut Vm) -> Result<T, Error>) -> Result<T, Error> {
@@ -6588,26 +6626,7 @@ impl Vm {
             return result;
         }
         let id = self.new_execution();
-        self.enter_execution(id);
-        // A panic in the execution — a native's, called by the
-        // interpreter (`call_native_running`), or the VM's own — unwinds
-        // to here and retires the world: what it left half done (a task's
-        // stack swapped in, frames pushed) is never run again, only
-        // dropped. Compiled code's natives and helpers contain theirs at
-        // their `extern "C"` boundary, which a panic cannot cross.
-        let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self))) {
-            Ok(result) => result,
-            Err(panic) => Err(self.contain_panic(panic)),
-        };
-        // Ending well, refused for what it grew all the same — and a
-        // completion on a meanwhile-poisoned world is no completion.
-        let result = match result {
-            Ok(_) if self.poisoned().is_some() => Err(self.poison_error()),
-            Ok(v) => self.growth_stop(id).map_or(Ok(v), Err),
-            other => other,
-        };
-        self.leave_execution(id);
-        result
+        self.run_execution_id(id, f)
     }
 
     /// Why this world was retired by a contained panic, if it was. A

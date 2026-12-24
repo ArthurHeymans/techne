@@ -911,7 +911,7 @@ fn natives(vm: &mut Vm) {
         "(node-transport-pid node)" => |n: Foreign<NodeRef>| n.0.0.transport_pid().map(|p| p as i64);
     }
     techne_vm::procedures! { vm;
-        /// Interrupt what NODE is evaluating.
+        /// Interrupt the evaluation running on NODE and any queued on this connection.
         "(node-interrupt node)" => |n: Foreign<NodeRef>| n.0.0.conn.notify(Request::Interrupt);
     }
     techne_vm::procedures! { vm;

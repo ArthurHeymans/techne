@@ -98,6 +98,152 @@ fn interrupting_a_remote_evaluation() {
     assert_eq!(eval(&mut vm, r#"(node-eval n "(* 6 7)")"#), "42");
 }
 
+#[test]
+fn an_interrupt_sent_before_evaluation_starts_is_not_lost() {
+    use std::collections::HashMap;
+    use techne_node::protocol::{Message, Outcome, Reply, Request, Response, handshake, read_frame, write_frame};
+
+    async fn read_replies<R: tokio::io::AsyncRead + Unpin>(input: &mut R, n: usize, label: &str) -> HashMap<u64, Response> {
+        let mut replies = HashMap::with_capacity(n);
+        for _ in 0..n {
+            let msg = tokio::time::timeout(Duration::from_secs(5), read_frame::<Message<Response>>(input))
+                .await
+                .unwrap_or_else(|_| panic!("{label}: timeout"))
+                .unwrap_or_else(|e| panic!("{label}: {e}"))
+                .unwrap_or_else(|| panic!("{label}: unexpected eof"));
+            replies.insert(msg.id, msg.body);
+        }
+        replies
+    }
+
+    techne_process::runtime().block_on(async {
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_techne-node"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut input = child.stdout.take().unwrap();
+        let mut out = child.stdin.take().unwrap();
+        handshake(&mut input, &mut out, None).await.unwrap();
+        write_frame(
+            &mut out,
+            &Message {
+                id: 1,
+                body: Request::Eval {
+                    source: "(begin (define side-effect 0) (lambda () (begin (set! side-effect (+ side-effect 1)) (let loop () (loop)))))"
+                        .into(),
+                    module: None,
+                },
+            },
+        )
+        .await
+        .unwrap();
+        let replies = read_replies(&mut input, 1, "prepare loop handle").await;
+        let loop_handle = match replies[&1].as_ref().unwrap() {
+            Reply::Evaluated { outcome: Outcome::Handle { id, .. }, .. } => *id,
+            other => panic!("expected handle, got {other:?}"),
+        };
+
+        // Queue a mutating Eval behind a non-terminating Eval and wait for a
+        // ListProcesses barrier so both are enqueued before Interrupt arrives.
+        // The queued Eval cannot start before Interrupt and must not run its
+        // side effect before being interrupted.
+        write_frame(&mut out, &Message { id: 10, body: Request::Eval { source: "(let loop () (loop))".into(), module: None } })
+            .await
+            .unwrap();
+        write_frame(
+            &mut out,
+            &Message {
+                id: 11,
+                body: Request::Eval { source: "(begin (set! side-effect (+ side-effect 1)) (let loop () (loop)))".into(), module: None },
+            },
+        )
+        .await
+        .unwrap();
+        write_frame(&mut out, &Message { id: 12, body: Request::ListProcesses }).await.unwrap();
+        let barrier = read_replies(&mut input, 1, "Eval queue barrier").await;
+        assert!(matches!(barrier.get(&12), Some(Ok(Reply::Processes(_)))), "{barrier:?}");
+        write_frame(&mut out, &Message { id: 0, body: Request::Interrupt }).await.unwrap();
+        write_frame(&mut out, &Message { id: 13, body: Request::Eval { source: "side-effect".into(), module: None } }).await.unwrap();
+        let replies = read_replies(&mut input, 3, "pre-start interrupt on queued Eval was lost").await;
+        assert!(matches!(&replies[&10], Err(e) if e == "interrupted"), "{:?}", replies[&10]);
+        assert!(matches!(&replies[&11], Err(e) if e == "interrupted"), "{:?}", replies[&11]);
+        assert!(matches!(replies[&13], Ok(Reply::Evaluated { outcome: Outcome::Data(ref s), .. }) if s == "0"), "{:?}", replies[&13]);
+
+        // Same deterministic pre-start window for Apply.
+        write_frame(&mut out, &Message { id: 20, body: Request::Eval { source: "(let loop () (loop))".into(), module: None } })
+            .await
+            .unwrap();
+        write_frame(&mut out, &Message { id: 21, body: Request::Apply { f: loop_handle, args: vec![] } }).await.unwrap();
+        write_frame(&mut out, &Message { id: 22, body: Request::ListProcesses }).await.unwrap();
+        let barrier = read_replies(&mut input, 1, "Apply queue barrier").await;
+        assert!(matches!(barrier.get(&22), Some(Ok(Reply::Processes(_)))), "{barrier:?}");
+        write_frame(&mut out, &Message { id: 0, body: Request::Interrupt }).await.unwrap();
+        write_frame(&mut out, &Message { id: 23, body: Request::Eval { source: "side-effect".into(), module: None } }).await.unwrap();
+        let replies = read_replies(&mut input, 3, "pre-start interrupt on queued Apply was lost").await;
+        assert!(matches!(&replies[&20], Err(e) if e == "interrupted"), "{:?}", replies[&20]);
+        assert!(matches!(&replies[&21], Err(e) if e == "interrupted"), "{:?}", replies[&21]);
+        assert!(matches!(replies[&23], Ok(Reply::Evaluated { outcome: Outcome::Data(ref s), .. }) if s == "0"), "{:?}", replies[&23]);
+
+        // All prior evaluations have finished; an idle Interrupt does not break
+        // a later evaluation.
+        write_frame(&mut out, &Message { id: 30, body: Request::Interrupt }).await.unwrap();
+        let replies = read_replies(&mut input, 1, "idle Interrupt reply").await;
+        assert!(matches!(replies[&30], Ok(Reply::Unit)), "{:?}", replies[&30]);
+        write_frame(&mut out, &Message { id: 31, body: Request::Eval { source: "(+ 40 2)".into(), module: None } }).await.unwrap();
+        let replies = read_replies(&mut input, 1, "Eval after idle Interrupt").await;
+        assert!(matches!(replies[&31], Ok(Reply::Evaluated { outcome: Outcome::Data(ref s), .. }) if s == "42"), "{:?}", replies[&31]);
+
+        // In a shared session, an Interrupt from another client breaks the
+        // running evaluation without cancelling the first client's queued work.
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("running");
+        let spawn_client = || {
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_techne-node"))
+                .env("TECHNE_NODE_DIR", dir.path())
+                .env("TECHNE_NODE_IDLE_SECS", "30")
+                .env("TECHNE_NODE_SCOPE", "0")
+                .args(["--session", "interrupt-isolation"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap()
+        };
+        let mut a = spawn_client();
+        let (mut a_in, mut a_out) = (a.stdout.take().unwrap(), a.stdin.take().unwrap());
+        handshake(&mut a_in, &mut a_out, None).await.unwrap();
+        let mut b = spawn_client();
+        let (mut b_in, mut b_out) = (b.stdout.take().unwrap(), b.stdin.take().unwrap());
+        handshake(&mut b_in, &mut b_out, None).await.unwrap();
+
+        let loop_src =
+            format!("(begin (call-with-output-file {:?} (lambda (p) (display 1 p))) (let loop () (loop)))", marker.display().to_string());
+        write_frame(&mut a_out, &Message { id: 1, body: Request::Eval { source: loop_src, module: None } }).await.unwrap();
+        write_frame(&mut a_out, &Message { id: 2, body: Request::Eval { source: "(* 6 7)".into(), module: None } }).await.unwrap();
+        write_frame(&mut a_out, &Message { id: 3, body: Request::ListProcesses }).await.unwrap();
+        // Receiving ListProcesses proves the daemon has queued both Evals from A.
+        let barrier = read_replies(&mut a_in, 1, "session barrier").await;
+        assert!(matches!(barrier.get(&3), Some(Ok(Reply::Processes(_)))), "{barrier:?}");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !marker.exists() {
+            assert!(Instant::now() < deadline, "client A loop did not start");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // Client B interrupts the stuck session.
+        write_frame(&mut b_out, &Message { id: 1, body: Request::Interrupt }).await.unwrap();
+        let b_reply = read_replies(&mut b_in, 1, "client B Interrupt").await;
+        assert!(matches!(b_reply[&1], Ok(Reply::Unit)), "{b_reply:?}");
+        // Client A's running loop is interrupted, but its queued Eval still runs.
+        let a_replies = read_replies(&mut a_in, 2, "client A replies after B Interrupt").await;
+        assert!(matches!(&a_replies[&1], Err(e) if e == "interrupted"), "{:?}", a_replies[&1]);
+        assert!(matches!(a_replies[&2], Ok(Reply::Evaluated { outcome: Outcome::Data(ref s), .. }) if s == "42"), "{:?}", a_replies[&2]);
+        write_frame(&mut b_out, &Message { id: 0, body: Request::Shutdown }).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_secs(5), b.wait()).await.is_ok(), "session daemon did not shut down");
+    });
+}
+
 /// Children of `pid` whose command is `name`.
 fn children_named(pid: u32, name: &str) -> Vec<u32> {
     std::fs::read_dir("/proc")

@@ -1443,7 +1443,7 @@
       "is_macro": false
     },
     "node-interrupt": {
-      "description": "(node-interrupt node)  built-in procedure, @source@/crates/techne-node/src/lib.rs:915\n\nInterrupt what NODE is evaluating.",
+      "description": "(node-interrupt node)  built-in procedure, @source@/crates/techne-node/src/lib.rs:915\n\nInterrupt the evaluation running on NODE and any queued on this connection.",
       "is_macro": false
     },
     "node-kind": {
