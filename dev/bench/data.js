@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798096568919,
+  "lastUpdate": 1798096571042,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -86317,6 +86317,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor Lisp loaded",
             "value": 119122,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "017702967ccbd5e867d210971446b682d6955fa7",
+          "message": "Merge pull request #539 from ArthurHeymans/lisp/total-requires\n\nverify: preconditions on total procedures",
+          "timestamp": "2026-12-24T08:10:30+01:00",
+          "tree_id": "e860ef30ada2a3663a8eaa30d2e9d930ae001b67",
+          "url": "https://github.com/ArthurHeymans/techne/commit/017702967ccbd5e867d210971446b682d6955fa7"
+        },
+        "date": 1798096570936,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 546674615,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 470945082,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 119123,
             "unit": "data"
           }
         ]
