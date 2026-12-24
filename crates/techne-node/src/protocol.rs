@@ -157,7 +157,7 @@ pub enum Request {
     },
     /// End the node (a session daemon): kill its processes and exit.
     Shutdown,
-    /// Interrupt the evaluation in progress.
+    /// Interrupt the evaluation in progress and any queued by this connection.
     Interrupt,
     Spawn {
         program: String,

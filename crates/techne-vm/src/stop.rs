@@ -195,6 +195,34 @@ impl Stops {
     }
 }
 
+/// A reserved top-level execution that stops can reach before it runs.
+/// Pass it to `Vm::run_execution` to run and retire it; dropping it
+/// without running discards the registration.
+pub struct PendingExecution {
+    id: ExecId,
+    stops: Arc<Stops>,
+}
+
+impl PendingExecution {
+    /// The execution's id, for `InterruptHandle::stop`.
+    pub fn id(&self) -> ExecId {
+        self.id
+    }
+
+    pub(crate) fn take(mut self, stops: &Arc<Stops>) -> ExecId {
+        assert!(Arc::ptr_eq(&self.stops, stops), "PendingExecution belongs to another VM");
+        std::mem::replace(&mut self.id, ExecId(0))
+    }
+}
+
+impl Drop for PendingExecution {
+    fn drop(&mut self) {
+        if self.id.0 != 0 {
+            self.stops.end(self.id);
+        }
+    }
+}
+
 /// Stops a VM's executions from any thread.
 #[derive(Clone)]
 pub struct InterruptHandle {
@@ -204,6 +232,13 @@ pub struct InterruptHandle {
 }
 
 impl InterruptHandle {
+    /// Reserve a new top-level execution that stops can reach by its id
+    /// from now on. Run it with `Vm::run_execution`; dropping the returned
+    /// reservation without running it discards the registration.
+    pub fn new_execution(&self) -> PendingExecution {
+        PendingExecution { id: self.stops.begin(), stops: self.stops.clone() }
+    }
+
     /// Ask the execution `id` to stop. Returns false if it has ended (or
     /// never was), in which case nothing happens.
     pub fn stop(&self, id: ExecId, stop: Stop) -> bool {

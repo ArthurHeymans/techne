@@ -26,12 +26,14 @@
 //! carries only protocol frames.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
+    future::Future,
     path::PathBuf,
+    pin::Pin,
     process::ExitCode,
     rc::Rc,
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -39,7 +41,10 @@ use std::{
 
 use crate::protocol::{self, Arg, Message, Outcome, ProcInfo, Reply, Request, Response, handshake, read_frame, write_response};
 use techne_process::{Process, Retain};
-use techne_vm::{api::Value, vm::Vm};
+use techne_vm::{
+    api::Value,
+    vm::{ExecId, PendingExecution, Stop, Vm},
+};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     sync::{Notify, mpsc, oneshot},
@@ -71,9 +76,59 @@ const LISP: &str = r#"
 /// Connection id 0: requests not tied to a connection.
 type ConnId = u64;
 
+struct Queue {
+    jobs: VecDeque<Job>,
+    /// The evaluation currently running on the VM thread, if any.
+    running: Option<(ConnId, ExecId)>,
+    /// Set when `Node` drops so the VM thread can drain and exit.
+    closed: bool,
+    /// Cleared when the VM thread exits so later or queued jobs fail immediately.
+    alive: bool,
+}
+
+struct VmQueue {
+    state: Mutex<Queue>,
+    wake: Condvar,
+}
+
+struct CloseQueue(Arc<VmQueue>);
+
+impl Drop for CloseQueue {
+    fn drop(&mut self) {
+        let mut q = crate::lock(&self.0.state);
+        q.closed = true;
+        self.0.wake.notify_one();
+    }
+}
+
+struct VmExit(Arc<VmQueue>);
+
+impl Drop for VmExit {
+    fn drop(&mut self) {
+        let mut q = crate::lock(&self.0.state);
+        q.alive = false;
+        q.running = None;
+        let dropped: Vec<Job> = q.jobs.drain(..).collect();
+        drop(q);
+        drop(dropped);
+    }
+}
+
 enum Job {
-    Eval(String, Option<String>, ConnId, oneshot::Sender<Response>),
-    Apply(u64, Vec<Arg>, ConnId, oneshot::Sender<Response>),
+    Eval {
+        exec: PendingExecution,
+        source: String,
+        module: Option<String>,
+        conn: ConnId,
+        reply: oneshot::Sender<Response>,
+    },
+    Apply {
+        exec: PendingExecution,
+        f: u64,
+        args: Vec<Arg>,
+        conn: ConnId,
+        reply: oneshot::Sender<Response>,
+    },
     Describe(String, oneshot::Sender<Response>),
     DescribeHandle(u64, oneshot::Sender<Response>),
     Release(u64),
@@ -81,6 +136,15 @@ enum Job {
     ReleaseConn(ConnId),
     /// The node ends: shut what Lisp started, then say so.
     Shutdown(oneshot::Sender<Response>),
+}
+
+impl Job {
+    fn eval(&self) -> Option<(ConnId, ExecId)> {
+        match self {
+            Job::Eval { conn, exec, .. } | Job::Apply { conn, exec, .. } => Some((*conn, exec.id())),
+            _ => None,
+        }
+    }
 }
 
 /// Values the node holds for clients.
@@ -92,7 +156,7 @@ struct Handles {
 
 /// Turn `%node-classify`'s result into a reply.
 fn classified(vm: &mut Vm, handles: &mut Handles, conn: ConnId, result: Result<Value, techne_vm::vm::Error>) -> Response {
-    let result = result.map_err(|e| e.to_string())?;
+    let result = result.map_err(|e| e.into_inner().msg)?;
     let parts: Vec<Value> = vm.get(&result).map_err(|e| e.to_string())?;
     let status = vm.repr(&parts[0]);
     let text = |vm: &mut Vm, i: usize| -> Result<String, String> { vm.get(&parts[i]).map_err(|e: techne_vm::vm::Error| e.to_string()) };
@@ -118,27 +182,31 @@ fn classified(vm: &mut Vm, handles: &mut Handles, conn: ConnId, result: Result<V
     }
 }
 
-fn apply(vm: &mut Vm, handles: &mut Handles, conn: ConnId, f: u64, args: Vec<Arg>) -> Response {
-    let held = |handles: &Handles, id: u64| {
-        handles.values.get(&id).map(|(r, _)| r.clone()).ok_or_else(|| format!("no remote value {id} on this node (released?)"))
+fn apply(vm: &mut Vm, handles: &Handles, f: u64, args: Vec<Arg>) -> Result<Value, techne_vm::vm::Error> {
+    let held = |id: u64| {
+        handles
+            .values
+            .get(&id)
+            .map(|(r, _)| r.clone())
+            .ok_or_else(|| techne_vm::vm::Error::new(format!("no remote value {id} on this node (released?)")))
     };
-    let f = held(handles, f)?;
+    let f = held(f)?;
     let mut values = Vec::with_capacity(args.len());
     for a in args {
         values.push(match a {
-            Arg::Handle(id) => held(handles, id)?,
+            Arg::Handle(id) => held(id)?,
             Arg::Data(s) => {
-                let s = vm.make_string(&s).map_err(|e| e.to_string())?;
-                vm.call_global("%node-read", &[s]).map_err(|e| e.to_string())?
+                let s = vm.make_string(&s)?;
+                vm.call_global("%node-read", &[s])?
             }
         });
     }
-    let list = vm.make_list(&values).map_err(|e| e.to_string())?;
-    let result = vm.call_global("%node-apply", &[f, list]);
-    classified(vm, handles, conn, result)
+    let list = vm.make_list(&values)?;
+    vm.call_global("%node-apply", &[f, list])
 }
 
-fn vm_thread(jobs: std::sync::mpsc::Receiver<Job>, ready: std::sync::mpsc::Sender<techne_vm::vm::InterruptHandle>) {
+fn vm_thread(queue: Arc<VmQueue>, ready: std::sync::mpsc::Sender<techne_vm::vm::InterruptHandle>) {
+    let _exit = VmExit(queue.clone());
     // Trusted, but `exit` must not end the node and its processes.
     let mut vm = Vm::with_grants(techne_vm::vm::Grants::ALL.without(techne_vm::vm::Capability::HostControl));
     crate::tools::install(&mut vm);
@@ -157,13 +225,24 @@ fn vm_thread(jobs: std::sync::mpsc::Receiver<Job>, ready: std::sync::mpsc::Sende
     // drained): every few milliseconds while any wait, rarely when none.
     let mut waiting = false;
     loop {
-        let job = match jobs.recv_timeout(Duration::from_millis(if waiting { 10 } else { 250 })) {
-            Ok(job) => job,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                waiting = !matches!(vm.run_tasks_for(Duration::from_millis(20)), Ok(techne_vm::tasks::Progress::Finished) | Err(_));
-                continue;
+        let job = {
+            let mut q = crate::lock(&queue.state);
+            if q.jobs.is_empty() && !q.closed {
+                let timeout = Duration::from_millis(if waiting { 10 } else { 250 });
+                q = queue.wake.wait_timeout_while(q, timeout, |q| q.jobs.is_empty() && !q.closed).unwrap_or_else(|e| e.into_inner()).0;
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            match q.jobs.pop_front() {
+                Some(job) => {
+                    q.running = job.eval();
+                    Some(job)
+                }
+                None if q.closed => break,
+                None => None,
+            }
+        };
+        let Some(job) = job else {
+            waiting = !matches!(vm.run_tasks_for(Duration::from_millis(20)), Ok(techne_vm::tasks::Progress::Finished) | Err(_));
+            continue;
         };
         waiting = true;
         match job {
@@ -173,15 +252,19 @@ fn vm_thread(jobs: std::sync::mpsc::Receiver<Job>, ready: std::sync::mpsc::Sende
                 let _ = reply.send(done);
                 continue;
             }
-            Job::Eval(source, module, conn, reply) => {
-                let result = vm.make_string(&source).and_then(|src| {
+            Job::Eval { exec, source, module, conn, reply } => {
+                let result = vm.run_execution(exec, |vm| {
+                    let src = vm.make_string(&source)?;
                     let module = vm.make_string(module.as_deref().unwrap_or("user"))?;
                     vm.call_global("%node-eval", &[src, module])
                 });
+                crate::lock(&queue.state).running = None;
                 let _ = reply.send(classified(&mut vm, &mut h, conn, result));
             }
-            Job::Apply(f, args, conn, reply) => {
-                let _ = reply.send(apply(&mut vm, &mut h, conn, f, args));
+            Job::Apply { exec, f, args, conn, reply } => {
+                let result = vm.run_execution(exec, |vm| apply(vm, &h, f, args));
+                crate::lock(&queue.state).running = None;
+                let _ = reply.send(classified(&mut vm, &mut h, conn, result));
             }
             Job::Describe(name, reply) => {
                 let _ = reply.send(Ok(Reply::Text(vm.describe_binding(techne_vm::vm::USER_MODULE, &name))));
@@ -214,8 +297,13 @@ struct Entry {
     owner: ConnId,
 }
 
+enum Action {
+    Ready(Response),
+    Run(Pin<Box<dyn Future<Output = Response> + Send>>),
+}
+
 struct Node {
-    jobs: Mutex<std::sync::mpsc::Sender<Job>>,
+    queue: CloseQueue,
     interrupt: techne_vm::vm::InterruptHandle,
     procs: Mutex<HashMap<u64, Entry>>,
     next: AtomicU64,
@@ -225,12 +313,16 @@ struct Node {
 
 impl Node {
     fn start() -> Arc<Node> {
-        let (jobs, job_rx) = std::sync::mpsc::channel();
         let (ready, ready_rx) = std::sync::mpsc::channel();
-        std::thread::Builder::new().name("techne-node-vm".into()).spawn(move || vm_thread(job_rx, ready)).expect("VM thread");
+        let queue = Arc::new(VmQueue {
+            state: Mutex::new(Queue { jobs: VecDeque::new(), running: None, closed: false, alive: true }),
+            wake: Condvar::new(),
+        });
+        let vm_queue = queue.clone();
+        std::thread::Builder::new().name("techne-node-vm".into()).spawn(move || vm_thread(vm_queue, ready)).expect("VM thread");
         let interrupt = ready_rx.recv().expect("VM started");
         Arc::new(Node {
-            jobs: Mutex::new(jobs),
+            queue: CloseQueue(queue),
             interrupt,
             procs: Mutex::new(HashMap::new()),
             next: AtomicU64::new(1),
@@ -239,18 +331,63 @@ impl Node {
         })
     }
 
-    fn process(&self, id: u64) -> Result<Arc<Process>, String> {
-        crate::lock(&self.procs).get(&id).map(|e| e.process.clone()).ok_or_else(|| format!("no process {id} on this node"))
+    async fn recv_vm(rx: oneshot::Receiver<Response>) -> Response {
+        rx.await.unwrap_or_else(|_| Err("the node's VM has stopped".to_string()))
+    }
+
+    fn wait_vm(rx: oneshot::Receiver<Response>) -> Action {
+        Action::Run(Box::pin(Self::recv_vm(rx)))
     }
 
     fn post(&self, job: Job) {
-        let _ = crate::lock(&self.jobs).send(job);
+        let mut q = crate::lock(&self.queue.0.state);
+        if !q.alive {
+            drop(q);
+            drop(job);
+            return;
+        }
+        q.jobs.push_back(job);
+        self.queue.0.wake.notify_one();
     }
 
-    async fn vm(&self, job: impl FnOnce(oneshot::Sender<Response>) -> Job) -> Response {
+    fn enqueue_vm(&self, job: impl FnOnce(oneshot::Sender<Response>) -> Job) -> oneshot::Receiver<Response> {
         let (tx, rx) = oneshot::channel();
-        crate::lock(&self.jobs).send(job(tx)).map_err(|_| "the node's VM has stopped".to_string())?;
-        rx.await.map_err(|_| "the node's VM has stopped".to_string())?
+        self.post(job(tx));
+        rx
+    }
+
+    fn enqueue_eval(&self, job: impl FnOnce(PendingExecution, oneshot::Sender<Response>) -> Job) -> Action {
+        let exec = self.interrupt.new_execution();
+        Self::wait_vm(self.enqueue_vm(|tx| job(exec, tx)))
+    }
+
+    /// Break the running evaluation (if any) and any queued evaluation whose
+    /// owner matches `include_queued`. Holds `queue.state` across stop
+    /// delivery so the VM thread cannot advance to a targeted queued job first.
+    fn interrupt_matching(&self, include_queued: impl Fn(ConnId) -> bool) {
+        let q = crate::lock(&self.queue.0.state);
+        if let Some((_, exec)) = q.running {
+            self.interrupt.stop(exec, Stop::Break);
+        }
+        for job in &q.jobs {
+            if let Some((owner, exec)) = job.eval()
+                && include_queued(owner)
+            {
+                self.interrupt.stop(exec, Stop::Break);
+            }
+        }
+    }
+
+    fn interrupt_conn(&self, conn: ConnId) {
+        self.interrupt_matching(|owner| owner == conn);
+    }
+
+    fn interrupt_all(&self) {
+        self.interrupt_matching(|_| true);
+    }
+
+    fn process(&self, id: u64) -> Result<Arc<Process>, String> {
+        crate::lock(&self.procs).get(&id).map(|e| e.process.clone()).ok_or_else(|| format!("no process {id} on this node"))
     }
 
     fn running_persistent(&self) -> bool {
@@ -277,50 +414,60 @@ impl Node {
         }
     }
 
-    async fn handle(&self, conn: ConnId, request: Request) -> Response {
+    /// Dispatch `request` for `conn`. All VM-bound requests and interrupts
+    /// take their place in `queue` synchronously so frame order is preserved.
+    fn dispatch(self: &Arc<Self>, conn: ConnId, request: Request) -> Action {
         match request {
-            Request::Eval { source, module } => self.vm(|tx| Job::Eval(source, module, conn, tx)).await,
-            Request::Apply { f, args } => self.vm(|tx| Job::Apply(f, args, conn, tx)).await,
-            Request::Describe { name } => self.vm(|tx| Job::Describe(name, tx)).await,
-            Request::DescribeHandle { id } => self.vm(|tx| Job::DescribeHandle(id, tx)).await,
+            Request::Eval { source, module } => self.enqueue_eval(|exec, reply| Job::Eval { exec, source, module, conn, reply }),
+            Request::Apply { f, args } => self.enqueue_eval(|exec, reply| Job::Apply { exec, f, args, conn, reply }),
+            Request::Describe { name } => Self::wait_vm(self.enqueue_vm(|tx| Job::Describe(name, tx))),
+            Request::DescribeHandle { id } => Self::wait_vm(self.enqueue_vm(|tx| Job::DescribeHandle(id, tx))),
             Request::ReleaseHandle { id } => {
                 self.post(Job::Release(id));
-                Ok(Reply::Unit)
+                Action::Ready(Ok(Reply::Unit))
             }
             Request::Interrupt => {
-                self.interrupt.interrupt();
-                Ok(Reply::Unit)
+                self.interrupt_conn(conn);
+                Action::Ready(Ok(Reply::Unit))
             }
             // Said done once what Lisp started is stopped: a client
             // restarting the session must not leave processes behind.
             // An evaluation running on is interrupted after a second, and
             // the node ends after five whatever its VM does.
             Request::Shutdown => {
-                let job = self.vm(Job::Shutdown);
-                tokio::pin!(job);
-                let done = tokio::select! {
-                    done = &mut job => done,
-                    _ = tokio::time::sleep(Duration::from_secs(1)) => {
-                        self.interrupt.interrupt();
-                        tokio::time::timeout(Duration::from_secs(4), job)
-                            .await
-                            .unwrap_or_else(|_| Err("the node's VM did not stop in time".into()))
-                    }
-                };
-                self.shutdown.notify_one();
-                done
+                let rx = self.enqueue_vm(Job::Shutdown);
+                let node = self.clone();
+                Action::Run(Box::pin(async move {
+                    let job = Self::recv_vm(rx);
+                    tokio::pin!(job);
+                    let done = tokio::select! {
+                        done = &mut job => done,
+                        _ = tokio::time::sleep(Duration::from_secs(1)) => {
+                            node.interrupt_all();
+                            tokio::time::timeout(Duration::from_secs(4), job)
+                                .await
+                                .unwrap_or_else(|_| Err("the node's VM did not stop in time".into()))
+                        }
+                    };
+                    node.shutdown.notify_one();
+                    done
+                }))
             }
             Request::Spawn { program, args, pty, persist, directory, environment } => {
-                let retain = if persist { Retain::Ring(techne_process::RETAIN_BYTES) } else { Retain::Queue };
-                let place =
-                    techne_process::Place { directory: directory.map(|d| crate::fs::expand(&d)), environment, ..Default::default() };
-                let p = Process::spawn_in(&program, &args, pty, retain, &place).map_err(|e| format!("process-spawn: {program}: {e}"))?;
-                let pid = p.pid() as i64;
-                let proc = self.next.fetch_add(1, Ordering::Relaxed);
-                let command = std::iter::once(program).chain(args).collect();
-                let entry = Entry { process: Arc::new(p), command, pty, persistent: persist, owner: conn };
-                crate::lock(&self.procs).insert(proc, entry);
-                Ok(Reply::Spawned { proc, pid })
+                let node = self.clone();
+                Action::Run(Box::pin(async move {
+                    let retain = if persist { Retain::Ring(techne_process::RETAIN_BYTES) } else { Retain::Queue };
+                    let place =
+                        techne_process::Place { directory: directory.map(|d| crate::fs::expand(&d)), environment, ..Default::default() };
+                    let p =
+                        Process::spawn_in(&program, &args, pty, retain, &place).map_err(|e| format!("process-spawn: {program}: {e}"))?;
+                    let pid = p.pid() as i64;
+                    let proc = node.next.fetch_add(1, Ordering::Relaxed);
+                    let command = std::iter::once(program).chain(args).collect();
+                    let entry = Entry { process: Arc::new(p), command, pty, persistent: persist, owner: conn };
+                    crate::lock(&node.procs).insert(proc, entry);
+                    Ok(Reply::Spawned { proc, pid })
+                }))
             }
             Request::ListProcesses => {
                 let procs = crate::lock(&self.procs);
@@ -337,72 +484,71 @@ impl Node {
                     })
                     .collect();
                 list.sort_by_key(|p| p.proc);
-                Ok(Reply::Processes(list))
+                Action::Ready(Ok(Reply::Processes(list)))
             }
-            Request::Attach { proc } => Ok(Reply::Spawned { proc, pid: self.process(proc)?.pid() as i64 }),
-            Request::Read { proc, stream } => Ok(Reply::Chunk(self.process(proc)?.read(stream).await?)),
-            Request::Write { proc, data } => self.process(proc)?.write(data).await.map(|_| Reply::Unit),
-            Request::CloseInput { proc } => {
-                self.process(proc)?.close_input();
-                Ok(Reply::Unit)
+            Request::Attach { proc } => Action::Ready(self.process(proc).map(|p| Reply::Spawned { proc, pid: p.pid() as i64 })),
+            Request::Read { proc, stream } => {
+                let p = self.process(proc);
+                Action::Run(Box::pin(async move { Ok(Reply::Chunk(p?.read(stream).await?)) }))
             }
-            Request::Signal { proc, signal } => {
+            Request::Write { proc, data } => {
+                let p = self.process(proc);
+                Action::Run(Box::pin(async move { p?.write(data).await.map(|_| Reply::Unit) }))
+            }
+            Request::CloseInput { proc } => Action::Ready(self.process(proc).map(|p| {
+                p.close_input();
+                Reply::Unit
+            })),
+            Request::Signal { proc, signal } => Action::Ready((|| {
                 let sig = techne_process::signal_named(&signal)?;
                 self.process(proc)?.signal(sig).map_err(|e| format!("process-signal: {e}"))?;
                 Ok(Reply::Unit)
+            })()),
+            Request::PasswordMode { proc } => Action::Ready(self.process(proc).map(|p| Reply::Bool(p.password_mode()))),
+            Request::Resize { proc, rows, cols } => {
+                Action::Ready(self.process(proc).and_then(|p| p.resize(rows, cols).map(|_| Reply::Unit)))
             }
-            Request::PasswordMode { proc } => Ok(Reply::Bool(self.process(proc)?.password_mode())),
-            Request::Resize { proc, rows, cols } => self.process(proc)?.resize(rows, cols).map(|_| Reply::Unit),
-            Request::Dropped { proc } => Ok(Reply::Int(self.process(proc)?.dropped() as i64)),
-            Request::Wait { proc } => Ok(Reply::Exit(self.process(proc)?.wait().await)),
-            Request::Exited { proc } => Ok(Reply::Bool(self.process(proc)?.exited())),
-            Request::Kill { proc } => {
-                self.process(proc)?.kill();
-                Ok(Reply::Unit)
+            Request::Dropped { proc } => Action::Ready(self.process(proc).map(|p| Reply::Int(p.dropped() as i64))),
+            Request::Wait { proc } => {
+                let p = self.process(proc);
+                Action::Run(Box::pin(async move { Ok(Reply::Exit(p?.wait().await)) }))
             }
-            Request::Stat { path } => blocking(move || crate::fs::stat(&path).map(Reply::Stat), "stat").await,
-            Request::ReadFile { path, pinned } => {
-                blocking(
-                    move || {
-                        let res = if pinned { crate::fs::read_pinned(&path) } else { crate::fs::read(&path) };
-                        res.map(|f| Reply::File(f.map(|(bytes, hash)| protocol::FileData { bytes, hash })))
-                    },
-                    "read",
-                )
-                .await
-            }
-            Request::WriteFile { path, data, expect, private, pinned } => {
-                blocking(
-                    move || {
-                        let res = if pinned {
-                            crate::fs::write_pinned(&path, &data, expect, private)
-                        } else {
-                            crate::fs::write(&path, &data, expect, private)
-                        };
-                        res.map(|r| match r {
-                            Ok(hash) => Reply::Written(hash),
-                            Err(crate::fs::Conflict(now)) => Reply::Conflict(now),
-                        })
-                    },
-                    "write",
-                )
-                .await
-            }
-            Request::CanonicalPath { path } => {
-                blocking(
-                    move || crate::fs::canonical_path(&path).map(|p| Reply::Path(Some(p.into_os_string().into_encoded_bytes()))),
-                    "canonical",
-                )
-                .await
-            }
-            Request::ListDirectory { path } => blocking(move || crate::fs::list(&path).map(Reply::Entries), "list").await,
-            Request::FindUp { directory, names } => {
-                blocking(
-                    move || Ok(Reply::Path(crate::fs::find_up(&directory, &names).map(|p| p.into_os_string().into_encoded_bytes()))),
-                    "find",
-                )
-                .await
-            }
+            Request::Exited { proc } => Action::Ready(self.process(proc).map(|p| Reply::Bool(p.exited()))),
+            Request::Kill { proc } => Action::Ready(self.process(proc).map(|p| {
+                p.kill();
+                Reply::Unit
+            })),
+            Request::Stat { path } => Action::Run(Box::pin(blocking(move || crate::fs::stat(&path).map(Reply::Stat), "stat"))),
+            Request::ReadFile { path, pinned } => Action::Run(Box::pin(blocking(
+                move || {
+                    let res = if pinned { crate::fs::read_pinned(&path) } else { crate::fs::read(&path) };
+                    res.map(|f| Reply::File(f.map(|(bytes, hash)| protocol::FileData { bytes, hash })))
+                },
+                "read",
+            ))),
+            Request::WriteFile { path, data, expect, private, pinned } => Action::Run(Box::pin(blocking(
+                move || {
+                    let res = if pinned {
+                        crate::fs::write_pinned(&path, &data, expect, private)
+                    } else {
+                        crate::fs::write(&path, &data, expect, private)
+                    };
+                    res.map(|r| match r {
+                        Ok(hash) => Reply::Written(hash),
+                        Err(crate::fs::Conflict(now)) => Reply::Conflict(now),
+                    })
+                },
+                "write",
+            ))),
+            Request::CanonicalPath { path } => Action::Run(Box::pin(blocking(
+                move || crate::fs::canonical_path(&path).map(|p| Reply::Path(Some(p.into_os_string().into_encoded_bytes()))),
+                "canonical",
+            ))),
+            Request::ListDirectory { path } => Action::Run(Box::pin(blocking(move || crate::fs::list(&path).map(Reply::Entries), "list"))),
+            Request::FindUp { directory, names } => Action::Run(Box::pin(blocking(
+                move || Ok(Reply::Path(crate::fs::find_up(&directory, &names).map(|p| p.into_os_string().into_encoded_bytes()))),
+                "find",
+            ))),
             Request::Release { proc } => {
                 let mut procs = crate::lock(&self.procs);
                 if let Some(e) = procs.get(&proc) {
@@ -413,7 +559,7 @@ impl Node {
                         procs.remove(&proc);
                     }
                 }
-                Ok(Reply::Unit)
+                Action::Ready(Ok(Reply::Unit))
             }
         }
     }
@@ -450,13 +596,21 @@ async fn serve(mut input: impl AsyncRead + Unpin, mut out: impl AsyncWrite + Unp
         }
     });
     while let Ok(Some(Message { id, body })) = read_frame::<Message<Request>>(&mut input).await {
-        let (node, tx) = (node.clone(), tx.clone());
-        tokio::spawn(async move {
-            let body = node.handle(conn, body).await;
-            if id != 0 {
+        match node.dispatch(conn, body) {
+            Action::Ready(body) if id != 0 => {
                 let _ = tx.send(Message { id, body });
             }
-        });
+            Action::Ready(_) => {}
+            Action::Run(fut) => {
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let body = fut.await;
+                    if id != 0 {
+                        let _ = tx.send(Message { id, body });
+                    }
+                });
+            }
+        }
     }
     drop(tx);
     writer.abort();
@@ -562,7 +716,8 @@ fn serve_session(name: &str) {
     });
     let _ = std::fs::remove_file(&socket);
     // Idle, or shut down (then this finds the scopes shut already).
-    let _ = techne_process::runtime().block_on(async { tokio::time::timeout(Duration::from_secs(5), node.vm(Job::Shutdown)).await });
+    let _ = techne_process::runtime()
+        .block_on(async { tokio::time::timeout(Duration::from_secs(5), Node::recv_vm(node.enqueue_vm(Job::Shutdown))).await });
     node.kill_all();
     std::process::exit(0);
 }
@@ -694,4 +849,57 @@ pub fn main(command: &[&str], args: Vec<String>) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_interrupt_from_another_connection_leaves_queued_eval_alone() {
+        let mut vm = Vm::new();
+        let interrupt = vm.interrupt_handle();
+        let retired = interrupt.new_execution();
+        let retired_id = retired.id();
+        drop(retired);
+        let other = interrupt.new_execution();
+        let own = interrupt.new_execution();
+        let (tx1, _rx1) = oneshot::channel();
+        let (tx2, _rx2) = oneshot::channel();
+        let queue = Arc::new(VmQueue {
+            state: Mutex::new(Queue {
+                jobs: VecDeque::from([
+                    Job::Eval { exec: other, source: "1".into(), module: None, conn: 1, reply: tx1 },
+                    Job::Eval { exec: own, source: "2".into(), module: None, conn: 2, reply: tx2 },
+                ]),
+                running: Some((2, retired_id)),
+                closed: false,
+                alive: true,
+            }),
+            wake: Condvar::new(),
+        });
+        let node = Node {
+            queue: CloseQueue(queue.clone()),
+            interrupt,
+            procs: Mutex::new(HashMap::new()),
+            next: AtomicU64::new(1),
+            clients: AtomicUsize::new(0),
+            shutdown: Notify::new(),
+        };
+
+        // Connection 2 interrupts after its own running evaluation has retired,
+        // while connection 1 has an unstarted evaluation queued ahead of
+        // connection 2's own queued evaluation.
+        node.interrupt_conn(2);
+
+        let mut q = crate::lock(&queue.state);
+        let Some(Job::Eval { exec: other, .. }) = q.jobs.pop_front() else { panic!("other job") };
+        let Some(Job::Eval { exec: own, .. }) = q.jobs.pop_front() else { panic!("own job") };
+        drop(q);
+
+        // Connection 1's queued evaluation is untouched; connection 2's own is interrupted.
+        assert_eq!(vm.run_execution(other, |_| Ok(1)).unwrap(), 1);
+        let err = vm.run_execution(own, |_| Ok(2)).unwrap_err();
+        assert_eq!(err.msg, "interrupted");
+    }
 }
