@@ -53,7 +53,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -65,7 +65,7 @@ use techne_vm::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
 };
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -107,12 +107,21 @@ impl Drop for Delivery {
     }
 }
 
-type ReplySender = oneshot::Sender<Result<Delivery, RequestError>>;
+/// A request whose reply is awaited.
+struct Waiting {
+    reply: oneshot::Sender<Result<Delivery, RequestError>>,
+    spawn: bool,
+    /// The writer has claimed it: some of it may have reached the node.
+    sent: bool,
+}
 
 /// The client side of a connection.
 struct Conn {
     next: AtomicU64,
-    pending: Mutex<HashMap<u64, (ReplySender, bool)>>,
+    pending: Mutex<HashMap<u64, Waiting>>,
+    /// Set, under the lock of `pending`, once the connection has failed but
+    /// the reason is not known in full: no more requests are sent.
+    ending: AtomicBool,
     /// Why the connection is unusable, once it is.
     lost: Mutex<Option<String>>,
     /// To the writer task; `None` closes the node's input.
@@ -139,7 +148,7 @@ impl Conn {
                 Some(reason) => Err(reason),
                 None => {
                     let id = self.next.fetch_add(1, Ordering::Relaxed);
-                    pending.insert(id, (tx, matches!(&request, Request::Spawn { .. })));
+                    pending.insert(id, Waiting { reply: tx, spawn: matches!(&request, Request::Spawn { .. }), sent: false });
                     if self.out.send(Some(Message { id, body: request })).is_err() {
                         pending.remove(&id);
                         Err("node connection lost".to_string())
@@ -156,9 +165,24 @@ impl Conn {
         }
     }
 
+    /// Whether the writer may send the message `id`. Once it may, the outcome
+    /// is unknown until a reply comes. A request that has failed already must
+    /// not be sent: it may have been made again.
+    fn claim(&self, id: u64) -> bool {
+        let mut pending = lock(&self.pending);
+        match pending.get_mut(&id) {
+            Some(request) if !self.ending.load(Ordering::Relaxed) => {
+                request.sent = true;
+                true
+            }
+            // A notification has no reply.
+            _ => id == 0,
+        }
+    }
+
     fn deliver(&self, id: u64, body: Response) {
-        if let Some((tx, spawn)) = lock(&self.pending).remove(&id) {
-            let _ = tx.send(
+        if let Some(Waiting { reply, spawn, .. }) = lock(&self.pending).remove(&id) {
+            let _ = reply.send(
                 body.map(|reply| Delivery { reply: Some(reply), release: spawn.then(|| self.out.clone()) }).map_err(RequestError::Failed),
             );
         }
@@ -169,11 +193,27 @@ impl Conn {
         let _ = self.out.send(Some(Message { id: 0, body: request }));
     }
 
+    /// Lose the connection for `reason`, with what the node said on its
+    /// standard error, if anything. It may only be about to say it, so wait
+    /// for the end of `stderr` (when its sender is dropped), for at most
+    /// `LAST_WORDS`.
+    async fn end(&self, reason: String, stderr: Option<watch::Receiver<Vec<u8>>>) {
+        {
+            let _pending = lock(&self.pending);
+            self.ending.store(true, Ordering::Relaxed);
+        }
+        let Some(mut stderr) = stderr else { return self.lose(reason) };
+        let _ = tokio::time::timeout(LAST_WORDS, stderr.wait_for(|_| false)).await;
+        let said = String::from_utf8_lossy(&stderr.borrow()).trim().to_string();
+        self.lose(if said.is_empty() { reason } else { format!("{reason}: {said}") });
+    }
+
     fn lose(&self, reason: String) {
         let mut pending = lock(&self.pending);
         lock(&self.lost).get_or_insert(reason.clone());
-        for (_, (tx, _)) in pending.drain() {
-            let _ = tx.send(Err(RequestError::Unknown(reason.clone())));
+        for (_, request) in pending.drain() {
+            let error = if request.sent { RequestError::Unknown } else { RequestError::Failed };
+            let _ = request.reply.send(Err(error(reason.clone())));
         }
         self.greeted.notify_waiters();
     }
@@ -226,7 +266,7 @@ impl Node {
         let (ours, theirs) = tokio::io::duplex(64 * 1024);
         let (from_node, to_node) = tokio::io::split(ours);
         let (mut relay_in, mut relay_out) = tokio::io::split(theirs);
-        let stderr = Arc::new(Mutex::new(Vec::new()));
+        let (kept, stderr) = watch::channel(Vec::new());
         let conn = speak(from_node, to_node, Some(stderr.clone()));
         let reading = parent.conn.clone();
         let read = move |stream| {
@@ -253,10 +293,11 @@ impl Node {
         });
         tokio::spawn(async move {
             while let Some(chunk) = read(Stream::Stderr).await {
-                let mut kept = lock(&stderr);
-                kept.extend_from_slice(&chunk);
-                let excess = kept.len().saturating_sub(KEPT_STDERR);
-                kept.drain(..excess);
+                kept.send_modify(|kept| {
+                    kept.extend_from_slice(&chunk);
+                    let excess = kept.len().saturating_sub(KEPT_STDERR);
+                    kept.drain(..excess);
+                });
             }
         });
         // What the protocol's writer sends, to its input. Failing to give
@@ -274,7 +315,7 @@ impl Node {
                     }
                     Ok(n) => {
                         if let Err(e) = input.request(Request::Write { proc, data: buf[..n].to_vec() }).await {
-                            inner.lose(format!("node connection lost: {e}"));
+                            inner.end(format!("node connection lost: {e}"), Some(stderr)).await;
                             input.notify(Request::Release { proc });
                             break;
                         }
@@ -472,53 +513,42 @@ impl Node {
 fn speak(
     mut input: impl AsyncRead + Unpin + Send + 'static,
     mut output: impl AsyncWrite + Unpin + Send + 'static,
-    stderr: Option<Arc<Mutex<Vec<u8>>>>,
+    stderr: Option<watch::Receiver<Vec<u8>>>,
 ) -> Arc<Conn> {
     let (out, mut out_rx) = mpsc::unbounded_channel::<Option<Message<Request>>>();
     let conn = Arc::new(Conn {
         next: AtomicU64::new(1),
         pending: Mutex::new(HashMap::new()),
+        ending: AtomicBool::new(false),
         lost: Mutex::new(None),
         out,
         facts: Mutex::new(None),
         greeted: tokio::sync::Notify::new(),
     });
-    let said = move |reason: String| match stderr.as_ref().map(|e| String::from_utf8_lossy(&lock(e)).trim().to_string()) {
-        Some(e) if !e.is_empty() => format!("{reason}: {e}"),
-        _ => reason,
-    };
     let reader = conn.clone();
     tokio::spawn(async move {
         match handshake(&mut input, &mut output, None).await {
             Ok(facts) => *lock(&reader.facts) = Some(facts),
             Err(e) => {
-                // No request reached the node. Close first so concurrent
-                // senders also fail definitively instead of losing a reply.
-                out_rx.close();
-                while let Some(msg) = out_rx.recv().await {
-                    if let Some(msg) = msg
-                        && let Some((tx, _)) = lock(&reader.pending).remove(&msg.id)
-                    {
-                        let _ = tx.send(Err(RequestError::Failed(format!("node connection failed: {e}"))));
-                    }
-                }
-                // Give what it said on its way out time to arrive.
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                reader.lose(said(e.to_string()));
+                reader.end(e.to_string(), stderr).await;
                 return;
             }
         }
         reader.greeted.notify_waiters();
         let writer = reader.clone();
+        let errors = stderr.clone();
         tokio::spawn(async move {
             while let Some(Some(msg)) = out_rx.recv().await {
+                if !writer.claim(msg.id) {
+                    continue;
+                }
                 if let Err(e) = write_frame(&mut output, &msg).await {
                     if e.kind() == std::io::ErrorKind::InvalidInput {
-                        if let Some((tx, _)) = lock(&writer.pending).remove(&msg.id) {
-                            let _ = tx.send(Err(RequestError::Failed(e.to_string())));
+                        if let Some(request) = lock(&writer.pending).remove(&msg.id) {
+                            let _ = request.reply.send(Err(RequestError::Failed(e.to_string())));
                         }
                     } else {
-                        writer.lose(format!("node connection lost: {e}"));
+                        writer.end(format!("node connection lost: {e}"), errors).await;
                         break;
                     }
                 }
@@ -534,7 +564,7 @@ fn speak(
                 Err(e) => break format!("node connection lost: {e}"),
             }
         };
-        reader.lose(said(reason));
+        reader.end(reason, stderr).await;
     });
     conn
 }
@@ -547,6 +577,9 @@ impl Drop for Node {
 
 /// How long a closed node may take to exit before its transport is killed.
 pub const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long a node whose connection is lost may take to end its errors.
+const LAST_WORDS: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// A Lisp node object.
 #[derive(Clone)]
@@ -1135,6 +1168,7 @@ mod request_tests {
             Conn {
                 next: AtomicU64::new(1),
                 pending: Mutex::default(),
+                ending: AtomicBool::default(),
                 lost: Mutex::default(),
                 out,
                 facts: Mutex::default(),
@@ -1191,11 +1225,95 @@ mod request_tests {
         });
     }
 
+    /// Run `test`, which waits for other tasks, for at most ten seconds.
+    fn within_seconds(test: impl Future<Output = ()>) {
+        techne_process::runtime().block_on(async { tokio::time::timeout(std::time::Duration::from_secs(10), test).await.unwrap() });
+    }
+
+    async fn until(condition: impl Fn() -> bool) {
+        while !condition() {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    fn hello() -> protocol::Hello {
+        protocol::Hello { version: protocol::VERSION, facts: Some(protocol::Facts::default()) }
+    }
+
+    #[test]
+    fn a_request_made_while_a_connection_ends_is_not_sent() {
+        within_seconds(async {
+            let (said, stderr) = watch::channel(Vec::new());
+            let (input, mut peer) = tokio::io::duplex(1024);
+            let conn = speak(input, tokio::io::sink(), Some(stderr));
+            write_frame(&mut peer, &hello()).await.unwrap();
+            let sent = conn.request_tracked(write());
+            until(|| lock(&conn.pending).values().all(|request| request.sent)).await;
+            drop(peer);
+            until(|| conn.ending.load(Ordering::Relaxed)).await;
+            let late = conn.request_tracked(write());
+            said.send_replace(b"out of memory".to_vec());
+            drop(said);
+            let reason = "node connection lost: out of memory".to_string();
+            assert_eq!(sent.await.err(), Some(RequestError::Unknown(reason.clone())));
+            assert_eq!(late.await.err(), Some(RequestError::Failed(reason)));
+        });
+    }
+
+    #[test]
+    fn a_request_that_failed_before_the_handshake_is_not_sent_after_it() {
+        within_seconds(async {
+            let (said, stderr) = watch::channel(Vec::new());
+            let (input, mut peer) = tokio::io::duplex(1024);
+            let (output, mut written) = tokio::io::duplex(1024);
+            let conn = speak(input, output, Some(stderr.clone()));
+            let early = conn.request_tracked(write());
+            said.send_replace(b"no such node".to_vec());
+            drop(said);
+            conn.end("cannot write".into(), Some(stderr)).await;
+            assert_eq!(early.await.err(), Some(RequestError::Failed("cannot write: no such node".into())));
+            // The peer turns out to be a node, and we stop writing.
+            write_frame(&mut peer, &hello()).await.unwrap();
+            conn.out.send(None).unwrap();
+            assert!(read_frame::<protocol::Hello>(&mut written).await.unwrap().is_some());
+            assert!(read_frame::<Message<Request>>(&mut written).await.unwrap().is_none());
+        });
+    }
+
+    #[test]
+    fn a_failed_write_says_why_and_leaves_later_requests_unsent() {
+        within_seconds(async {
+            let (said, stderr) = watch::channel(Vec::new());
+            let (input, mut peer) = tokio::io::duplex(1024);
+            let (output, written) = tokio::io::duplex(64);
+            let conn = speak(input, output, Some(stderr));
+            write_frame(&mut peer, &hello()).await.unwrap();
+            // The first fills the pipe, so the second waits behind it.
+            let large = Request::WriteFile {
+                path: b"file".to_vec(),
+                data: vec![0; 4096],
+                expect: protocol::Expect::Any,
+                private: false,
+                pinned: false,
+            };
+            let first = conn.request_tracked(large);
+            until(|| lock(&conn.pending).values().all(|request| request.sent)).await;
+            let second = conn.request_tracked(write());
+            drop(written);
+            until(|| conn.ending.load(Ordering::Relaxed)).await;
+            said.send_replace(b"killed".to_vec());
+            drop(said);
+            let (first, second) = (first.await.err().unwrap(), second.await.err().unwrap());
+            assert!(matches!(&first, RequestError::Unknown(reason) if reason.ends_with(": killed")), "{first:?}");
+            assert!(matches!(&second, RequestError::Failed(reason) if reason.ends_with(": killed")), "{second:?}");
+        });
+    }
+
     #[test]
     fn transport_loss_is_unknown_only_after_admitting_the_request() {
         let (conn, mut outgoing) = connection();
         let pending = conn.request_tracked(write());
-        assert!(outgoing.try_recv().unwrap().is_some());
+        assert!(conn.claim(outgoing.try_recv().unwrap().unwrap().id));
         conn.lose("lost".into());
         assert!(matches!(techne_process::runtime().block_on(pending), Err(RequestError::Unknown(_))));
         assert!(matches!(techne_process::runtime().block_on(conn.request_tracked(write())), Err(RequestError::Failed(_))));

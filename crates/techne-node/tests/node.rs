@@ -514,6 +514,26 @@ fn a_node_is_reached_through_another() {
     eval(&mut vm, r#"(define bad (node-connect-via n "sh" '("-c" "echo no such node >&2; exit 3")))"#);
     let err = vm.eval_source("(node-facts bad)").unwrap_err();
     assert!(err.msg.contains("no such node"), "{err}");
+    // Also if it closes its input before our hello comes, which here waits
+    // for large files to be sent, and says so only later.
+    let err = vm
+        .eval_source(&format!(
+            r#"(let* ((large (make-bytevector 8000000 65))
+                      (send (lambda () (spawn (lambda () (node-file-write n {f:?} large)))))
+                      (before (send))
+                      (hop (spawn (lambda ()
+                             (node-connect-via n "sh" '("-c" "exec 0<&-; sleep 0.1; echo no such node >&2; exit 3")))))
+                      (after (list (send) (send) (send))))
+                 (for-each task-join (cons before after))
+                 (node-facts (task-join hop)))"#
+        ))
+        .unwrap_err();
+    assert!(err.msg.contains("no such node"), "{err}");
+    // And if it was a node, but closes its output before it says so.
+    let quits = format!("printf '{escaped}'; exec 1>&-; sleep 0.1; echo node gone >&2; exit 3");
+    eval(&mut vm, &format!("(define quits (node-connect-via n \"sh\" (list \"-c\" {quits:?})))"));
+    let err = vm.eval_source(r#"(node-eval quits "1")"#).unwrap_err();
+    assert!(err.msg.contains("node gone"), "{err}");
 }
 
 #[test]
