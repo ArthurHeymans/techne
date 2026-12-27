@@ -329,10 +329,7 @@ impl Drop for Counted {
 fn serve_capture(shared: &Mutex<Shared>, mut stream: UnixStream, path: PathBuf, timeout: Duration) {
     let lease = Arc::new(crate::capture::Lease::new(timeout));
     let (tx, replies) = mpsc::channel();
-    let generation = {
-        let s = shared.lock().expect("the host");
-        s.inputs.as_ref().is_some_and(|i| i.send(Msg::Capture { path, lease: lease.clone(), reply: tx }).is_ok()).then_some(s.generation)
-    };
+    let generation = shared.lock().expect("the host").send(Msg::Capture { path, lease: lease.clone(), reply: tx });
     let mut disconnected = false;
     let reply = if let Some(generation) = generation {
         loop {
@@ -344,10 +341,7 @@ fn serve_capture(shared: &Mutex<Shared>, mut stream: UnixStream, path: PathBuf, 
                 disconnected = true;
                 break Reply::Failed("capture caller disconnected".into());
             }
-            let restarted = {
-                let s = shared.lock().expect("the host");
-                s.given_up == Some(generation) || s.generation != generation
-            };
+            let restarted = shared.lock().expect("the host").is_abandoned(generation);
             if restarted {
                 break Reply::Failed("the editor restarted during capture".into());
             }
@@ -364,9 +358,7 @@ fn serve_capture(shared: &Mutex<Shared>, mut stream: UnixStream, path: PathBuf, 
     // If publishing already won, report its success instead of a false timeout.
     let reply = if Instant::now() >= lease.deadline { Reply::Failed("capture timed out".into()) } else { reply };
     let reply = lease.cancel().unwrap_or(reply);
-    if let Some(tx) = &shared.lock().expect("the host").inputs {
-        let _ = tx.send(Msg::CaptureCancelled);
-    }
+    let _ = shared.lock().expect("the host").send(Msg::CaptureCancelled);
     if !disconnected {
         let _ = write_frame(&mut stream, &reply);
     }
@@ -393,12 +385,8 @@ fn serve(shared: &Arc<Mutex<Shared>>, mut stream: UnixStream) {
         let module = module.unwrap_or_else(|| "user".into());
         let principal = principal.unwrap_or_else(|| "techne eval".into());
         let (tx, replies) = mpsc::channel();
-        let sent = {
-            let s = shared.lock().expect("the host");
-            let msg = Msg::Eval { source, module, detached, principal, deadline, reply: tx };
-            s.inputs.as_ref().is_some_and(|i| i.send(msg).is_ok()).then_some(s.generation)
-        };
-        let Some(generation) = sent else {
+        let msg = Msg::Eval { source, module, detached, principal, deadline, reply: tx };
+        let Some(generation) = shared.lock().expect("the host").send(msg) else {
             let _ = write_frame(&mut stream, &Reply::Failed("the editor is not running".into()));
             return;
         };
@@ -412,7 +400,7 @@ fn serve(shared: &Arc<Mutex<Shared>>, mut stream: UnixStream) {
                     return;
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) if gone(&stream) => return,
-                Err(mpsc::RecvTimeoutError::Timeout) if shared.lock().expect("the host").given_up == Some(generation) => {
+                Err(mpsc::RecvTimeoutError::Timeout) if shared.lock().expect("the host").was_given_up(generation) => {
                     let _ = write_frame(&mut stream, &Reply::Failed("the editor was restarted".into()));
                     return;
                 }
@@ -432,7 +420,7 @@ fn serve(shared: &Arc<Mutex<Shared>>, mut stream: UnixStream) {
             Request::StopRecording => Msg::Recording { path: None, frames: 0, interval_ms: 0, reply: tx },
             Request::Open { .. } => unreachable!(),
         };
-        let sent = shared.lock().expect("the host").inputs.as_ref().is_some_and(|i| i.send(msg).is_ok());
+        let sent = shared.lock().expect("the host").send(msg).is_some();
         let reply = if sent {
             replies
                 .recv_timeout(Duration::from_secs(25))
@@ -447,19 +435,15 @@ fn serve(shared: &Arc<Mutex<Shared>>, mut stream: UnixStream) {
     static NEXT: AtomicUsize = AtomicUsize::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let (tx, replies) = mpsc::channel();
-    let send = |msg| shared.lock().expect("the host").inputs.as_ref().is_some_and(|i| i.send(msg).is_ok());
+    let send = |msg| shared.lock().expect("the host").send(msg).is_some();
     // The runtime it went to.
-    let sent = {
-        let s = shared.lock().expect("the host");
-        s.inputs.as_ref().is_some_and(|i| i.send(Msg::Open { id, path, wait, reply: tx }).is_ok()).then_some(s.generation)
-    };
-    let Some(generation) = sent else {
+    let Some(generation) = shared.lock().expect("the host").send(Msg::Open { id, path, wait, reply: tx }) else {
         let _ = write_frame(&mut stream, &Reply::Failed("the editor is not running".into()));
         return;
     };
     // A runtime given up keeps the sender: it may still answer, but no
     // longer for the editor.
-    let given_up = || shared.lock().expect("the host").given_up == Some(generation);
+    let given_up = || shared.lock().expect("the host").was_given_up(generation);
     let restarted = Reply::Failed("the editor restarted; open the file again".into());
     // Until the runtime drops the sender: done, refused, or gone.
     loop {
