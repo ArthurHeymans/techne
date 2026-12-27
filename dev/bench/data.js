@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798396166015,
+  "lastUpdate": 1798396167951,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -88052,6 +88052,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 471175127,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 119204,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "98f998b4a686b606bff0ba88166af08efcffbbf2",
+          "message": "Merge pull request #544 from ArthurHeymans/fix/caret-row-runs\n\neditor: keep the caret in a row that gains or loses a run",
+          "timestamp": "2026-12-27T19:25:21+01:00",
+          "tree_id": "7410caf5006c6483522c2518c31ee28a3fa99337",
+          "url": "https://github.com/ArthurHeymans/techne/commit/98f998b4a686b606bff0ba88166af08efcffbbf2"
+        },
+        "date": 1798396167889,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 546928850,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 471174438,
             "unit": "instructions"
           },
           {
