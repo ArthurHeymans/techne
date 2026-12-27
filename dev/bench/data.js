@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798386536520,
+  "lastUpdate": 1798386538446,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -87361,6 +87361,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor Lisp loaded",
             "value": 119123,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "809da51306e1c9b599689b0fd2e1376bcfd5fa47",
+          "message": "Merge pull request #541 from ArthurHeymans/packages/worlds-and-profile\n\npackages: immutable world files, atomic profile pointer, and staged upgrades",
+          "timestamp": "2026-12-27T16:35:44+01:00",
+          "tree_id": "2be9c93449dc6cafa74ff0bd115e0bf2085c1fff",
+          "url": "https://github.com/ArthurHeymans/techne/commit/809da51306e1c9b599689b0fd2e1376bcfd5fa47"
+        },
+        "date": 1798386538361,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 546946605,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 471188990,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 119204,
             "unit": "data"
           }
         ]
