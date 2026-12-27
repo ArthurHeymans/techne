@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798400025452,
+  "lastUpdate": 1798400027423,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -88400,6 +88400,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 471174438,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 119204,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "799c8dec1242d8a8e6bcc5d51dc69db37e400183",
+          "message": "Merge pull request #542 from ArthurHeymans/host/phase-state-machine\n\neditor: replace Shared runtime flags with Phase typestate",
+          "timestamp": "2026-12-27T20:24:10+01:00",
+          "tree_id": "d1e662743a3761d72c9f0505a40dce75100a50f6",
+          "url": "https://github.com/ArthurHeymans/techne/commit/799c8dec1242d8a8e6bcc5d51dc69db37e400183"
+        },
+        "date": 1798400027330,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 546930057,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 471173732,
             "unit": "instructions"
           },
           {
