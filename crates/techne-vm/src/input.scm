@@ -5,9 +5,9 @@
   (letrec ((wind
             (lambda (before body after)
               (before)
-              (%push-wind after)
+              (%push-wind #f after)
               (let ((value (body)))
-                (%pop-handler) (after) value)))
+                (%begin-cleanup) (after) (%pop-handler) value)))
            (load
             (lambda (forms)
               (wind (lambda () (%enter-module forms))

@@ -799,12 +799,10 @@ The operation it read for is cancelled."
     (close-minibuffer! s)
     ;; The panes go back and the operation is cancelled even when undoing
     ;; the previews raises.
-    (dynamic-wind
-     (lambda () #f)
+    (unwind-protect
      (lambda () (when (mb-abort mb) (with-pane s (lambda () ((mb-abort mb) s)))))
      (lambda ()
-       (dynamic-wind
-        (lambda () #f)
+       (unwind-protect
         (lambda ()
           (when (mb-preview mb)
             (let ((r (mb-restore mb)))
@@ -1007,8 +1005,7 @@ key asks again. A prompt still open is quit first. Return at once."
                      (message! s (string-append prompt " " keys "-")))
                     (c (done!)
                        (guard (e (#t (message! s (error-text e))))
-                         (dynamic-wind
-                          (lambda () #f)
+                         (unwind-protect
                           (lambda () (if op (call-in-operation op (lambda () (accept s (caddr c)))) (accept s (caddr c))))
                           (lambda () (release! #f)))))
                     ((member key '("C-g" "ESC")) (done!) (release! #t) (message! s "Quit"))

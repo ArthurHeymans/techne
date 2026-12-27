@@ -177,7 +177,7 @@ impl Vm {
         let make_thunk = self.eval_in(
             super::ROOT_MODULE,
             "<host>",
-            "(lambda (forms) (lambda () (dynamic-wind (lambda () #f) (lambda () (%in-module-while \"user\" (lambda () (%eval-forms forms)))) (lambda () (%drop-forms forms)))))",
+            "(lambda (forms) (lambda () (let ((value (%in-module-while \"user\" (lambda () (%eval-forms forms))))) (%drop-forms forms) value)))",
         )?;
         self.call(&make_thunk, &[forms_val])
     }
@@ -251,7 +251,7 @@ impl Vm {
             // from a native necessarily nests dispatch. Guest handlers
             // instead use frames in the raising task (`call_handler`).
             let handler = vm.root(handler);
-            vm.handlers.push(Handler::Proc { handler });
+            vm.install(Handler::Proc { handler, guard: None });
             let depth = vm.handlers.len();
             let result = vm.call_host(thunk, &[]);
             // Guest winds have already completed in the dispatcher.
@@ -271,7 +271,7 @@ impl Vm {
             let Some(i) = vm.continuable_handler() else { return Err(vm.raise_error_raw(v)) };
             let handler = vm.handler_at(i).expect("a handler procedure");
             let depth = vm.handlers.len();
-            vm.handlers.push(Handler::Mask { lo: i, raised: None });
+            vm.install(Handler::Mask { lo: i, raised: None });
             let result = vm.call_host(handler, &[v]);
             vm.handlers.truncate(depth);
             result

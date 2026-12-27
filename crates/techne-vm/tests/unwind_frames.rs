@@ -28,6 +28,32 @@ fn check(source: &str, expected: &str) {
     }
 }
 
+/// A kill while a before thunk waits, entering a continuation, runs no more
+/// of it, and no after thunk of what was not entered.
+#[test]
+fn a_kill_while_entering_a_continuation_runs_no_more_of_it() {
+    check(
+        r#"
+        (define gate (make-channel 1)) (define waiting (make-channel 1))
+        (define log '())
+        (define (note x) (set! log (cons x log)))
+        (define t (spawn (lambda ()
+          (let ((k #f) (entries 0))
+            (dynamic-wind
+              (lambda () (set! entries (+ entries 1)) (if (= entries 2) (begin (channel-send waiting #t) (channel-recv gate))))
+              (lambda () (note (call/cc (lambda (c) (set! k c) 0))))
+              (lambda () (note 'after)))
+            (k 1)))))
+        (channel-recv waiting)
+        (task-kill t)
+        (channel-send gate #t)
+        (sleep 1)
+        (display (reverse log))
+        "#,
+        "(0 after)",
+    );
+}
+
 #[test]
 fn escape_waits_for_its_after_thunk_and_keeps_its_value() {
     check(

@@ -459,8 +459,10 @@ fully hygienic.
   `examples/snapshot.rs`), a world starts from its snapshot in 0.43 ms
   and 430 KiB, where loading the library into a world takes 3.7 ms.
 - **Conditions**: `raise`, `raise-continuable`, `error` (error objects with message
-  and irritants), `guard`, `with-exception-handler`, `dynamic-wind`, escape-only
-  `call/cc`. Every runtime error (type, arity, unbound, Rust-native errors) is a
+  and irritants), `guard`, `with-exception-handler`, `dynamic-wind`, `call/cc`
+  (entered again in its task, any number of times; `src/vm/continuations.rs`
+  says how), `unwind-protect` (cleanup that runs once) and
+  escape-only `call/ec`. Every runtime error (type, arity, unbound, Rust-native errors) is a
   catchable error object. Uncaught errors print `file:line:col` per frame.
 - **Arguments**: optional (`[x default]`) and keyword (`#:k x`, `#:k [x default]`)
   parameters, defaults may use earlier parameters; unknown/missing keywords are
@@ -1077,8 +1079,7 @@ missing procedures and libraries added, 129 tests remain: complex numbers,
 rationals, string changes of UTF-8 size, re-entered continuations and
 bytevectors. Two benchmarks failed on complex numbers and one on
 bytevectors. Bytevectors (step 11), rationals, strings that change
-size and complex numbers have since arrived; re-entered continuations
-remain, by choice.
+size, complex numbers and re-entered continuations have since arrived.
 
 `runtime/bench/icount.scm` counts the instructions each benchmark executes
 (cachegrind; JIT compiling synchronously, and interpreter) and the work of the
@@ -1115,8 +1116,7 @@ Stage 1, workstream A.
 
 - Language: string interpolation, procedural macros (explicit renaming,
   PLAN.md step 15), multiple dispatch, method inline caches for generic
-  dispatch. Re-entrant continuations are deliberately absent
-  ([R7RS.md](R7RS.md)).
+  dispatch.
 - Tooling: formatter. The language server does not expand macros. Inside
   a use of one without a declared shape it resolves identifiers but does
   not report unbound ones, since the macro may bind them.

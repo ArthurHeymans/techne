@@ -70,7 +70,14 @@ pub enum Op {
         t: u32,
     },
     PopHandler,
-    /// `call/cc` (escape-only): put a fresh continuation in `k` and install an
+    /// `call/cc`: put the continuation of the running procedure in `dst`
+    /// (`vm/continuations.rs`); or, asked to `try_`, #f if there is no
+    /// memory to keep it.
+    Capture {
+        dst: Reg,
+        try_: bool,
+    },
+    /// `call/ec` (escape-only): put a fresh continuation in `k` and install an
     /// escape point; invoking the continuation stores its value in `dst` and
     /// continues at `t`.
     PushEscape {
@@ -332,6 +339,9 @@ pub struct Code {
     /// The package generation of the module it was compiled in (0: none),
     /// for retiring a generation's code.
     pub generation: u32,
+    /// For a top-level form's: the module it is evaluated in, one of those
+    /// it `uses`.
+    pub evaluated_in: Option<u32>,
     /// For a procedure defined at the root module's top level: the position
     /// of its `define` form in `file`, from which calls may inline it.
     pub definition: Option<u32>,
@@ -442,6 +452,7 @@ impl Code {
             doc: self.doc.clone(),
             jit: Default::default(),
             generation: self.generation,
+            evaluated_in: self.evaluated_in,
             definition: self.definition,
             inline: self.inline.clone(),
             uses: self.uses.clone(),

@@ -66,6 +66,5 @@ These notices apply to the imported code, rather than Techne's own
 MIT-or-Apache-2.0 dual license.
 
 The conformance harness uses pinned upstream *tests*, not upstream
-library search paths, for these shipped libraries. SRFI 158 remains
-external test coverage only: its coroutine generator requires re-entered
-continuations, which Techne deliberately does not support.
+library search paths, for these shipped libraries. SRFI 158 (generators)
+is external test coverage only: it passes, but is not shipped.

@@ -276,8 +276,7 @@ preview) the buffer list's order stays."
                     (%spawn-in-visit-scope
                      (lambda ()
                        (let ((outcome #f))
-                         (dynamic-wind
-                          (lambda () #f)
+                         (unwind-protect
                           (lambda ()
                             (set! outcome
                                   (guard (e ((not (cancelled-condition? e)) (cons 'failed e)))

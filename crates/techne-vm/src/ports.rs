@@ -127,6 +127,11 @@ pub enum Port {
         /// The world's standard input: the process's, or with no source
         /// in a world without the console.
         console: bool,
+        /// `#!fold-case` was read: it holds for the rest of the port.
+        fold_case: bool,
+        /// A line just read ended in a return, the last text there was: a
+        /// linefeed next is of its end.
+        after_return: bool,
     },
     /// Binary input: bytes read so far and where more come from.
     BytesIn {
@@ -181,6 +186,8 @@ impl Port {
     }
 
     /// Reads another line from the source into the text; false at its end.
+    /// It ends in a linefeed or a return, without waiting for more after
+    /// that, from a pipe or a terminal.
     /// The text holds no more than `room` bytes: a longer line (or one that
     /// never ends, from a device) is refused.
     fn refill(&mut self, room: usize) -> Result<bool, Error> {
@@ -192,14 +199,27 @@ impl Port {
         let failed = |e: std::io::Error| Error::new(format!("read: {e}")).with_kind(ErrorKind::File);
         let left = room.saturating_sub(text.len());
         let mut line = Vec::new();
-        let n = source.take(left as u64 + 1).read_until(b'\n', &mut line).map_err(failed)?;
-        if n > left {
+        loop {
+            let read = match source.fill_buf() {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                read => read.map_err(failed)?,
+            };
+            let read = &read[..read.len().min(left + 1 - line.len())];
+            let end = memchr::memchr2(b'\n', b'\r', read).map(|i| i + 1 + usize::from(read[i..].starts_with(b"\r\n")));
+            let n = end.unwrap_or(read.len());
+            line.extend_from_slice(&read[..n]);
+            source.consume(n);
+            if end.is_some() || n == 0 || line.len() > left {
+                break;
+            }
+        }
+        if line.len() > left {
             return Err(Error::new(format!("out of memory: input of more than {} MB", room >> 20)));
         }
         let line = std::str::from_utf8(&line)
             .map_err(|_| failed(std::io::Error::new(std::io::ErrorKind::InvalidData, "stream did not contain valid UTF-8")))?;
         text.push_str(line);
-        Ok(n > 0)
+        Ok(!line.is_empty())
     }
 
     /// Bytes of an output port's buffer.
@@ -216,7 +236,12 @@ impl Port {
     fn available(&mut self, room: usize) -> Result<&str, Error> {
         loop {
             match self {
-                Port::In { text, pos, .. } if *pos < text.len() => break,
+                Port::In { text, pos, after_return, .. } if *pos < text.len() => {
+                    if !std::mem::take(after_return) || !text[*pos..].starts_with('\n') {
+                        break;
+                    }
+                    *pos += 1;
+                }
                 Port::In { .. } => {
                     if !self.refill(room)? {
                         break;
@@ -232,6 +257,13 @@ impl Port {
     fn advance(&mut self, n: usize) {
         if let Port::In { pos, .. } | Port::BytesIn { pos, .. } = self {
             *pos += n;
+        }
+    }
+
+    /// Whether `#!fold-case` holds from here.
+    fn set_fold_case(&mut self, folds: bool) {
+        if let Port::In { fold_case, .. } = self {
+            *fold_case = folds;
         }
     }
 
@@ -283,7 +315,7 @@ pub(crate) fn standard_port_for_world(port: &Rc<dyn Any>, grants: Grants) -> Opt
 /// A world's standard input: the process's with the console, else empty.
 fn console_port(grants: Grants) -> Port {
     let source: Option<Box<dyn BufRead>> = grants.has(Capability::Console).then(|| Box::new(BufReader::new(std::io::stdin())) as _);
-    Port::In { text: String::new(), pos: 0, source, console: true }
+    Port::In { text: String::new(), pos: 0, source, console: true, fold_case: false, after_return: false }
 }
 
 fn make_port(vm: &mut Vm, p: Port) -> R {
@@ -419,12 +451,15 @@ fn read_line(vm: &mut Vm, args: usize, n: usize) -> R {
             if rest.is_empty() {
                 break (!line.is_empty()).then_some(line);
             }
-            match rest.find('\n') {
+            // A line ends in a linefeed, a return, or both.
+            match memchr::memchr2(b'\n', b'\r', rest.as_bytes()) {
                 Some(i) => {
                     line.push_str(&rest[..i]);
-                    port.advance(i + 1);
-                    if line.ends_with('\r') {
-                        line.pop();
+                    let end = if rest[i..].starts_with("\r\n") { 2 } else { 1 };
+                    let last = i + end == rest.len() && rest.ends_with('\r');
+                    port.advance(i + end);
+                    if let Port::In { after_return, .. } = &mut *port {
+                        *after_return = last;
                     }
                     break Some(line);
                 }
@@ -502,17 +537,23 @@ fn read_datum(vm: &mut Vm, args: usize, n: usize) -> R {
     let meter = crate::vm::meter::Meter::new(vm);
     let datum = {
         let mut port = p.borrow_mut();
+        let fold_case = matches!(*port, Port::In { fold_case: true, .. });
         loop {
             let rest = port.available(room)?;
-            match reader::read_next_metered(rest, Some(&meter)) {
+            // Read again from here with more text, it folds as it did.
+            let mut folds = fold_case;
+            let read = reader::read_next_metered(rest, &mut folds, Some(&meter));
+            match read {
                 Ok(None) if port.refill(room)? => {}
                 Ok(None) => {
                     let k = port.available(room)?.len();
                     port.advance(k);
+                    port.set_fold_case(folds);
                     break None;
                 }
                 Ok(Some((datum, used))) => {
                     port.advance(used);
+                    port.set_fold_case(folds);
                     break Some(datum);
                 }
                 Err(e) if e.starts_with(reader::INCOMPLETE) && port.refill(room)? => {}
@@ -730,7 +771,17 @@ fn open_input_file(vm: &mut Vm, args: usize, _: usize) -> R {
     let path = string(arg(vm, args, 0), "open-input-file")?;
     readable(vm, &path, "open-input-file")?;
     let f = File::open(&path).map_err(|e| file_error(&path, e))?;
-    make_port(vm, Port::In { text: String::new(), pos: 0, source: Some(Box::new(BufReader::new(f))), console: false })
+    make_port(
+        vm,
+        Port::In {
+            text: String::new(),
+            pos: 0,
+            source: Some(Box::new(BufReader::new(f))),
+            console: false,
+            fold_case: false,
+            after_return: false,
+        },
+    )
 }
 
 fn open_output_file(vm: &mut Vm, args: usize, _: usize) -> R {
@@ -766,7 +817,7 @@ pub fn install(vm: &mut Vm) {
         "(open-input-string string)" => |vm: &mut Vm, a, _| {
             vm.admit_items(crate::builtins::string_arg(vm, arg(vm, a, 0), "open-input-string")?.len(), 1, 0)?;
             let text = string(arg(vm, a, 0), "open-input-string")?;
-            make_port(vm, Port::In { text, pos: 0, source: None, console: false }) };
+            make_port(vm, Port::In { text, pos: 0, source: None, console: false, fold_case: false, after_return: false }) };
         /// Return what was written to PORT, from `open-output-string`.
         "(get-output-string port)" => get_output_string;
         /// Close PORT; closing it again does nothing.

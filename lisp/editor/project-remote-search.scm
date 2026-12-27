@@ -153,7 +153,7 @@
       (lambda (p)
         (process-close-input p)
         (let ((stderr (spawn (lambda () (drain-errors p)))))
-          (dynamic-wind (lambda () #f)
+          (unwind-protect
                         (lambda () (read-hits p endpoint root parts limit open stderr))
                         (lambda () (unless (task-done? stderr) (task-cancel stderr))))))
       #:node endpoint #:directory (location-path root))))

@@ -9,7 +9,7 @@
 use rustc_hash::FxHashMap;
 
 use crate::{
-    reader::{Pos, Sexp, intern, make_alias, symbol_name},
+    reader::{Pos, Sexp, make_alias, symbol_name},
     vm::meter::{Meter, PART_BYTES},
 };
 
@@ -42,7 +42,10 @@ fn sexp_made(s: &Sexp) -> usize {
 
 pub(crate) struct Macro {
     pub name: u32,
-    ellipsis: u32,
+    /// The names of the ellipsis and of `_`: more than their own when an
+    /// import renamed them.
+    ellipses: Vec<u32>,
+    wildcards: Vec<u32>,
     literals: Vec<u32>,
     rules: Vec<(Sexp, Sexp)>,
     /// Lexical depth of the definition environment (0 for global macros).
@@ -88,15 +91,20 @@ fn alias_modules(s: &Sexp, out: &mut Vec<u32>) {
 
 impl Macro {
     /// Parse `(syntax-rules [ellipsis] (literal ...) [doc] (pattern template) ...)`
-    /// from `file`.
-    pub fn parse(name: u32, spec: &Sexp, env_depth: usize, module: u32, file: &crate::vm::SourceFile) -> Result<Macro, String> {
+    /// from `file`, whose head the compiler looked at. `ellipses` and
+    /// `wildcards` are what `...` and `_` are called in `module`.
+    pub fn parse(
+        name: u32,
+        spec: &Sexp,
+        env_depth: usize,
+        module: u32,
+        file: &crate::vm::SourceFile,
+        (ellipses, wildcards): (Vec<u32>, Vec<u32>),
+    ) -> Result<Macro, String> {
         let items = spec.list().ok_or("syntax-rules: expected a list")?;
-        if items.first().is_none_or(|h| !h.is_sym("syntax-rules")) {
-            return Err("only syntax-rules transformers are supported".into());
-        }
-        let (ellipsis, rest) = match items.get(1) {
-            Some(Sexp::Sym(e)) => (*e, &items[2..]),
-            _ => (intern("..."), &items[1..]),
+        let (mut ellipses, rest) = match items.get(1) {
+            Some(Sexp::Sym(e)) => (vec![*e], &items[2..]),
+            _ => (ellipses, &items[1..]),
         };
         let literals: Vec<u32> = rest
             .first()
@@ -106,7 +114,7 @@ impl Macro {
             .map(|l| l.sym().ok_or_else(|| "syntax-rules: literals must be symbols".to_string()))
             .collect::<Result<_, _>>()?;
         // An ellipsis listed as a literal is only a literal.
-        let ellipsis = if literals.contains(&ellipsis) { intern("\u{1f}no ellipsis") } else { ellipsis };
+        ellipses.retain(|e| !literals.contains(e));
         let (doc, rules) = match &rest[1..] {
             [Sexp::Str(doc), rules @ ..] => (Some(doc.clone()), rules),
             rules => (None, rules),
@@ -124,7 +132,7 @@ impl Macro {
         modules.sort_unstable();
         modules.dedup();
         let modules = modules.into();
-        let m = Macro { name, ellipsis, literals, rules, env_depth, module, modules, doc, file: file.clone(), pos: spec.pos() };
+        let m = Macro { name, ellipses, wildcards, literals, rules, env_depth, module, modules, doc, file: file.clone(), pos: spec.pos() };
         for (pattern, _) in &m.rules {
             // The keyword position is ignored.
             if let Sexp::List(items, tail, _) = pattern
@@ -196,7 +204,11 @@ impl Macro {
     }
 
     fn is_ellipsis(&self, s: &Sexp) -> bool {
-        s.sym() == Some(self.ellipsis)
+        s.sym().is_some_and(|s| self.ellipses.contains(&s))
+    }
+
+    fn is_wildcard(&self, s: u32) -> bool {
+        self.wildcards.contains(&s)
     }
 
     /// Whether `form` matches `pat`, binding its pattern variables in
@@ -215,7 +227,7 @@ impl Macro {
     fn matches_step(&self, pat: &Sexp, form: &Sexp, binds: &mut Binds, lit: &Literals) -> bool {
         match pat {
             Sexp::Sym(p) if self.literals.contains(p) => matches!(form, Sexp::Sym(f) if (lit.same)(*f, *p)),
-            Sexp::Sym(p) if crate::reader::symbol_is(*p, "_") => true,
+            Sexp::Sym(p) if self.is_wildcard(*p) => true,
             Sexp::Sym(p) => {
                 binds.insert(*p, Bound::One(form.clone()));
                 true
@@ -306,7 +318,7 @@ impl Macro {
 
     fn collect_vars_step(&self, pat: &Sexp, out: &mut Vec<u32>) {
         match pat {
-            Sexp::Sym(p) if !self.literals.contains(p) && *p != self.ellipsis && !crate::reader::symbol_is(*p, "_") => out.push(*p),
+            Sexp::Sym(p) if !self.literals.contains(p) && !self.ellipses.contains(p) && !self.is_wildcard(*p) => out.push(*p),
             Sexp::List(items, tail, _) => {
                 items.iter().for_each(|i| self.collect_vars(i, out));
                 if let Some(t) = tail {
@@ -332,7 +344,6 @@ impl Macro {
 
     fn instantiate_step(&self, t: &Sexp, binds: &mut Binds, inst: &mut Instance, pos: Pos, ellipsis: bool) -> Result<Sexp, String> {
         match t {
-            Sexp::Sym(s) if !ellipsis && self.is_ellipsis(t) => Ok(Sexp::Sym(*s)),
             Sexp::Sym(s) => match binds.get(s) {
                 Some(Bound::One(v)) => {
                     // A list or vector may be large: charge its size to

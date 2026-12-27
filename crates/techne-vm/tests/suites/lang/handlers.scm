@@ -50,6 +50,54 @@
 (channel-send b-choice '(use-value -1))
 (test '(20 -1) (list (task-join a) (task-join b)))
 
+;; A `guard` none of whose clauses match raises again where the condition
+;; was raised, having left it: an outer handler may return there.
+(define trail '())
+(define (note x) (set! trail (cons x trail)) x)
+(define (trace thunk) (set! trail '()) (let ((v (thunk))) (list v (reverse trail))))
+(define (in-wind thunk) (dynamic-wind (lambda () (note 'in)) thunk (lambda () (note 'out))))
+(test '(43 (in out test in handler out))
+      (trace (lambda ()
+        (with-exception-handler (lambda (e) (note 'handler) 42)
+          (lambda () (guard (e ((begin (note 'test) (string? e)) 'no) ((assq e '((y . 1))) => cdr)) (in-wind (lambda () (+ 1 (raise-continuable 'x))))))))))
+(test '(outer (in out in out))
+      (trace (lambda () (guard (e ((symbol? e) 'outer)) (guard (e ((string? e) 'inner)) (in-wind (lambda () (raise 'x))))))))
+;; Tests are evaluated at the guard: its parameters, and what was left.
+(define where (make-parameter 1))
+(test 'here (guard (e ((= (where) 1) 'here)) (parameterize ((where 2)) (raise 'x))))
+(test 'closed (let ((open #t)) (guard (e ((not open) 'closed)) (dynamic-wind (lambda () #f) (lambda () (raise 'x)) (lambda () (set! open #f))))))
+;; What is raised again is the condition, whatever the variable is by then;
+;; and the variable shadows the syntax of clauses.
+(test 'first (guard (o (#t o)) (guard (i ((begin (set! i 'other) #f) 2)) (raise 'first))))
+(test 'ok (guard (=> ((symbol? =>) => 'ok)) (raise 'x)))
+(test 43 (with-exception-handler (lambda (e) 42) (lambda () (guard (else (else 9)) (+ 1 (raise-continuable #f))))))
+;; Cleanup runs once: an `unwind-protect` is not entered again to raise.
+(test '(outer (cleanup))
+      (trace (lambda () (guard (e ((symbol? e) 'outer)) (guard (e ((string? e) 'inner)) (unwind-protect (lambda () (raise 'x)) (lambda () (note 'cleanup))))))))
+(test '(done (cleanup)) (trace (lambda () (unwind-protect (lambda () 'done) (lambda () (note 'cleanup))))))
+(test '(left (cleanup)) (trace (lambda () (call/ec (lambda (k) (unwind-protect (lambda () (k 'left)) (lambda () (note 'cleanup))))))))
+(test "continuation of an unwind-protect that is over"
+      (let ((k #f)) (unwind-protect (lambda () (call/cc (lambda (c) (set! k c)))) (lambda () #f))
+        (guard (e ((error-object? e) (error-object-message e))) (k #f))))
+;; Raised in an after thunk run by an escape: that is over, the guard raises.
+(test 'x (guard (e ((symbol? e) e))
+  (guard (e ((string? e) e)) (call/ec (lambda (out) (dynamic-wind (lambda () #f) (lambda () (out 1)) (lambda () (raise 'x))))))))
+
+;; A clause's body is evaluated outside what raised, and in tail position.
+(test '((left x) (in out left))
+      (trace (lambda () (guard (e ((symbol? e) (note 'left) (list 'left e))) (in-wind (lambda () (raise 'x)))))))
+(define (guarded-loop n) (guard (e ((symbol? e) (if (= n 0) 'done (guarded-loop (- n 1))))) (raise 'again)))
+(test 'done (guarded-loop 1000))
+(test '(2 #t (x) 5)
+      (list (guard (e ((assq e '((x . 2))) => cdr)) (raise 'x))
+            (guard (e ((symbol? e))) (raise 'x))
+            (guard (e ((pair? e) e)) (raise '(x)))
+            (guard (e ((pair? e) e)) (define five 5) five)))
+(test '(1 2) (call-with-values (lambda () (guard (e ((pair? e) e)) (values 1 2))) list))
+(test "car: expected pair, got 5"
+      (guard (e ((error-object? e) (error-object-message e))) (guard (e ((symbol? e) e)) (car 5))))
+(test 'no (guard (e ((string? e) 'yes) (else 'no)) (raise 'x)))
+
 ;; A handler returning from a raise that cannot continue: the handlers
 ;; outside it hear of it, and the handler itself is not called again.
 (define calls 0)

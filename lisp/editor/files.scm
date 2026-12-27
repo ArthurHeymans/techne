@@ -844,8 +844,7 @@ changed since."
            (when (hash-table-ref/default %saving-docs id #f)
              (error "a save of this document is under way"))
            (hash-table-set! %saving-docs id #t)
-           (dynamic-wind
-             (lambda () #f)
+           (unwind-protect
              (lambda ()
                ;; Sample path, codec, revision, location-generation, text, and
                ;; envelope together without yielding so recipient/path lookup

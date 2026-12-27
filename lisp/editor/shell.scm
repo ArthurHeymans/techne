@@ -83,8 +83,7 @@ status)."
                 (let ((writer (and input
                                    (spawn
                                     (lambda ()
-                                      (dynamic-wind
-                                        (lambda () #f)
+                                      (unwind-protect
                                         (lambda ()
                                           (guard (e ((task-cancelled-condition? e) (raise e))
                                                     (#t #f))
@@ -94,8 +93,7 @@ status)."
                                     #:child #t)))
                       (done #f))
                   (unless input (process-close-input p))
-                  (dynamic-wind
-                    (lambda () #f)
+                  (unwind-protect
                     (lambda ()
                       (let loop ()
                         (let ((c (process-read p 'stdout)))

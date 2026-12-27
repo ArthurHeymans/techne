@@ -88,8 +88,7 @@
 (define (run-check-script executable world cwd timeout extra-env forms)
   (let ((tmp (make-short-temp-dir "tc"))
         (nonce (string-append ";;C" (hex-encode (random-bytes 6)))))
-    (dynamic-wind
-      (lambda () #f)
+    (unwind-protect
       (lambda ()
         (let* ((script (path-join tmp "check.scm"))
                (xdg-cfg (path-join tmp "cfg"))

@@ -366,6 +366,8 @@ fn children(v: Value) -> &'static [Value] {
             {
                 (0, len_of(p))
             }
+            // A continuation's are the stack: its type has no list of names.
+            k if k == Kind::Record as u8 && obj_field(field(p, 0), Kind::Rtd, 1) == Some(Value::FALSE) => return &[],
             k if k == Kind::Record as u8 => (1, len_of(p)),
             _ => return &[],
         };
@@ -2443,13 +2445,22 @@ fn rationalize(vm: &mut Vm, args: usize, _: usize) -> R {
 /// with a status (an integer, `#t` for success or `#f` for failure). It
 /// unwinds past every handler to the host, which decides what ending means.
 fn exit(vm: &mut Vm, args: usize, n: usize) -> R {
+    exit_as(vm, args, n, "exit", crate::vm::ErrorKind::Exit)
+}
+
+/// `exit` without the `dynamic-wind` after thunks on the way.
+fn emergency_exit(vm: &mut Vm, args: usize, n: usize) -> R {
+    exit_as(vm, args, n, "emergency-exit", crate::vm::ErrorKind::EmergencyExit)
+}
+
+fn exit_as(vm: &mut Vm, args: usize, n: usize, who: &str, kind: fn(i32) -> crate::vm::ErrorKind) -> R {
     let code = match (n > 0).then(|| arg(vm, args, 0)) {
         None | Some(Value::TRUE) => 0,
         Some(Value::FALSE) => 1,
-        Some(v) => int_arg(v, "exit")? as i32,
+        Some(v) => int_arg(v, who)? as i32,
     };
     vm.flush();
-    Err(Error::new(format!("exit {code}")).with_kind(crate::vm::ErrorKind::Exit(code)))
+    Err(Error::new(format!("{who} {code}")).with_kind(kind(code)))
 }
 
 pub(crate) fn install(vm: &mut Vm) {
@@ -2812,7 +2823,7 @@ pub(crate) fn install(vm: &mut Vm) {
             /// ending means.
             "(exit [status])" => exit;
             /// End the program with STATUS, as `exit` does.
-            "(emergency-exit [status])" => exit;
+            "(emergency-exit [status])" => emergency_exit;
         }
     });
     crate::stdlib::install(vm);

@@ -166,8 +166,7 @@ This never changes mailbox contents. Scope cancellation also closes native TLS."
 (define (%imap-guard s thunk)
   (when (vector-ref s 6) (error "imap: session is closed"))
   (when (vector-ref s 7) (error "imap: concurrent commands on one session are forbidden"))
-  (dynamic-wind
-    (lambda () (vector-set! s 7 #t))
+  (unwind-protect
     (lambda ()
       (guard (e (#t (imap-close s) (raise e)))
         (%imap-reset! s)
@@ -176,7 +175,8 @@ This never changes mailbox contents. Scope cancellation also closes native TLS."
       ;; Cancellation while awaiting a reply must not leave a reusable,
       ;; desynchronized connection. Success explicitly clears busy first.
       (when (vector-ref s 7) (imap-close s))
-      (vector-set! s 7 #f))))
+      (vector-set! s 7 #f))
+    #:enter (lambda () (vector-set! s 7 #t))))
 
 (define (%imap-command s command)
   (%imap-guard
@@ -217,8 +217,7 @@ If UPGRADE is given via STARTTLS, it must establish verified TLS or raise.
 No LOGIN is sent here. With RAW-BYTES? #t fetched bodies stay bytevectors.
 Commands are serialized; failure/cancellation closes a desynchronized session."
   (let ((s (vector read write close #u8() 0 0 #f #f 0 #f #f raw-bytes? #f)) (ready? #f))
-    (dynamic-wind
-      (lambda () #f)
+    (unwind-protect
       (lambda ()
         (%imap-guard
          s (lambda ()

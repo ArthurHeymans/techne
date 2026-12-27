@@ -453,8 +453,7 @@ Press Return to send it; Escape or control-G cancels it."
              (root (or resolved (string-append "/tmp/techne-shell-" (uuid-v4)))))
         (when temporary? (create-directory root #o700))
         (let ((dir (open-pinned-dir root #f)) (leaf (string-append "techne-last-" (uuid-v4))))
-          (dynamic-wind
-            (lambda () #f)
+          (unwind-protect
             (lambda ()
               (run (string-append root "/" leaf)
                    (lambda (text) (pinned-dir-publish-private! dir leaf (string->utf8 text)))

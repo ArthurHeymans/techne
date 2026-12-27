@@ -120,8 +120,7 @@
 ;; none is made past the most a tenant has.
 (define (project-there? cloud tenant directory make)
   (channel-recv (cloud-turn cloud))
-  (dynamic-wind
-    (lambda () #f)
+  (unwind-protect
     (lambda ()
       (or (file-exists? directory)
           (and make
@@ -758,8 +757,7 @@ without is answered 503, its body unread."
                           (tenant-trees (tenant-trees-directory cloud tenant))
                           (deploy-shas (map caddr packages)))
                      (pin-trees! cloud tenant deploy-shas)
-                     (dynamic-wind
-                       (lambda () #f)
+                     (unwind-protect
                        (lambda ()
                          (let ((result
                                 (control-deploy!
@@ -815,8 +813,7 @@ without is answered 503, its body unread."
              (refuse request 403 "error" "refused" "done"))
             ((not (admit! cloud target)) (refuse request 503 "error" "busy" "done"))
             (else
-             (dynamic-wind
-               (lambda () #f)
+             (unwind-protect
                (lambda () (operate request claims target))
                (lambda () (release! cloud target))))))))
 

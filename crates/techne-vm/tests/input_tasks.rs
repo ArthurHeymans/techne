@@ -113,6 +113,22 @@ fn an_input_borrows_its_hosts_execution_and_finishes_before_background_work() {
     assert_eq!(vm.repr(&ran), "#t");
 }
 
+/// What a native evaluates, with no input to wait in, declares its
+/// definitions once the imports it starts with are made, as an input does.
+#[test]
+fn a_native_evaluates_definitions_by_a_name_an_import_gave() {
+    let import = "(import (rename (scheme base) (define def)))";
+    for import in [import.to_string(), format!("(begin {import})"), format!("(cond-expand (r7rs (begin {import})))")] {
+        let mut vm = Vm::new();
+        vm.register_fn_vm("evaluate", move |vm: &mut Vm| {
+            let source = format!("{import} (def (f) (length '(a b))) (def (length l) 99) (f)");
+            vm.eval_in(techne_vm::vm::USER_MODULE, "native.scm", &source)
+        });
+        let v = vm.eval_source("(evaluate)").unwrap();
+        assert_eq!(vm.repr(&v), "99");
+    }
+}
+
 fn reject_reentry(vm: &mut Vm) {
     assert!(vm.run_tasks().unwrap_err().msg.contains("cannot reenter the scheduler"));
     assert!(vm.run_tasks_for(Duration::ZERO).unwrap_err().msg.contains("cannot reenter the scheduler"));

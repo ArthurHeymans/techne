@@ -380,7 +380,8 @@ execution modes in CI.
    ratios), strings (decided: UTF-8, changed in place at any size through
    an indirection once they change size; `string-ref` stays, with
    documented cost), complex numbers (decided: built in, off the fast
-   paths), escape-only continuations. Support
+   paths), continuations (decided: entered again as R7RS has it, copied to
+   the heap in shared segments; `call/ec` for escaping only). Support
    R7RS `define-library` and `import` over the module system, so portable
    libraries (SRFI reference implementations) load unchanged instead of
    being rewritten.

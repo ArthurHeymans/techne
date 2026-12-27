@@ -196,6 +196,8 @@ impl Vm {
             regs: _,
             frames: _,
             handlers: _,
+            captured: _,
+            levels: _,
             moves: _,
             staging: _,
             staged: _,

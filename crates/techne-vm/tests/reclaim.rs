@@ -171,6 +171,67 @@ fn cycles(mut vm: Vm, slack: usize) {
     assert!(after[0] < first[0] && after[1] < first[1], "{after:?} after dropping the closure, {first:?} before");
 }
 
+/// A continuation keeps what it goes on in as a closure does: entered after
+/// its package is unloaded it still runs, and dropped it frees the package,
+/// though it is reachable from its own frames.
+#[test]
+fn a_continuation_outlives_its_package_and_frees_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pkg.scm");
+    std::fs::write(
+        &path,
+        "(define (helper x) (* 2 x))
+         (define (work keep) (let ((own #f)) (let ((v (call/cc (lambda (k) (set! own k) (keep k) 1)))) (if own (helper v)))))",
+    )
+    .unwrap();
+    for jit in [None, Some(1)] {
+        let mut vm = Vm::new();
+        vm.set_jit(jit);
+        eval(&mut vm, &format!("(load-package 'pkg {:?})", path.display().to_string()));
+        eval(
+            &mut vm,
+            "(define m (package-module (find-package 'pkg)))
+             (define results '())
+             (define kept #f)
+             (define weak (make-weak-hash-table))
+             (hash-table-set! weak (eval 'helper m) #t)
+             (define (run work) (set! results (cons (work (lambda (k) (set! kept k))) results)))
+             (run (eval 'work m))
+             (unload-package 'pkg)
+             (collect-garbage 'full)",
+        );
+        eval(&mut vm, "(kept 21)");
+        eval(&mut vm, "(collect-garbage 'full) (kept 50)");
+        assert_eq!(eval(&mut vm, "results"), "(100 42 2)");
+        assert_eq!(eval(&mut vm, "(collect-garbage 'full) (hash-table-count weak)"), "1");
+        assert_eq!(eval(&mut vm, "(set! kept #f) (collect-garbage 'full) (hash-table-count weak)"), "0", "jit={jit:?}");
+    }
+}
+
+/// A continuation taken in what `eval` or `eval-source` evaluates goes on in
+/// that very module, once a package of the same name is loaded in its place
+/// too, and keeps it.
+#[test]
+fn a_continuation_of_eval_goes_on_in_its_module() {
+    for call in ["(eval '((vector-ref hook 0)) m)", "(eval-source \"((vector-ref hook 0))\" m \"hook.scm\")"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pkg.scm");
+        let load = format!("(load-package 'pkg {:?})", path.display().to_string());
+        let mut vm = Vm::new();
+        std::fs::write(&path, "(define version 1) (define hook (vector #f))").unwrap();
+        eval(&mut vm, &load);
+        let taken = "(define m (package-module (find-package 'pkg)))
+             (define kept #f) (define seen '())
+             (define (look) (call/cc (lambda (k) (set! kept k))) (set! seen (cons (eval 'version) seen)))
+             (vector-set! (eval 'hook m) 0 look)";
+        eval(&mut vm, &format!("{taken} {call}"));
+        std::fs::write(&path, "(define version 2)").unwrap();
+        eval(&mut vm, &load);
+        eval(&mut vm, "(collect-garbage 'full) (kept #f)");
+        assert_eq!(eval(&mut vm, "seen"), "(1 1)", "{call}");
+    }
+}
+
 #[test]
 fn why_a_retired_generation_is_retained() {
     let dir = tempfile::tempdir().unwrap();

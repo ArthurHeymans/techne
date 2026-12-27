@@ -122,7 +122,7 @@
           (when (eof-object? form) (error "techne tool: expected a Scheme form"))
           (unless (eof-object? (read port)) (error "techne tool: expected one form; use begin or list to batch"))
           (let ((node (session-node session (guard (e (#t #f)) (tool-stamp #:now #t)))))
-            (dynamic-wind (lambda () #f)
+            (unwind-protect
               (lambda ()
                 ;; FORM runs at the session's top level, `project` and
                 ;; `input` this call's: what it defines stays for later

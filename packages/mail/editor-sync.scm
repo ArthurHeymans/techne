@@ -49,8 +49,7 @@
     (let* ((security (mail-ref account 'imap-security 'implicit-tls))
            (port (mail-ref account 'port (if (eq? security 'starttls) 143 993)))
            (connection (imap-connect (mail-ref account 'host) port (mail-ref account 'user) password #:security security)))
-      (dynamic-wind
-        (lambda () #f)
+      (unwind-protect
         (lambda ()
           (for-each
            (lambda (box)
@@ -58,8 +57,7 @@
               (let* ((selected (imap-select! connection box)) (validity (mail-ref selected 'uidvalidity))
                      (db (database!)) (since (mail-store-prepare-imap! db id box validity)) (large 0))
                 (notify 'fetch box 0)
-                (dynamic-wind
-                  (lambda () #f)
+                (unwind-protect
                   (lambda ()
                     (imap-for-each-message connection
                       (lambda (m)

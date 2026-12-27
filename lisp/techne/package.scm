@@ -433,8 +433,7 @@ is an error if the manifest is missing or is not one."
 
 (define (read-file-bytes path)
   (let ((port (open-binary-input-file path)))
-    (dynamic-wind
-      (lambda () #f)
+    (unwind-protect
       (lambda ()
         (let ((out (open-output-bytevector)))
           (let loop ()

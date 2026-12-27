@@ -107,8 +107,7 @@ telling MethodNotFound (-32601) from other failures."
     ;; Registered inside the wind: outside, a cancellation between
     ;; registering and entering would strand the waiter. However it
     ;; ends, its channel is closed: a channel lives until it is.
-    (dynamic-wind
-      (lambda () #f)
+    (unwind-protect
       (lambda ()
         (hash-table-set! (rpc-pending conn) id reply)
         (rpc-send! conn (dict "jsonrpc" "2.0" "id" id "method" method "params" params))

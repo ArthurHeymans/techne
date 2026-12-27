@@ -33,4 +33,27 @@
 (test 33 (length (make-list 33 'same)))
 (test #t (equal? (circular 1 2) (circular 1 2 1 2)))
 
+;; `#!fold-case` holds for the rest of the port, until `#!no-fold-case`.
+(define (read-each text)
+  (let ((p (open-input-string text)))
+    (let loop ((d (read p)) (all '())) (if (eof-object? d) (reverse all) (loop (read p) (cons d all))))))
+(test '(A b c (d |E|) F g) (read-each "A #!fold-case B C (D |E|) #!no-fold-case F g"))
+;; Several values print as what they are.
+(test "#<values 1 2>" (call-with-output-string (lambda (p) (write (values 1 2) p))))
+;; What the end of a file that grows says holds for what is written after.
+(define growing (string-append (car (command-line)) ".growing"))
+(define (write-growing . texts) (call-with-output-file growing (lambda (p) (for-each (lambda (t) (display t p)) texts))))
+(write-growing "#!fold-case X #!no-fold-case\n")
+(define grown (open-input-file growing))
+(test '(x #t) (let* ((a (read grown)) (b (read grown))) (list a (eof-object? b))))
+(write-growing "#!fold-case X #!no-fold-case\n" "UPPER\n")
+(test 'UPPER (read grown))
+(delete-file growing)
+(test #t (apply eq? (read-each "#!fold-case Straße STRASSE")))
+(test '("|λ|" "λ" "|a b|") (map (lambda (w s) (let ((p (open-output-string))) (w s p) (get-output-string p))) (list write display write) (list 'λ 'λ '|a b|)))
+(test '(a "bc" d) (read-each "a ; comment\r\"b\\\r  c\" d"))
+(define lines (open-input-string "a\rb\r\nc\n\rd"))
+(test '("a" "b" "c" "" "d" #t) (let* ((a (read-line lines)) (b (read-line lines)) (c (read-line lines)) (d (read-line lines)) (e (read-line lines))) (list a b c d e (eof-object? (read-line lines)))))
+(test '(b c) (read-each "#!fold-case\nB\n#| more\nlines |# C"))
+
 (test-end)

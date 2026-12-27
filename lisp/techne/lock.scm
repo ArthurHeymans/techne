@@ -405,8 +405,7 @@ directory, and atomically renames into `STORE/<tree-sha256>/`. Returns
   (make-directory store)
   (let ((tmp (path-join store (string-append ".stage-" (hex-encode (random-bytes 12))))))
     (create-directory tmp #o700)
-    (dynamic-wind
-      (lambda () #f)
+    (unwind-protect
       (lambda ()
         (copy-clean-tree! source-dir tmp)
         (let* ((hash (package-tree-sha256 tmp))
@@ -799,8 +798,7 @@ directory, and atomically renames into `STORE/<tree-sha256>/`. Returns
     (make-directory staging-parent)
     (let ((tmp-root (path-join staging-parent (string-append ".resolve-" (hex-encode (random-bytes 12))))))
       (create-directory tmp-root #o700)
-      (dynamic-wind
-        (lambda () #f)
+      (unwind-protect
         (lambda ()
           (let ((get-checkout (make-checkout-cache tmp-root))
                 (resolved (make-hash-table equal?))
@@ -1164,8 +1162,7 @@ Verifies each `tree-sha256` matches the lockfile, checks freshness against
     (make-directory store)
     (let ((tmp-root (path-join store (string-append ".hydrate-" (hex-encode (random-bytes 12))))))
       (create-directory tmp-root #o700)
-      (dynamic-wind
-        (lambda () #f)
+      (unwind-protect
         (lambda ()
           (let ((get-checkout (make-checkout-cache tmp-root))
                 (hydrated (make-hash-table equal?)))

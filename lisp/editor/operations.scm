@@ -311,23 +311,25 @@ shown, and the reading goes on."
   ;; As (parameterize ((current-operation op)) ...), cheaper: every key
   ;; runs it.
   (let ((p (pending-of op)) (old (current-operation)))
+    ;; Named for `note-raise-site!`, which looks for its frame.
+    (define (operation-body)
+      (if fail
+          (guard (e (#t (if (cancelled-condition? e) (operation-cancelled! op) (operation-failed! op e))
+                        (raise e)))
+            ;; Where it was raised, while that is still on the stack:
+            ;; the guard above unwinds it. The condition goes on as raised.
+            (with-exception-handler
+             (lambda (e) (note-raise-site! e) (raise-continuable e))
+             thunk))
+          (thunk)))
     ;; Counted only: released once, below.
     (when p (set-pending-count! p (+ 1 (pending-count p))))
-    (dynamic-wind
-     (lambda () (%task-local-set! %key op))
-     (lambda ()
-       (if fail
-           (guard (e (#t (if (cancelled-condition? e) (operation-cancelled! op) (operation-failed! op e))
-                         (raise e)))
-             ;; Where it was raised, while that is still on the stack:
-             ;; the guard above unwinds it. The condition goes on as raised.
-             (with-exception-handler
-              (lambda (e) (note-raise-site! e) (raise-continuable e))
-              thunk))
-           (thunk)))
+    (unwind-protect
+     operation-body
      (lambda ()
        (%task-local-set! %key old)
-       (when p (release! p #f))))))
+       (when p (release! p #f)))
+     #:enter (lambda () (%task-local-set! %key op)))))
 
 ;; The last condition a failing operation raised, and the frames it was
 ;; raised in, for `raise-site`. One is enough: what fails is reported
@@ -340,9 +342,9 @@ shown, and the reading goes on."
     (set! %raise-site
       (cons e (let loop ((frames (%raise-backtrace)) (out '()))
                 ;; This operation's own frames and those running it are
-                ;; the same for every failure: not where it failed. Its
-                ;; dynamic-wind is the last of them.
-                (if (or (null? frames) (string-prefix? "call-in-operation " (car frames))
+                ;; the same for every failure: not where it failed. The
+                ;; dynamic-wind of its procedure's scope is the last of them.
+                (if (or (null? frames) (string-prefix? "operation-body " (car frames))
                         (string-prefix? "with-exception-handler " (car frames)))
                     (reverse (if (and (pair? out) (string-prefix? "dynamic-wind " (car out))) (cdr out) out))
                     (loop (cdr frames) (cons (car frames) out))))))))

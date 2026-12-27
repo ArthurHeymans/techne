@@ -509,7 +509,14 @@ pub fn inlinable(
             mutates_global = true;
             true
         }
-        Closure { .. } | PushHandler { .. } | PopHandler | PushEscape { .. } | Call { .. } | TailCall { .. } | EnterJit => false,
+        Closure { .. }
+        | PushHandler { .. }
+        | PopHandler
+        | PushEscape { .. }
+        | Capture { .. }
+        | Call { .. }
+        | TailCall { .. }
+        | EnterJit => false,
         _ => true,
     });
     ok && calls <= 1 && !rest && nparams == n && ops.len() <= INLINE_MAX && (!(self_tail || has_loop) || (calls == 0 && !mutates_global))
@@ -809,7 +816,7 @@ fn direct_effect(op: &Op) -> DirectEffect {
     match *op {
         SetG { g, .. } => DirectEffect::Global(g),
         SetCB { .. } | SetBox { .. } | VSet { .. } => DirectEffect::HeapWrite,
-        PushHandler { .. } | PopHandler | PushEscape { .. } | Loop { .. } | EnterJit => DirectEffect::Control,
+        PushHandler { .. } | PopHandler | PushEscape { .. } | Capture { .. } | Loop { .. } | EnterJit => DirectEffect::Control,
         Call { .. } | CallG { .. } | TailCall { .. } | TailCallG { .. } => DirectEffect::Call,
         LoadK { .. }
         | LoadI { .. }
@@ -1179,6 +1186,7 @@ pub fn native(op: &Op) -> bool {
         op,
         Op::PushHandler { .. }
             | Op::PushEscape { .. }
+            | Op::Capture { .. }
             | Op::Call { .. }
             | Op::CallG { .. }
             | Op::TailCall { .. }
@@ -1576,6 +1584,7 @@ fn uses_defs(op: &Op, captures: &HashMap<u32, Vec<Reg>>) -> (Vec<Reg>, Vec<Reg>)
         SetBox { r, src } => (vec![r, src], vec![]),
         Closure { dst, code } => (captures.get(&code).cloned().unwrap_or_default(), vec![dst]),
         PushEscape { k, .. } => (vec![], vec![k]),
+        Capture { dst, .. } => (vec![], vec![dst]),
         Jf { c, .. } | Jt { c, .. } => (vec![c], vec![]),
         JNLt { a, b, .. } | JNLe { a, b, .. } | JNNumEq { a, b, .. } | JNEq { a, b, .. } => (vec![a, b], vec![]),
         JNNull { a, .. } | JNLtI { a, .. } | JNGtI { a, .. } | JNEqI { a, .. } | JNPair { a, .. } => (vec![a], vec![]),

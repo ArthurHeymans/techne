@@ -142,8 +142,10 @@ Calls already running may subsequently record their return or unwind."
       (let ((id (%next!)) (returned #f))
         ;; Establish cleanup before publishing the call: cancellation may
         ;; arrive while its entry is being streamed, after publication.
+        ;; A continuation of the call may enter it again, as untraced: it
+        ;; then ends, and says so, once more.
         (dynamic-wind
-          (lambda () #f)
+          (lambda () (set! returned #f))
           (lambda ()
             (if (not (%emit log id task depth 'call entry args))
                 (begin (set! returned #t) (apply (%entry-original entry) args))

@@ -335,8 +335,7 @@ Press \\[act-default-at-point] to run the default action or
 
 (define (run-with-action-op! op hold thunk)
   (if op
-      (dynamic-wind
-       (lambda () #f)
+      (unwind-protect
        (lambda () (call-in-operation op thunk))
        (lambda () (when hold (operation-release! op hold))))
       (thunk)))
