@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798394710748,
+  "lastUpdate": 1798394713193,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -87704,6 +87704,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 471188990,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 119204,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "2cfe6392f16074c106b1e3a6ea37d84a9aa7998a",
+          "message": "Merge pull request #543 from ArthurHeymans/fix/jit-kernel-pair-address\n\njit: give pairs from the self-recursive kernel their whole address",
+          "timestamp": "2026-12-27T18:58:52+01:00",
+          "tree_id": "ec92b55ff66b0d5cce0d268b05476c5ec0406469",
+          "url": "https://github.com/ArthurHeymans/techne/commit/2cfe6392f16074c106b1e3a6ea37d84a9aa7998a"
+        },
+        "date": 1798394713093,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 546929956,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 471175127,
             "unit": "instructions"
           },
           {
