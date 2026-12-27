@@ -538,7 +538,8 @@ pub(crate) fn weight(input: &Input) -> usize {
 
 /// The Lisp procedures the runtime calls, by name: each is looked up when
 /// it is called, so redefining one while running takes effect at once.
-const PROCS: [&str; 50] = [
+const PROCS: [&str; 51] = [
+    "editor-restore-packages!",
     "editor-desktop!",
     "editor-pointer!",
     "editor-focus-event!",
@@ -1383,6 +1384,9 @@ impl Runtime {
     /// Frontend setup, once per runtime, before opening the first file.
     /// A broken personal configuration must not prevent recovery.
     pub fn setup_user_session(&mut self) {
+        if let Err(e) = self.call_within("editor-restore-packages!", &[], OPEN_DEADLINE) {
+            eprintln!("techne: packages: {e}");
+        }
         if let Err(e) = self.call_within("editor-load-init!", &[], OPEN_DEADLINE) {
             eprintln!("techne: init: {e}");
         }

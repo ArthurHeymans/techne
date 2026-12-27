@@ -4,7 +4,7 @@
 (require "../../modes.scm")
 (require "../../targets.scm")
 (import (techne editor) (techne package) (techne package-install) (techne path))
-(provide install-and-use restore-offline)
+(provide install-and-use restore-offline rollback-offline)
 (define fixture '(package (acme pkg-test) "entry.scm" ((pkg-hello "Say hello.") (pkg-other "Another entry."))
                           ((pkg-count 2 integer "Number of greetings."))))
 (define code "(import (techne editor))
@@ -79,7 +79,7 @@
           (delete-file file) (call-with-output-file file (lambda (p) (write manifest p))))
         (git source "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qam" "collision")
         (check "reject conflicting manifest" #t (bad? (lambda () (package-install! `(local ,source) #:directory dir))))
-        (check "no checkout published" '() (directory-list dir))
+        (check "no checkout published" '() (delete ".lock" (directory-list dir)))
         (check "no command published" #f (command-doc 'pkg-collision))
         (check "built-in remains cold" #f (find-package '(techne markdown-preview)))
         (check "original option default" 'bottom (option #f 'mail-reader-position)))
@@ -285,7 +285,12 @@
 (define (write-file! root relative . forms)
   (let ((file (path-join root relative)))
     (make-directory (path-directory file))
-    (call-with-output-file file (lambda (p) (for-each (lambda (f) (write f p) (newline p)) forms)))))
+    (call-with-output-file file
+      (lambda (p)
+        (for-each (lambda (f)
+                    (if (string? f) (display f p) (write f p))
+                    (newline p))
+                  forms)))))
 (define (loaded? name) (and (member name (loaded-modules)) #t))
 (define (install-from-subdirectory tmp)
   (let ((multi (path-join tmp "multi")) (dir (path-join tmp "store-multi")))
@@ -342,7 +347,7 @@
                        (and (string-contains (guard (e (#t (condition/report-string e))) (package-install! (cadr case) #:directory dir) "")
                                              (car case))
                             #t))
-                (check "no checkout published" '() (directory-list dir)))
+                (check "no checkout published" '() (delete ".lock" (directory-list dir))))
               `(("several packages" (local ,multi))
                 ("no package of this name" (local ,multi (package (acme multi-none))))
                 ("no package of this name" (local ,multi (package (acme multi-spaced))))
@@ -365,9 +370,9 @@
     (check "that one runs" 'other ((command 'multi-other) (current-session) 1))
     (check "content-addressed store deduplicates shared dep across 4 packages" 4
            (length (directory-list (path-join dir "store"))))
-    (check "world.lock and installed.scm recorded" '(#t #t)
-           (list (file-exists? (path-join dir "world.lock"))
-                 (file-exists? (path-join dir "installed.scm"))))
+    (check "profile.scm and immutable world recorded" '(#t #t)
+           (list (file-exists? (path-join dir "profile.scm"))
+                 (positive? (length (directory-list (path-join dir "worlds"))))))
     ;; One that cannot be installed, asked of the checkout that is there.
     (check "refused beside them" #t (bad? (lambda () (package-install! `(local ,multi (package (acme multi-stray))) #:directory dir))))
     (check "and not advertised" #f (command-doc 'multi-stray))
@@ -404,7 +409,386 @@
       (check "upgrade moving branch" '(acme pure-lib)
              (package-install! `(local ,lib-repo (branch "main")) #:directory dir #:upgrade #t))
       (check "new store entry added alongside old" (+ 1 (length old-entries))
-             (length (directory-list (path-join dir "store")))))))
+             (length (directory-list (path-join dir "store"))))
+      ;; Upgrade stages a new world without mutating the running VM.
+      (let ((st (package-status #:directory dir)))
+        (check "upgrade stages a new world" #t (string? (cdr (assq 'staged st))))
+        (check "upgrade delta requires rebuild" '(rebuild ((changed (acme pure-lib))))
+               (cdr (assq 'delta st)))
+        (check "live VM still runs v1 until restart" 41
+               (eval '(answer) (environment '(acme pure-lib math)))))
+      (check "activate promotes staged world for next start"
+             '(restart-required ((changed (acme pure-lib))))
+             (package-activate! #:directory dir))
+      (check "staged cleared after activate" #f (cdr (assq 'staged (package-status #:directory dir))))
+      (check "previous preserved for rollback" #t (string? (cdr (assq 'previous (package-status #:directory dir)))))
+      ;; Discard + remove + rollback lifecycle.
+      (check "stage removal of pure-lib" '(acme pure-lib) (package-remove! '(acme pure-lib) #:directory dir))
+      (check "removal delta requires rebuild" '(rebuild ((removed (acme pure-lib))))
+             (cdr (assq 'delta (package-status #:directory dir))))
+      (check "discard clears staged removal" #t (package-discard! #:directory dir))
+      (check "discard is idempotent" #f (package-discard! #:directory dir)))
+    ;; Upgrade collision check: an upgrade adding a core command must be rejected.
+    (let* ((ed-repo (path-join tmp "upgrade-collide"))
+           (ed-dir (path-join tmp "store-upgrade-collide")))
+      (create-directory ed-repo #o700)
+      (git ed-repo "init" "--quiet")
+      (write-file! ed-repo "techne-package.scm"
+                   '(package (acme upg-ok) (version "v0.1")
+                      (editor "entry.scm" (commands (upg-cmd "Run v1.")))))
+      (write-file! ed-repo "entry.scm"
+                   "(import (techne editor)) (define-command (upg-cmd s n) \"Run v1.\" 'v1)")
+      (git ed-repo "add" ".")
+      (git ed-repo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "v1")
+      (git ed-repo "branch" "-M" "main")
+      (check "install editor package with v-prefixed version" '(acme upg-ok)
+             (package-install! `(local ,ed-repo (branch "main")) #:directory ed-dir))
+      (write-file! ed-repo "techne-package.scm"
+                   '(package (acme upg-ok) (version "1.0_b")
+                      (editor "entry.scm" (commands (upg-cmd "Run v2.") (save-buffer "Collide with core.")))))
+      (git ed-repo "add" ".")
+      (git ed-repo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "v2-collide")
+      (check "upgrade colliding with core command is rejected" #t
+             (bad? (lambda () (package-upgrade! #:package '(acme upg-ok) #:directory ed-dir))))
+      (check "rejected upgrade leaves staged empty" #f
+             (cdr (assq 'staged (package-status #:directory ed-dir)))))
+    ;; Pending-restart repeat: restore and install repeats stay harmless.
+    (check "repeat restore while restart pending is harmless" '((acme pure-lib))
+           (package-restore! #:directory dir))
+    (check "repeat install while restart pending is harmless" '(acme pure-lib)
+           (package-install! `(local ,lib-repo (branch "main")) #:directory dir))
+    (test-world-lifecycle tmp)))
+
+(define (test-world-lifecycle tmp)
+  ;; 1. Multi-root repo with shared dep, key move, staged repeat, root removal, symlinked dir.
+  (let* ((repo (path-join tmp "mono-upg"))
+         (real-dir (path-join tmp "mono-real"))
+         (link-dir (path-join tmp "mono-link")))
+    (create-directory real-dir #o700)
+    (call-with-process "ln" (list "-s" real-dir link-dir) process-wait)
+    (create-directory repo #o700)
+    (git repo "init" "--quiet")
+    (write-file! repo "shared/techne-package.scm"
+                 '(package (acme mono-shared) (version "0.1.0")
+                    (editor "entry.scm" (commands (mono-s "Shared.")))))
+    (write-file! repo "shared/entry.scm"
+                 "(import (techne editor)) (define-command (mono-s s n) \"Shared.\" 's1)")
+    (write-file! repo "shared/lib/acme/mono-shared/core.sld"
+                 '(define-library (acme mono-shared core) (export val) (import (scheme base))
+                    (begin (define (val) 1))))
+    (write-file! repo "top/techne-package.scm"
+                 '(package (acme mono-top) (version "0.1.0")
+                    (depends ((acme mono-shared) (path "../shared")))
+                    (editor "entry.scm"
+                      (commands (mono-t "Top."))
+                      (keys (emacs ("C-c q" mono-t))))))
+    (write-file! repo "top/entry.scm"
+                 "(import (techne editor) (acme mono-shared core)) (define-command (mono-t s n) \"Top.\" (val))")
+    (git repo "add" ".")
+    (git repo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "v1")
+    (git repo "branch" "-M" "main")
+    ;; Install through symlinked data directory.
+    (check "install shared root via symlink dir" '(acme mono-shared)
+           (package-install! `(local ,repo (branch "main") (package (acme mono-shared))) #:directory link-dir))
+    (check "install top root via symlink dir" '(acme mono-top)
+           (package-install! `(local ,repo (branch "main") (package (acme mono-top))) #:directory link-dir))
+    (check "installed mono-t command runs v1" 1 ((command 'mono-t) (current-session) 1))
+    ;; No-op upgrade must preserve the previous rollback target.
+    (let ((prev-before (cdr (assq 'previous (package-status #:directory link-dir)))))
+      (check "previous exists before no-op upgrade" #t (string? prev-before))
+      (check "no-op upgrade returns package name" '(acme mono-top)
+             (package-install! `(local ,repo (branch "main") (package (acme mono-top))) #:directory link-dir #:upgrade #t))
+      (check "no-op upgrade preserves previous pointer" prev-before
+             (cdr (assq 'previous (package-status #:directory link-dir)))))
+    ;; Advance repo: move key from C-c q to C-c q q and bump shared dep.
+    (write-file! repo "shared/lib/acme/mono-shared/core.sld"
+                 '(define-library (acme mono-shared core) (export val) (import (scheme base))
+                    (begin (define (val) 2))))
+    (write-file! repo "top/techne-package.scm"
+                 '(package (acme mono-top) (version "0.2.0")
+                    (depends ((acme mono-shared) (path "../shared")))
+                    (editor "entry.scm"
+                      (commands (mono-t "Top v2."))
+                      (keys (emacs ("C-c q q" mono-t))))))
+    (git repo "add" ".")
+    (git repo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "v2")
+    ;; Single-root upgrade of depended-on root fails clearly through both APIs.
+    (check "single upgrade of depended-on root is refused" #t
+           (bad? (lambda () (package-upgrade! #:package '(acme mono-shared) #:directory link-dir))))
+    (check "install #:upgrade of depended-on root is also refused" #t
+           (bad? (lambda ()
+                   (package-install! `(local ,repo (branch "main") (package (acme mono-shared)))
+                                     #:directory link-dir #:upgrade #t))))
+    ;; Upgrade-all resolves from empty lockfile cleanly and allows key move.
+    (check "upgrade-all with shared dep and key move stages cleanly" #t
+           (string? (package-upgrade! #:directory link-dir)))
+    ;; Offline repeat of active install succeeds even while staged is set.
+    (check "repeat install while staged is set stays offline and succeeds" '(acme mono-top)
+           (package-install! `(local ,repo (branch "main") (package (acme mono-top))) #:directory link-dir))
+    ;; Staged-only install + offline repeat of staged-only package succeeds offline.
+    (let ((extra-repo (path-join tmp "mono-extra")))
+      (create-directory extra-repo #o700)
+      (git extra-repo "init" "--quiet")
+      (write-file! extra-repo "techne-package.scm" '(package (acme mono-extra) (version "0.1.0")))
+      (git extra-repo "add" ".")
+      (git extra-repo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "v1")
+      (git extra-repo "branch" "-M" "main")
+      (check "install extra into staged world" '(acme mono-extra)
+             (package-install! `(local ,extra-repo (branch "main")) #:directory link-dir))
+      (delete-path extra-repo #t)
+      (check "repeat staged-only install succeeds offline" '(acme mono-extra)
+             (package-install! `(local ,extra-repo (branch "main")) #:directory link-dir)))
+    (check "discard staged upgrade" #t (package-discard! #:directory link-dir))
+    ;; Stage removal of mono-top, then install a replacement reusing its command.
+    (let ((rep-repo (path-join tmp "mono-rep")))
+      (create-directory rep-repo #o700)
+      (git rep-repo "init" "--quiet")
+      (write-file! rep-repo "techne-package.scm"
+                   '(package (acme mono-rep) (version "0.1.0")
+                      (editor "entry.scm" (commands (mono-t "Replacement top.")))))
+      (write-file! rep-repo "entry.scm"
+                   "(import (techne editor)) (define-command (mono-t s n) \"Replacement top.\" 'rep)")
+      (git rep-repo "add" ".")
+      (git rep-repo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "v1")
+      (git rep-repo "branch" "-M" "main")
+      (check "stage removal of mono-top" '(acme mono-top) (package-remove! '(acme mono-top) #:directory link-dir))
+      (check "stage replacement reusing dropped command" '(acme mono-rep)
+             (package-install! `(local ,rep-repo (branch "main")) #:directory link-dir))
+      (check "discard staged replacement" #t (package-discard! #:directory link-dir)))
+    ;; Dedicated store for remove + replace + activate + repeat install while restart pending.
+    (let ((rep-dir (path-join tmp "replace-pending"))
+          (old-repo (path-join tmp "rep-old"))
+          (new-repo (path-join tmp "rep-new")))
+      (create-directory old-repo #o700)
+      (git old-repo "init" "--quiet")
+      (write-file! old-repo "techne-package.scm"
+                   '(package (acme rep-old) (version "0.1.0")
+                      (editor "entry.scm" (commands (rep-shared-cmd "Old.")))))
+      (write-file! old-repo "entry.scm"
+                   "(import (techne editor)) (define-command (rep-shared-cmd s n) \"Old.\" 'old)")
+      (git old-repo "add" ".")
+      (git old-repo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "v1")
+      (git old-repo "branch" "-M" "main")
+      (create-directory new-repo #o700)
+      (git new-repo "init" "--quiet")
+      (write-file! new-repo "techne-package.scm"
+                   '(package (acme rep-new) (version "0.1.0")
+                      (editor "entry.scm" (commands (rep-shared-cmd "New.")))))
+      (write-file! new-repo "entry.scm"
+                   "(import (techne editor)) (define-command (rep-shared-cmd s n) \"New.\" 'new)")
+      (git new-repo "add" ".")
+      (git new-repo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "v1")
+      (git new-repo "branch" "-M" "main")
+      (check "install rep-old" '(acme rep-old) (package-install! `(local ,old-repo (branch "main")) #:directory rep-dir))
+      (check "stage remove rep-old" '(acme rep-old) (package-remove! '(acme rep-old) #:directory rep-dir))
+      (check "stage install rep-new reusing command" '(acme rep-new)
+             (package-install! `(local ,new-repo (branch "main")) #:directory rep-dir))
+      (check "activate replacement requires restart" #t
+             (let ((res (package-activate! #:directory rep-dir)))
+               (and (pair? res) (eq? (car res) 'restart-required))))
+      (check "repeat install of replacement while restart pending is harmless" '(acme rep-new)
+             (package-install! `(local ,new-repo (branch "main")) #:directory rep-dir))
+      (check "repeat restore while replacement restart pending is harmless" '((acme rep-old))
+             (package-restore! #:directory rep-dir)))
+    ;; Removing root mono-shared while mono-top still depends on it requires rebuild (removed-root).
+    (check "stage removal of depended-on root" '(acme mono-shared)
+           (package-remove! '(acme mono-shared) #:directory link-dir))
+    (check "removing root kept as dep requires rebuild" '(rebuild ((removed-root (acme mono-shared))))
+           (cdr (assq 'delta (package-status #:directory link-dir))))
+    (let ((before-act (cdr (assq 'active (package-status #:directory link-dir)))))
+      (check "activate root removal requires restart" '(restart-required ((removed-root (acme mono-shared))))
+             (package-activate! #:directory link-dir))
+      (check "previous differs from active after root removal" before-act
+             (cdr (assq 'previous (package-status #:directory link-dir)))))
+    ;; An upgrade introducing a dependency claiming a reserved core library namespace is rejected.
+    (let ((bad-repo (path-join tmp "core-shadow"))
+          (bad-dir (path-join tmp "store-core-shadow")))
+      (create-directory bad-repo #o700)
+      (git bad-repo "init" "--quiet")
+      (write-file! bad-repo "techne-package.scm" '(package (acme shadow-ok) (version "0.1.0")))
+      (git bad-repo "add" ".")
+      (git bad-repo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "v1")
+      (git bad-repo "branch" "-M" "main")
+      (check "install shadow-ok v1" '(acme shadow-ok)
+             (package-install! `(local ,bad-repo (branch "main")) #:directory bad-dir))
+      (write-file! bad-repo "fake-core/techne-package.scm" '(package (techne editor) (version "0.1.0")))
+      (write-file! bad-repo "fake-core/lib/techne/editor/fake.sld"
+                   '(define-library (techne editor fake) (export x) (import (scheme base)) (begin (define x 1))))
+      (write-file! bad-repo "techne-package.scm"
+                   '(package (acme shadow-ok) (version "0.2.0")
+                      (depends ((techne editor) (path "fake-core")))))
+      (git bad-repo "add" ".")
+      (git bad-repo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "v2")
+      (check "upgrade introducing reserved (techne editor) provider is rejected" #t
+             (bad? (lambda () (package-upgrade! #:directory bad-dir)))))
+    ;; An upgrade replacing `lib` with a regular file is rejected even when the package is live.
+    (let ((libfile-repo (path-join tmp "lib-is-file"))
+          (libfile-dir (path-join tmp "store-lib-is-file")))
+      (create-directory libfile-repo #o700)
+      (git libfile-repo "init" "--quiet")
+      (write-file! libfile-repo "techne-package.scm" '(package (acme libfile) (version "0.1.0")))
+      (write-file! libfile-repo "lib/acme/libfile/mod.sld"
+                   '(define-library (acme libfile mod) (export k) (import (scheme base)) (begin (define k 1))))
+      (git libfile-repo "add" ".")
+      (git libfile-repo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "v1")
+      (git libfile-repo "branch" "-M" "main")
+      (check "install libfile v1" '(acme libfile)
+             (package-install! `(local ,libfile-repo (branch "main")) #:directory libfile-dir))
+      (delete-path (path-join libfile-repo "lib") #t)
+      (write-file! libfile-repo "lib" "not a directory")
+      (git libfile-repo "add" "-A")
+      (git libfile-repo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "v2")
+      (check "upgrade with non-directory lib is rejected" #t
+             (bad? (lambda () (package-upgrade! #:directory libfile-dir)))))
+    ;; Two directories sharing a prefix label: upgrading one to a conflicting label is rejected.
+    (let ((pa-repo (path-join tmp "pfx-a"))
+          (pb-repo (path-join tmp "pfx-b"))
+          (pa-dir (path-join tmp "store-pfx-a"))
+          (pb-dir (path-join tmp "store-pfx-b")))
+      (create-directory pa-repo #o700)
+      (git pa-repo "init" "--quiet")
+      (write-file! pa-repo "techne-package.scm"
+                   '(package (acme pfx-a) (version "0.1.0")
+                      (editor "entry.scm"
+                        (commands (pfx-a-cmd "A."))
+                        (keys (emacs (prefix "C-c Q" "Shared") ("C-c Q a" pfx-a-cmd))))))
+      (write-file! pa-repo "entry.scm" '(import (techne editor)) '(define-command (pfx-a-cmd s n) "A." 'a))
+      (git pa-repo "add" ".")
+      (git pa-repo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "v1")
+      (git pa-repo "branch" "-M" "main")
+      (create-directory pb-repo #o700)
+      (git pb-repo "init" "--quiet")
+      (write-file! pb-repo "techne-package.scm"
+                   '(package (acme pfx-b) (version "0.1.0")
+                      (editor "entry.scm"
+                        (commands (pfx-b-cmd "B."))
+                        (keys (emacs (prefix "C-c Q" "Shared") ("C-c Q b" pfx-b-cmd))))))
+      (write-file! pb-repo "entry.scm" '(import (techne editor)) '(define-command (pfx-b-cmd s n) "B." 'b))
+      (git pb-repo "add" ".")
+      (git pb-repo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "v1")
+      (git pb-repo "branch" "-M" "main")
+      (check "install pfx-a in pa-dir" '(acme pfx-a) (package-install! `(local ,pa-repo (branch "main")) #:directory pa-dir))
+      (check "install pfx-b in pb-dir" '(acme pfx-b) (package-install! `(local ,pb-repo (branch "main")) #:directory pb-dir))
+      (write-file! pb-repo "techne-package.scm"
+                   '(package (acme pfx-b) (version "0.2.0")
+                      (editor "entry.scm"
+                        (commands (pfx-b-cmd "B."))
+                        (keys (emacs (prefix "C-c Q" "Beta only") ("C-c Q b" pfx-b-cmd))))))
+      (git pb-repo "add" ".")
+      (git pb-repo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "v2")
+      (check "upgrade changing prefix label shared with another directory is rejected" #t
+             (bad? (lambda () (package-upgrade! #:directory pb-dir)))))
+    ;; Fixtures for partial-live removal, cold-VM activation, and cross-directory conflict tests.
+    (let ((p-repo (path-join tmp "part-p"))
+          (q-repo (path-join tmp "part-q"))
+          (r-repo (path-join tmp "part-r"))
+          (p-dir (path-join tmp "part-dir"))
+          (p-cold (path-join tmp "part-dir-cold")))
+      (for-each
+        (lambda (spec)
+          (let ((r (car spec)) (pkg (cadr spec)) (cmd (caddr spec)) (val (cadddr spec)))
+            (create-directory r #o700)
+            (git r "init" "--quiet")
+            (write-file! r "techne-package.scm"
+                         `(package ,pkg (version "0.1.0")
+                            (editor "entry.scm" (commands (,cmd "Part cmd.")))))
+            (write-file! r "entry.scm"
+                         `(import (techne editor))
+                         `(define-command (,cmd s n) "Part cmd." ',val))
+            (git r "add" ".")
+            (git r "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "v1")
+            (git r "branch" "-M" "main")))
+        (list (list p-repo '(acme part-p) 'part-p-cmd 'p)
+              (list q-repo '(acme part-q) 'part-q-cmd 'q)
+              (list r-repo '(acme part-r) 'part-r-cmd 'r)))
+      (package-install! `(local ,p-repo (branch "main")) #:directory p-dir)
+      (package-install! `(local ,q-repo (branch "main")) #:directory p-dir)
+      ;; Mirror p-dir into p-cold for the cold-VM test in restore-offline.
+      (let* ((prof (call-with-input-file (path-join p-dir "profile.scm") read))
+             (aid (cadr (assq 'active (cdr prof)))))
+        (create-directory p-cold #o700)
+        (create-directory (path-join p-cold "worlds") #o700)
+        (call-with-process "ln" (list "-s" (path-join p-dir "store") (path-join p-cold "store")) process-wait)
+        (call-with-process "cp" (list (path-join p-dir "profile.scm") (path-join p-cold "profile.scm")) process-wait)
+        (call-with-process "cp" (list (path-join p-dir "worlds" (string-append aid ".scm"))
+                                      (path-join p-cold "worlds" (string-append aid ".scm"))) process-wait)))
+    ;; Cross-directory fixtures: xdir-a has xpkg v1; xdir-b gets xpkg v2 in restore-offline; xdir-c has xother.
+    (let ((x-repo (path-join tmp "xpkg-repo"))
+          (c-repo (path-join tmp "xother-repo"))
+          (xa-dir (path-join tmp "xdir-a"))
+          (xc-dir (path-join tmp "xdir-c")))
+      (create-directory x-repo #o700)
+      (git x-repo "init" "--quiet")
+      (write-file! x-repo "techne-package.scm"
+                   '(package (acme xpkg) (version "0.1.0")
+                      (editor "entry.scm" (commands (xpkg-a-cmd "V1.")))))
+      (write-file! x-repo "entry.scm"
+                   '(import (techne editor))
+                   '(define-command (xpkg-a-cmd s n) "V1." 'v1))
+      (git x-repo "add" ".")
+      (git x-repo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "v1")
+      (git x-repo "branch" "-M" "main")
+      (package-install! `(local ,x-repo (branch "main")) #:directory xa-dir)
+      (write-file! x-repo "techne-package.scm"
+                   '(package (acme xpkg) (version "0.2.0")
+                      (editor "entry.scm" (commands (xpkg-b-cmd "V2.")))))
+      (write-file! x-repo "entry.scm"
+                   '(import (techne editor))
+                   '(define-command (xpkg-b-cmd s n) "V2." 'v2))
+      (git x-repo "add" ".")
+      (git x-repo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "v2")
+      (create-directory c-repo #o700)
+      (git c-repo "init" "--quiet")
+      (write-file! c-repo "techne-package.scm"
+                   '(package (acme xother) (version "0.1.0")
+                      (editor "entry.scm" (commands (xother-cmd "Other.")))))
+      (write-file! c-repo "entry.scm"
+                   '(import (techne editor))
+                   '(define-command (xother-cmd s n) "Other." 'other))
+      (git c-repo "add" ".")
+      (git c-repo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "v1")
+      (git c-repo "branch" "-M" "main")
+      (package-install! `(local ,c-repo (branch "main")) #:directory xc-dir)
+      (write-file! c-repo "techne-package.scm"
+                   '(package (acme xother) (version "0.2.0")
+                      (editor "entry.scm" (commands (xpkg-a-cmd "Steal command.")))))
+      (write-file! c-repo "entry.scm"
+                   '(import (techne editor))
+                   '(define-command (xpkg-a-cmd s n) "Steal command." 'stolen))
+      (git c-repo "add" ".")
+      (git c-repo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "v2")))
+  ;; 2. Torn legacy store (world.lock has extra package not in installed.scm) migrates cleanly.
+  (let* ((leg-repo (path-join tmp "legacy-repo"))
+         (leg-dir (path-join tmp "legacy-store")))
+    (create-directory leg-repo #o700)
+    (git leg-repo "init" "--quiet")
+    (write-file! leg-repo "a/techne-package.scm" '(package (acme leg-a) (version "0.1.0")))
+    (write-file! leg-repo "b/techne-package.scm" '(package (acme leg-b) (version "0.1.0")))
+    (git leg-repo "add" ".")
+    (git leg-repo "-c" "user.name=Test" "-c" "user.email=test@example.org" "-c" "commit.gpgSign=false" "commit" "-qm" "v1")
+    (git leg-repo "branch" "-M" "main")
+    ;; Materialize both into leg-dir/store, then hand-write a torn world.lock (both) + installed.scm (only leg-a).
+    (let ((sdir (path-join leg-dir "store")))
+      (package-install! `(local ,leg-repo (branch "main") (package (acme leg-a))) #:directory leg-dir)
+      (package-install! `(local ,leg-repo (branch "main") (package (acme leg-b))) #:directory leg-dir)
+      (let* ((prof (call-with-input-file (path-join leg-dir "profile.scm") read))
+             (active-id (cadr (assq 'active (cdr prof))))
+             (world-d (call-with-input-file (path-join leg-dir "worlds" (string-append active-id ".scm")) read))
+             (lock-d (assq 'lock (cdr world-d)))
+             (torn-dir (path-join tmp "torn-legacy")))
+        (create-directory torn-dir #o700)
+        (call-with-process "ln" (list "-s" sdir (path-join torn-dir "store")) process-wait)
+        (call-with-output-file (path-join torn-dir "world.lock") (lambda (p) (write lock-d p) (newline p)))
+        (call-with-output-file (path-join torn-dir "installed.scm")
+          (lambda (p)
+            (write `(installed (root (acme leg-a) (local ,leg-repo (branch "main") (package (acme leg-a))))) p)
+            (newline p)))
+        (check "torn legacy store migrates and restores only installed root" '((acme leg-a))
+               (package-restore! #:directory torn-dir))
+        (check "legacy files removed after migration" '(#t #f #f)
+               (list (file-exists? (path-join torn-dir "profile.scm"))
+                     (file-exists? (path-join torn-dir "world.lock"))
+                     (file-exists? (path-join torn-dir "installed.scm"))))))))
 
 (define (restore-offline tmp)
   (let ((owner (make-scope 'restore-option)))
@@ -428,4 +812,94 @@
   (check "restored declarative package stays cold" #f (find-package '(acme decl-pkg)))
   (check "restored mode-for-file" 'decl-mode (mode-for-file "lib.rs"))
   (check "restored global key" 'decl-run (lookup-key package-emacs-map (kbd "C-c y y")))
+  ;; Fresh restore of upgraded pure-lib runs v2 (42), and idempotent repeat is harmless.
+  (check "restore upgraded pure-lib" '((acme pure-lib))
+         (package-restore! #:directory (path-join tmp "store-non-editor")))
+  (check "idempotent repeat restore" '((acme pure-lib))
+         (package-restore! #:directory (path-join tmp "store-non-editor")))
+  (check "restored pure-lib runs v2" 42
+         (eval '(answer) (environment '(acme pure-lib math))))
+  ;; Restored replacement package runs its actual command code.
+  (check "restore replacement package" '((acme rep-new))
+         (package-restore! #:directory (path-join tmp "replace-pending")))
+  (check "replacement command executes new implementation" 'new
+         ((command 'rep-shared-cmd) (current-session) 1))
+  ;; Cold VM (nothing wired): remove + activate + restore still wires remaining roots.
+  (let ((p-cold (path-join tmp "part-dir-cold")))
+    (check "cold VM remove part-p" '(acme part-p) (package-remove! '(acme part-p) #:directory p-cold))
+    (check "cold VM activate after removal" '(extended ((acme part-q)))
+           (package-activate! #:directory p-cold))
+    (check "cold VM restore after activation" '((acme part-q))
+           (package-restore! #:directory p-cold))
+    (check "cold VM remaining root command executes" 'q
+           ((command 'part-q-cmd) (current-session) 1)))
+  ;; Cross-directory version conflict raises instead of reporting a pending restart.
+  (let ((x-repo (path-join tmp "xpkg-repo"))
+        (xa-dir (path-join tmp "xdir-a"))
+        (xb-dir (path-join tmp "xdir-b")))
+    (check "install xpkg v2 into separate dir xb-dir" '(acme xpkg)
+           (package-install! `(local ,x-repo (branch "main")) #:directory xb-dir))
+    (check "restoring xpkg v1 from xa-dir conflicts with live v2 from xb-dir" #t
+           (bad? (lambda () (package-restore! #:directory xa-dir)))))
+  ;; Rollback points active back to v1 for next start.
+  (check "rollback switches active to previous" '(restart-required ((rollback)))
+         (package-rollback! #:directory (path-join tmp "store-non-editor")))
+  (test-failures))
+
+(define (rollback-offline tmp)
+  ;; Fresh world after rollback runs v1 (41) again.
+  (check "restore rolled-back pure-lib" '((acme pure-lib))
+         (package-restore! #:directory (path-join tmp "store-non-editor")))
+  (check "rolled-back pure-lib runs v1" 41
+         (eval '(answer) (environment '(acme pure-lib math))))
+  ;; Partial-live VM: one repeat install without full restore, then upgrade + activate.
+  (let* ((repo (path-join tmp "mono-upg"))
+         (link-dir (path-join tmp "mono-link")))
+    (check "partial-live single repeat in fresh VM" '(acme mono-top)
+           (package-install! `(local ,repo (branch "main") (package (acme mono-top))) #:directory link-dir))
+    (check "upgrade-all in partial-live VM" #t (string? (package-upgrade! #:directory link-dir)))
+    (check "activate in partial-live VM requires restart" #t
+           (let ((res (package-activate! #:directory link-dir)))
+             (and (pair? res) (eq? (car res) 'restart-required))))
+    (check "restore in partial-live VM while restart pending is harmless" '((acme mono-top))
+           (package-restore! #:directory link-dir))
+    (check "status in partial-live VM reports rebuild delta" #t
+           (let ((d (cdr (assq 'delta (package-status #:directory link-dir)))))
+             (and (pair? d) (eq? (car d) 'rebuild)))))
+  ;; Partial-live removal + subsequent install + activate must stay restart-required, never extended.
+  (let ((p-repo (path-join tmp "part-p"))
+        (r-repo (path-join tmp "part-r"))
+        (p-dir (path-join tmp "part-dir")))
+    (check "partial-live repeat of part-p" '(acme part-p)
+           (package-install! `(local ,p-repo (branch "main")) #:directory p-dir))
+    (check "remove part-p" '(acme part-p) (package-remove! '(acme part-p) #:directory p-dir))
+    (check "activate part-p removal requires restart" '(restart-required ((removed (acme part-p))))
+           (package-activate! #:directory p-dir))
+    (check "install part-r stages while part-p removal is pending" '(acme part-r)
+           (package-install! `(local ,r-repo (branch "main")) #:directory p-dir))
+    (check "activate part-r while part-p is still wired requires restart" '(restart-required ((removed (acme part-p))))
+           (package-activate! #:directory p-dir))
+    (check "part-p command stays live until restart" 'p
+           ((command 'part-p-cmd) (current-session) 1)))
+  ;; Cross-directory staging: upgrading xc-dir cannot steal a command owned by live xa-dir.
+  (let ((xa-dir (path-join tmp "xdir-a"))
+        (xc-dir (path-join tmp "xdir-c")))
+    (check "restore xpkg v1 in xa-dir" '((acme xpkg)) (package-restore! #:directory xa-dir))
+    (check "restore xother in xc-dir" '((acme xother)) (package-restore! #:directory xc-dir))
+    (check "upgrade in xc-dir stealing xa-dir live command is rejected" #t
+           (bad? (lambda () (package-upgrade! #:directory xc-dir)))))
+  ;; No-op upgrade in a fresh VM wires the package live and preserves previous.
+  (let* ((ed-repo (path-join tmp "upgrade-collide"))
+         (ed-dir (path-join tmp "store-upgrade-collide")))
+    (git ed-repo "checkout" "--quiet" "HEAD~1")
+    (git ed-repo "branch" "-f" "main" "HEAD")
+    (git ed-repo "checkout" "--quiet" "main")
+    (let ((prev-before (cdr (assq 'previous (package-status #:directory ed-dir)))))
+      (check "no-op upgrade in fresh VM succeeds" '(acme upg-ok)
+             (package-install! `(local ,ed-repo (branch "main")) #:directory ed-dir #:upgrade #t))
+      (check "no-op upgrade in fresh VM wires command live" "Run v1." (command-doc 'upg-cmd))
+      (check "no-op upgrade in fresh VM command executes" 'v1
+             ((command 'upg-cmd) (current-session) 1))
+      (check "no-op upgrade in fresh VM preserves previous" prev-before
+             (cdr (assq 'previous (package-status #:directory ed-dir))))))
   (test-failures))

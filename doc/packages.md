@@ -19,20 +19,30 @@ Of such a one, say which to install with `(package (OWNER NAME))` after the plac
 `(github "alice/techne-tools" (tag "v0.3") (package (alice rust-mode)))`. A catalog
 name says so too, and a repository holding one package needs neither. Dependencies can live in the
 same repository or come from other sources declared in the manifest.
-Installation pins the transitive dependencies in `world.lock`. Two packages
-can share a dependency, but the editor loads only one version of it.
+Installation pins the transitive dependencies in an immutable world file. Two
+packages can share a dependency, but the editor loads only one version of it.
 
-Installation fetches a private checkout and records the exact commit under
-`$XDG_DATA_HOME/techne/packages` (normally `~/.local/share/techne/packages`).
-The same declaration reuses its pin offline. In a fresh editor call
-`(package-restore!)` to register the installed packages, or repeat just the
-install declarations you want. Both take `#:directory` to select another store.
-An installed declaration reserves its package identity, commands, option names,
-modes, file suffixes, actions (and default actions), global keys, and prefix
-labels, including while cold. Setting an existing option is not redeclaring it. Installation
-rejects collisions before publishing the checkout; restore preflights the store.
-If a publisher crashes leaving `.publishing` in the store, remove the empty directory
-only after confirming that no install is in progress.
+Installation fetches a private checkout and records an immutable world file under
+`$XDG_DATA_HOME/techne/packages/worlds/<sha256>.scm` plus a single atomic pointer
+in `profile.scm` (`active`, `previous`, `staged`), serialized with an OS file
+lock (`.lock`). Existing `world.lock` + `installed.scm` stores are migrated
+automatically on first read. Repeating the same `package-install!` declaration
+reuses its pin offline, even when another change is staged or a restart is
+pending. Package commands accept `#:directory` to select another data directory
+(and `#:store` where applicable to override the content-addressed store).
+
+Pure additions activate live immediately when nothing is staged; upgrades and
+removals (`package-upgrade!`, `package-remove!`, or `package-install! ...
+#:upgrade #t`) stage a new world in `profile.scm` without mutating the running
+VM. Call `(package-activate!)` to promote a staged world (`(package-rollback!)`
+to return to `previous` and discard any staged world, `(package-discard!)` to
+drop `staged`, `(package-status)` to inspect). On startup, the editor restores
+the active world before loading `init.scm`, so calling `(package-restore!)` in
+an existing `init.scm` is a harmless repeat. An installed declaration reserves
+its package identity, commands, option names, modes, file suffixes, actions
+(and default actions), global keys, and prefix labels, including while cold;
+upgrades are checked against core, built-ins, and other installed packages
+before staging.
 The store is managed data, not a working tree to edit. There is no central
 catalog, dependency solver or automatic update of moving branches in this version.
 
@@ -99,7 +109,7 @@ mail/
   immutable content-addressed store (`$TECHNE_PACKAGE_STORE`, else
   `$XDG_DATA_HOME/techne/packages/store/<tree-sha256>`), and writes pure-data
   `techne.lock`. Editor installations use the same store and record
-  `world.lock` and `installed.scm` under `$XDG_DATA_HOME/techne/packages`.
+  `profile.scm` and `worlds/<sha256>.scm` under `$XDG_DATA_HOME/techne/packages`.
   - `techne lock [DIR] [--check | --frozen | --update] [--store DIR]`
     resolves and writes `techne.lock`, verifies offline (`--check`),
     hydrates missing store entries by exact locked commit (`--frozen`), or

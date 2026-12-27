@@ -23,7 +23,7 @@
 
 (define-library (techne package)
   (export package-manifest-file package-name? package-name<? package-name->string
-          package-source-datum?
+          version-string? package-source-datum?
           read-package-manifest package-manifest?
           manifest-name manifest-version manifest-techne manifest-description
           manifest-directory manifest-dependencies manifest-dependency-sources
