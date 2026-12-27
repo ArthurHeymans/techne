@@ -39,6 +39,8 @@
 (define-face vc.commit-id "A Jujutsu commit ID." #:fg 'blue)
 (define-face vc.working-copy "The Jujutsu working-copy change." #:fg 'green #:weight 'bold)
 (define-face vc.marked "A change marked for the next command." #:fg 'base #:bg 'peach #:weight 'bold)
+(define-face vc.source "A change an open menu would move or copy." #:fg 'base #:bg 'yellow #:weight 'bold)
+(define-face vc.destination "Where an open menu would put changes." #:fg 'base #:bg 'green #:weight 'bold)
 (define-face vc.hint "Keys suggested in a version control view." #:inherit 'shadow)
 (define-face vc.graph "The lines of a history graph." #:fg 'overlay)
 (define-face vc.author "Who made a commit, and when." #:fg 'overlay2)
@@ -49,7 +51,10 @@
 ;; machine; its output, or an error with what it said. Its streams are
 ;; read together: one read to its end first would leave the tool
 ;; waiting for ever once it filled the other.
-(define (run dir program args #:input [input #f] #:exit [on-exit #f] #:accept-exit [accept-exit '(0)] #:env [env #f])
+;; SAID gets what a tool that succeeded wrote to its error stream: Git
+;; and jj say there what a push or a rebase did.
+(define (run dir program args #:input [input #f] #:exit [on-exit #f] #:accept-exit [accept-exit '(0)] #:env [env #f]
+             #:said [said #f])
   (call-with-process-at dir (if env "env" program) (if env (append env (cons program args)) args)
                      (lambda (p)
                        (let* ((err (spawn (lambda () (process-read-all p 'stderr))))
@@ -61,12 +66,8 @@
                               (status (process-wait p)))
                          (when on-exit (on-exit status))
                          (if (memv status accept-exit)
-                             (begin (task-join writer) (set! %last-stderr err) out)
+                             (begin (task-join writer) (when said (said err)) out)
                              (error (string-append program ": " (string-trim err))))))))
-
-;; What the last successful process wrote to its error stream: Git says
-;; what a push or a rebase did there.
-(define %last-stderr "")
 
 ;;; The process log, as Magit's: every write and what it said, per
 ;;; repository, newest last. $ shows it.
@@ -168,23 +169,28 @@
 (define (jj-read repo args)
   (run-in repo (append '("--ignore-working-copy" "--no-integrate-operation" "--color" "never") args)))
 
-(define %default-jj-revset "ancestors(@, 12) | visible_heads() | root()")
+;; The revset `jj log` shows, the user's setting or jj's default. It has
+;; every change of a stack: one hidden could be neither moved nor picked.
+(define (jj-log-revset repo) (chomp (jj-read repo '("config" "get" "revsets.log"))))
 
 (define %jj-limit 60)
 
 ;; Graph lines: (prefix commit change conflict empty wc immutable bookmarks
-;; remote-bookmarks tags author when description), or (prefix) alone for
-;; a line of the graph between changes.
-(define (jj-graph repo #:revset [revset %default-jj-revset] #:limit [limit %jj-limit])
+;; remote-bookmarks tags author when change-id divergent description), or
+;; (prefix) alone for a line of the graph between changes.
+(define (jj-graph repo revset #:limit [limit %jj-limit])
   (map (lambda (line) (string-split line "\t"))
        (nonempty-lines
         (jj-read repo (list "log" (string-append "--revisions=" revset) "-n" (number->string limit) "-T" %jj-row-template)))))
 
 ;; Each entry ends with a field ~, so that empty fields before it count.
-(define (jj-entry? fields) (and (>= (length fields) 14) (string=? (last fields) "~")))
+(define (jj-entry? fields) (and (>= (length fields) 16) (string=? (last fields) "~")))
 (define (jj-entry-commit f) (list-ref f 1))
+;; The change ID as shown, short; and whole, which names the change.
 (define (jj-entry-change f) (list-ref f 2))
-(define (jj-entry-description f) (let ((d (drop f 12))) (string-join (take d (- (length d) 1)) "\t")))
+(define (jj-entry-change-id f) (list-ref f 12))
+(define (jj-entry-divergent? f) (string=? (list-ref f 13) "divergent"))
+(define (jj-entry-description f) (let ((d (drop f 14))) (string-join (take d (- (length d) 1)) "\t")))
 
 (define %git-sections '((conflict . "Conflicts") (untracked . "Untracked") (worktree . "Unstaged") (index . "Staged")))
 
@@ -280,10 +286,12 @@
    " ++ \"\\t\" ++ local_bookmarks.map(|b| b.name()).join(\" \") ++ \"\\t\" ++ remote_bookmarks.map(|b| b.name() ++ \"@\" ++ b.remote()).join(\" \")"
    " ++ \"\\t\" ++ tags.map(|t| t.name()).join(\" \")"
    " ++ \"\\t\" ++ author.name() ++ \"\\t\" ++ committer.timestamp().ago()"
+   " ++ \"\\t\" ++ change_id ++ \"\\t\" ++ if(divergent, \"divergent\", \"\")"
    " ++ \"\\t\" ++ description.first_line() ++ \"\\t~\\n\""))
 
 (define (jj-workspace repo revset #:limit [limit %jj-limit])
-  (let* ((graph (spawn (lambda () (jj-graph repo #:revset revset #:limit limit))))
+  (let* ((revset (or revset (jj-log-revset repo)))
+         (graph (spawn (lambda () (jj-graph repo revset #:limit limit))))
          (files (spawn (lambda () (jj-file-entries repo "@"))))
          (info (spawn (lambda ()
                         (map (lambda (line) (string-split line "\t"))
@@ -293,11 +301,11 @@
                                          (nonempty-lines
                                           (jj-read repo (list "log" "--no-graph" "-r" "@" "-T"
                                                               "conflicted_files.map(|f| f.path() ++ \"\\n\").join(\"\")")))))))))
-    (list (cons 'summary (task-join graph)) (cons 'operation '()) (cons 'head-commit #f)
+    (list (cons 'summary (task-join graph)) (cons 'operation '()) (cons 'head-commit #f) (cons 'shown-revset revset)
           (cons 'wc-files (task-join files)) (cons 'wc-info (task-join info))
           (cons 'wc-conflicts (or (task-join conflicts) '())))))
 
-(define (workspace repo #:revset [revset %default-jj-revset])
+(define (workspace repo #:revset [revset #f])
   (if (eq? (car repo) 'jj) (jj-workspace repo revset) (git-workspace repo)))
 
 (define (diff repo path side old)
@@ -366,23 +374,30 @@
           (string-append "Push " source " → " (label remote) ":" (label ref) "; observed tip " observed
                          (if (string=? source observed) " (matches requested commit)" "") "; " state)))))
 
-(define (run-write! repo args title #:input [input #f] #:destination [destination '()] #:env [env #f]
-                    #:check [check #f] #:program [program (symbol->string (car repo))])
+;; No tool may wait for an editor here: messages and plans are given. Git
+;; keeps the message it has; jj, which only asks when it needs one, fails.
+(define %no-editor-env '("GIT_EDITOR=true" "GIT_SEQUENCE_EDITOR=true" "GIT_TERMINAL_PROMPT=0" "JJ_EDITOR=false"))
+
+(define (run-write! repo args title #:input [input #f] #:destination [destination '()] #:env [env %no-editor-env]
+                    #:check [check #f] #:program [program (symbol->string (car repo))] #:said [said #f])
   (guard (e ((not (cancelled-condition? e))
              (log-process! repo title args 'fail (error-text e))
              (raise e)))
-    (let ((out (call-with-vc-write-lease repo
-                 (lambda () (run-write-1! repo program args title input destination env check)))))
-      (log-process! repo title args 'ok (string-append (if (string? out) out "") %last-stderr))
+    (let* ((err "")
+           (out (call-with-vc-write-lease repo
+                  (lambda () (run-write-1! repo program args title input destination env check
+                                           (lambda (text) (set! err text)))))))
+      (log-process! repo title args 'ok (string-append (if (string? out) out "") err))
+      (when said (said err))
       out)))
 
-(define (run-write-1! repo program args title input destination env check)
+(define (run-write-1! repo program args title input destination env check said)
   (let ((st (vc-recovery-state repo)))
     (when (hash-table-ref/default st 'unresolved #f)
       (error "A remote write is unresolved; use C-x v ! before trying again"))
     (if (and (not (remote-path? (cadr repo))) (null? destination))
         (begin (when check (check))
-               (run (cadr repo) program args #:input input #:env env))
+               (run (cadr repo) program args #:input input #:env env #:said said))
         (let* ((before (write-observation repo destination))
                (attempt (begin (when check (check))
                                (ensure-push-destination repo destination)
@@ -391,7 +406,7 @@
           (dynamic-wind
             (lambda () #f)
             (lambda ()
-              (run (cadr repo) program args #:input input #:env env
+              (run (cadr repo) program args #:input input #:env env #:said said
                    #:exit (lambda (status)
                             (when (integer? status) (vc-recovery-complete! repo attempt)))))
             (lambda ()
@@ -745,7 +760,7 @@ commits, \\[vc-push-menu] pushes, \\[vc-dispatch] shows every command."
     ("s" vc-jj-squash-menu) ("S" vc-jj-split-menu) ("R" vc-jj-restore) ("r" vc-jj-rebase-menu)
     ("b" vc-jj-bookmark-menu) ("f" vc-jj-fetch-menu) ("P" vc-jj-push-menu) ("x" vc-jj-abandon) ("k" vc-jj-abandon)
     ("u" vc-jj-undo) ("U" vc-jj-redo) ("X" vc-jj-operations-menu) ("m" vc-jj-mark) ("M" vc-jj-unmark-all)
-    ("v" vc-jj-evolog) ("A" vc-jj-absorb) ("y" vc-jj-duplicate) ("C" vc-jj-conflicts)
+    ("v" vc-jj-evolog) ("A" vc-jj-absorb) ("y" vc-jj-duplicate-menu) ("V" vc-jj-revert-menu) ("C" vc-jj-conflicts)
     ("/" vc-jj-filter) ("l" vc-jj-log-menu) ("+" vc-jj-more) ("G" vc-snapshot-working-copy)
     ("F" vc-jj-files) ("[" vc-jj-prev) ("]" vc-jj-next)))
 

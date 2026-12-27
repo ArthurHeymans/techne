@@ -203,7 +203,7 @@
              '())))))
 
 ;; The marker of a jj change: its graph node, then its IDs and names.
-(define (jj-change-runs fields #:marked [marked #f] #:fold [fold #f])
+(define (jj-change-runs fields #:marked [marked #f] #:fold [fold #f] #:picked [picked '()])
   (let* ((prefix (car fields)) (commit (jj-entry-commit fields)) (change (jj-entry-change fields))
          (conflict (string=? (list-ref fields 3) "!")) (empty (string=? (list-ref fields 4) "empty"))
          (wc (string=? (list-ref fields 5) "@")) (immutable (string=? (list-ref fields 6) "immutable"))
@@ -212,6 +212,7 @@
     (append (list (list prefix (if wc 'vc.working-copy 'vc.graph)))
             (if fold (list (list (if (eq? fold 'open) "▾ " "▸ ") 'vc.section)) '())
              (if marked (list (list "*" 'vc.marked) " ") '())
+             picked
             (list (list change 'vc.change-id) " " (list (substring commit 0 8) 'vc.commit-id) " ")
             (append-map (lambda (b) (list (list (label b) 'vc.branch) " ")) (words (list-ref fields 7)))
             ;; A colocated repository's @git bookmarks only echo the local ones.
@@ -256,7 +257,8 @@
          (conflicts (or (hash-table-ref/default st 'wc-conflicts #f) '()))
          (marks (or (hash-table-ref/default st 'marks #f) '()))
          (expanded (jj-expansions st))
-         (revset (hash-table-ref/default st 'revset %default-jj-revset))
+         (lost (hash-table-ref/default st 'marks-lost 0))
+         (revset (or (hash-table-ref/default st 'shown-revset #f) ""))
          (limit (hash-table-ref/default st 'limit %jj-limit))
          (seen (make-hash-table)))
     (if (not graph)
@@ -268,9 +270,13 @@
              '())
          (map (lambda (p i)
                 (row (cons (pad "Parent" 14) (cdr (jj-change-runs (cons "" (cdr p)))))
-                     #:key (list 'parent i) #:target (target 'vc-change (list repo (jj-entry-commit p)))))
+                     #:key (list 'parent i) #:target (target 'vc-change (list repo (jj-entry-commit p) (jj-entry-change p)))))
               parents (iota (length parents)))
          (list (row (list (pad "Revset" 14) (list (label revset) 'keyword)) #:key 'revset))
+         (if (> lost 0)
+             (list (row (list (list (string-append (number->string lost) (if (= lost 1) " mark" " marks")
+                                                   " dropped: the change left the log or diverged · m marks again") 'warning)) #:key 'marks-lost))
+             '())
          (hint-rows "? all commands · TAB expand/fold · d describe · s squash · u undo"
                     'hints)
          (if wc
@@ -306,7 +312,8 @@
                                   (change (jj-entry-change fields))
                                   (key (if (hash-table-ref/default seen change #f) (list 'jj change commit) (list 'jj change))))
                              (hash-table-set! seen change #t)
-                             (cons (row (jj-change-runs fields #:marked (member commit marks) #:fold (if open 'open 'closed))
+                             (cons (row (jj-change-runs fields #:marked (assoc commit marks) #:fold (if open 'open 'closed)
+                                                        #:picked (pick-runs (hash-table-ref/default st 'picks #f) commit))
                                         #:key key
                                         #:target (target 'vc-change (list repo commit change)))
                                    (cond ((not open) '())
@@ -384,17 +391,36 @@
   (let ((st (buffer-state b)))
     (for-each (lambda (kv) (hash-table-set! st (car kv) (cdr kv))) workspace)
     (hash-table-set! st 'failure #f)
-    ;; Marks name commits; a rewrite gives them new IDs.
-    (let ((graph (hash-table-ref/default st 'summary '())))
-      (when (and (list? graph) (eq? (car (hash-table-ref st 'repo)) 'jj))
-        (hash-table-set! st 'marks
-                         (filter (lambda (c) (any (lambda (f) (and (jj-entry? f) (string=? (jj-entry-commit f) c))) graph))
-                                 (or (hash-table-ref/default st 'marks #f) '())))))
+    (when (eq? (car (hash-table-ref st 'repo)) 'jj) (follow-items! st))
     (render-status! b)))
 
+;; Marks and picks name commits; a rewrite gave them new IDs. One is
+;; followed to the only commit its change has now, never to one side of a
+;; divergence. A command must not act on what is not seen: a mark that
+;; cannot be followed goes, and the view says so; a pick stays, as lost,
+;; and holds its menu's command back.
+(define (follow-items! st)
+  (let* ((graph (filter jj-entry? (or (hash-table-ref/default st 'summary #f) '())))
+         (follow (lambda (item)
+                   (let ((f (or (find (lambda (f) (string=? (jj-entry-commit f) (car item))) graph)
+                                (find (lambda (f) (and (equal? (jj-entry-change-id f) (cadr item)) (not (jj-entry-divergent? f)))) graph))))
+                     (and f (entry-item f)))))
+         (marks (or (hash-table-ref/default st 'marks #f) '())) (kept (filter-map follow marks))
+         (picks (hash-table-ref/default st 'picks #f)))
+    (hash-table-set! st 'marks kept)
+    (hash-table-set! st 'marks-lost (+ (hash-table-ref/default st 'marks-lost 0) (- (length marks) (length kept))))
+    (when picks
+      (for-each (lambda (flag)
+                  (hash-table-set! picks flag
+                                   (map (lambda (item) (cond ((string? item) item) ((follow item) => values) (else (append (take item 3) '(lost)))))
+                                        (hash-table-ref picks flag))))
+                (hash-table-keys picks)))))
+
+;; NEW-REVSET is a revset to show from now on, or `default`: jj log's, as
+;; it is configured at each refresh.
 (define (refresh! b #:snapshot [snapshot #f] #:revset [new-revset #f])
   (let* ((st (buffer-state b)) (repo (hash-table-ref st 'repo))
-         (revset (or new-revset (hash-table-ref/default st 'revset %default-jj-revset)))
+         (revset (if (eq? new-revset 'default) #f (or new-revset (hash-table-ref/default st 'revset #f))))
          (limit (hash-table-ref/default st 'limit %jj-limit))
          ;; Open patches and changes are read again with the rest, so they
          ;; stay open; a jj change rewritten since is followed to its new
@@ -434,7 +460,7 @@
                               (map (lambda (p) (list (car p) (cadr p) (task-join (cddr p)))) patches)
                               (map (lambda (f) (list (car f) (cadr f) (task-join (cddr f)))) files))))))
               (lambda (result)
-                (when new-revset (hash-table-set! st 'revset new-revset))
+                (when new-revset (hash-table-set! st 'revset revset))
                 (let ((table (inline-patches st)) (targets (inline-targets st)))
                   (for-each (lambda (p)
                               (if (string? (caddr p))
@@ -476,7 +502,7 @@ waits for the tool."
     (message! s "Looking for the repository…")
     (request! %open-slot
               (lambda () (let* ((repo (repository dir)) (b (buffer-named (string-append "*vc " (cadr repo) "*")))
-                               (revset (if b (hash-table-ref/default (buffer-state b) 'revset %default-jj-revset) %default-jj-revset)))
+                               (revset (and b (hash-table-ref/default (buffer-state b) 'revset #f))))
                           (cons repo (workspace repo #:revset revset))))
               (lambda (found)
                 (let ((b (status-buffer (car found))))
@@ -1132,10 +1158,28 @@ Untracked files are deleted."
   (let* ((b (session-buffer s)) (st (buffer-state b)) (repo (car st)) (plan (cadr st))
          (kind (cadddr st)) (d (doc s)) (message (document-substring d 0 (document-length d))))
     (case kind
-      ((describe) (jj-write! s repo (car plan) (list "describe" "-r" (cdr plan) "--stdin")
-                             #:input message #:after (lambda () (close-vc-draft! s b st))))
-      ((jj-commit) (jj-write! s repo (car plan) (list "commit" "-m" (chomp message))
-                              #:after (lambda () (close-vc-draft! s b st))))
+      ;; PLAN: the description the message was written from, the revision.
+      ((describe)
+       (jj-write! s repo #f (list "describe" "-r" (cdr plan) "--stdin") #:input message
+                  #:check (lambda ()
+                            (unless (equal? (list (car plan)) (jj-descriptions repo (cdr plan)))
+                              (error "The description is another now; C-c C-k, then open the message again")))
+                  #:after (lambda () (close-vc-draft! s b st))))
+      ;; PLAN: the working-copy commit the preview shows.
+      ((jj-commit)
+       (jj-write! s repo #f (list "commit" "-m" (chomp message)) #:check-files #t
+                  #:check (lambda ()
+                            (unless (string=? plan (jj-working-copy-id repo))
+                              (error "The working copy changed since this preview; C-c C-k, then c shows it, the message kept")))
+                  #:after (lambda () (close-vc-draft! s b st))))
+      ;; PLAN: the joined descriptions, the targets, jj's switches.
+      ((squash)
+       (jj-write! s repo #f
+                  (lambda () (append (squash-args repo (cadr plan) (caddr plan)) (list "-m" (chomp message))))
+                  #:check (lambda ()
+                            (unless (equal? (car plan) (join-messages (item-messages repo (cadr plan))))
+                              (error "The descriptions are others now; C-c C-k, then squash again")))
+                  #:after (lambda () (close-vc-draft! s b st) (clear-marks! s))))
       (else (git-finish! s b st repo plan kind message)))))
 
 (define (git-finish! s b st repo plan kind message)
@@ -1166,25 +1210,54 @@ Untracked files are deleted."
 (define (jj-operation-id repo)
   (chomp (jj-read repo '("op" "log" "-n" "1" "--no-graph" "-T" "id ++ \"\\n\""))))
 
+;; How the lines start that say what a jj command did; the others are
+;; about the working copy, or advice for a shell.
+(define %jj-results
+  '("Rebased" "Skipped" "Abandoned" "Deleted bookmarks" "Absorbed" "Duplicated" "Reverted" "Created" "Moved" "Selected changes"
+    "New conflicts appeared" "Existing conflicts were resolved"))
+
+(define (jj-summary verb said)
+  (let* ((starts? (lambda (l) (lambda (p) (string-prefix? p l))))
+         (conflict? (lambda (l) (string-prefix? "New conflicts appeared" l)))
+         ;; Resolving one of a change's files, jj calls the rest new.
+         (lines (filter (lambda (l) (and (any (starts? l) %jj-results) (not (and (string=? verb "jj resolve") (conflict? l)))))
+                        (nonempty-lines said)))
+         (trim (lambda (l) (if (memv (string-ref l (- (string-length l) 1)) '(#\: #\.)) (substring l 0 (- (string-length l) 1)) l))))
+    (string-append verb ": " (if (null? lines) "done" (label (string-join (map trim lines) " · ")))
+                   (if (any conflict? lines) " · C on one resolves it, u undoes" ""))))
+
+;; Run jj with ARGS, or what the procedure ARGS returns in the task, then
+;; say what jj did. BEFORE is the operation that what is written was
+;; reviewed at, or #f when a later one changes nothing for this write.
+;; CHECK raises to refuse. It and the operation are checked last, holding
+;; the lease: remote evidence takes a while to read.
 (define (jj-write! s repo before args #:after [done #f] #:input [input #f] #:destination [destination '()] #:check-files [check-files #f] #:check [check #f])
   (let ((slot (or (hash-table-ref/default %jj-writes repo #f) (make-request-slot))))
     (when (request-pending? slot) (error "Already writing this Jujutsu repository"))
     (hash-table-set! %jj-writes repo slot)
     (request! slot
               (lambda ()
-                (unless (string=? before (jj-operation-id repo))
-                  (error "Jujutsu operation changed; refresh before trying again"))
-                (when check-files
-                  (run-write! repo '("status") "Check Jujutsu working copy before rewriting a selected file")
-                  (unless (string=? before (jj-operation-id repo))
-                    (error "Working copy changed; review the newly recorded patch before trying again")))
-                (when check (check))
-                (run-write! repo args (if (null? destination) (string-append "jj " (car args)) "Push Jujutsu bookmark")
-                            #:input input #:destination destination)
-                (jj-operation-id repo))
-              (lambda (after)
-                (message! s (if (string=? before after) "No Jujutsu operation recorded"
-                                (string-append "Recorded Jujutsu operation " (substring after 0 12))))
+                (let ((start (jj-operation-id repo)) (said ""))
+                  (when (and before (not (string=? before start)))
+                    (error "Jujutsu operation changed; refresh before trying again"))
+                  (when check-files
+                    (run-write! repo '("status") "Check Jujutsu working copy before rewriting a selected file")
+                    (unless (string=? start (jj-operation-id repo))
+                      (error "Working copy changed; review the newly recorded patch before trying again")))
+                  (let* ((args (if (procedure? args) (args) args))
+                         (words (filter (lambda (a) (not (string-prefix? "--" a))) args))
+                         (verb (string-append "jj " (car words)
+                                              (if (member (car words) '("git" "op" "bookmark")) (string-append " " (cadr words)) ""))))
+                    (run-write! repo args (if (null? destination) verb "Push Jujutsu bookmark")
+                                #:input input #:destination destination #:said (lambda (text) (set! said text))
+                                #:check (lambda ()
+                                          (when (and (or before check-files) (not (string=? start (jj-operation-id repo))))
+                                            (error "Jujutsu operation changed; refresh before trying again"))
+                                          (when check (check))))
+                    (if (string=? start (jj-operation-id repo)) (string-append verb " changed nothing")
+                        (jj-summary verb said)))))
+              (lambda (summary)
+                (message! s summary)
                 (refresh-repository! repo)
                 (when done (done)))
               #:fail (lambda (e) (message! s (error-text e)) (refresh-repository! repo)))))

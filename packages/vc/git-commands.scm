@@ -631,9 +631,15 @@ What it says is in the process log ($)."
                  (let ((args (split-arguments (candidate-text c))))
                    (when (null? args) (error "Enter a subcommand"))
                    (message! s (string-append "Running " (symbol->string (car repo)) " " (string-join args " ") "…"))
-                   (request! (make-request-slot) (lambda () (run-write! repo args (string-append (symbol->string (car repo)) " " (car args))))
+                   (request! (make-request-slot)
+                             (lambda ()
+                               (let* ((err "")
+                                      (out (run-write! repo args (string-append (symbol->string (car repo)) " " (car args))
+                                                        ;; As typed: the user's own editor, too.
+                                                        #:env #f #:said (lambda (text) (set! err text)))))
+                                 (string-append out err)))
                              (lambda (out)
-                               (let ((lines (nonempty-lines (string-append out %last-stderr))))
+                               (let ((lines (nonempty-lines out)))
                                  (message! s (if (null? lines) "Done; $ shows the process log" (string-append (last lines) "  ($ log)"))))
                                (refresh-repository! repo))
                              #:fail (lambda (e) (message! s (error-text e)) (refresh-repository! repo))))))))
@@ -646,7 +652,7 @@ What it says is in the process log, \\[vc-process-log]."
       #:accept (lambda (s c)
                  (let ((command (string-trim (candidate-text c))))
                    (request! (make-request-slot)
-                             (lambda () (run-write! repo (list "-c" command) "Run shell command" #:program "sh"))
+                             (lambda () (run-write! repo (list "-c" command) "Run shell command" #:program "sh" #:env #f))
                              (lambda (out)
                                (let ((lines (nonempty-lines out)))
                                  (message! s (if (null? lines) "Done" (string-append (last lines) "  ($ log)"))))
@@ -664,7 +670,7 @@ What it says is in the process log, \\[vc-process-log]."
 
 (define-command (vc-dispatch s n)
   "Show every version control command that applies here, by key."
-  (let* ((b (session-buffer s)) (repo (status-repo s)) (t (target-at (doc s) (point s))))
+  (let ((repo (status-repo s)))
     (if (eq? (car repo) 'git)
         (vc-transient! s
           `("Git"
@@ -682,5 +688,5 @@ What it says is in the process log, \\[vc-process-log]."
                     (suffix "RET" "Visit" vc-visit-at-point) (suffix "=" "Patch at point" vc-diff-at-point)
                     (suffix "y" "Branches and tags" vc-show-refs) (suffix "$" "Process log" vc-process-log)
                     (suffix "q" "Quit" quit-window))))
-        (if (and t (eq? (target-kind t) 'vc-change)) (vc-log-help s n) (vc-jj-dispatch s n)))))
+        (vc-jj-dispatch s n))))
 
