@@ -92,7 +92,12 @@ impl Row {
 
     /// Whether its runs show the places `other` showed, followed through
     /// their documents' edits: the same row with other text, changed in place.
+    /// Rows that show no document have no such place to differ in, however
+    /// their text is cut into runs.
     fn shows_as(&self, other: &Row) -> bool {
+        if self.runs.iter().chain(&other.runs).all(|r| r.source.is_none()) {
+            return true;
+        }
         self.runs.len() == other.runs.len()
             && self.runs.iter().zip(&other.runs).all(|(a, b)| match (&a.source, &b.source) {
                 (None, None) => true,
@@ -697,6 +702,21 @@ mod tests {
         assert_eq!(p.key_at(14), Some("b"));
         assert_eq!(p.key_at(18), Some("b"), "the end of a row is in it");
         assert_eq!(p.row_span("c"), Some(19..29));
+    }
+
+    /// A tag put in a row is another run in it, not another row.
+    #[test]
+    fn a_caret_stays_in_a_row_that_gains_a_run() {
+        let runs = |texts: &[&str]| RowSpec {
+            key: "r".into(),
+            columns: vec![texts.iter().map(|t| RunSpec { content: Content::Text(t.to_string()), face: None }).collect()],
+        };
+        let mut p = Presentation::new();
+        p.set_rows(vec![runs(&["o ", "change"])]).unwrap();
+        let rev = p.revision();
+        p.set_rows(vec![runs(&["o ", "TAG ", "change"])]).unwrap();
+        assert_eq!(p.map_pos(0, Assoc::After, rev), Some((0, false)), "the row's start");
+        assert_eq!(p.map_pos(4, Assoc::After, rev), Some((8, false)), "inside what stayed");
     }
 
     /// The same text in a row of another key, or of other documents, is
