@@ -53,6 +53,20 @@ fn recursive_fast_calls_preserve_values_exits_and_source_frames() {
         "(define (arith n x y) (if (= n 0) (* x y) (+ (- x y) (arith (- n 1) x y)))) (display (list (arith 4 -140737488355328 -1) (arith 4 140737488355327 140737488355327) (arith 4 -140737488355328 0) (arith 4 70368744177664 -2)))",
     ];
     let mut cases: Vec<String> = cases.into_iter().map(str::to_owned).collect();
+    // Pairs a kernel made, held only by an old object across collections:
+    // they are values as any other's, which its write barrier must see.
+    cases.push(
+        "(define (tk l n) (if (= n 0) '() (cons (car l) (tk (cdr l) (- n 1)))))
+         (define src (list 1 2 3 4 5 6))
+         (define keep (make-vector 500 #f))
+         (collect-garbage) (collect-garbage)
+         (define (fill! i) (if (< i 500) (begin (vector-set! keep i (tk src 5)) (fill! (+ i 1)))))
+         (define (churn j) (if (< j 40000) (begin (cons j j) (churn (+ j 1)))))
+         (define (bad i n) (if (= i 500) n (bad (+ i 1) (if (equal? (vector-ref keep i) '(1 2 3 4 5)) n (+ n 1)))))
+         (define (go n) (if (> n 0) (begin (fill! 0) (churn 0) (display (bad 0 0)) (go (- n 1)))))
+         (go 8)"
+            .to_owned(),
+    );
     cases.push(format!("{DENSE} (display (dense 4000))"));
     cases.push(format!("{LOOP} (display (with-loop 300))"));
     let dir = tempfile::tempdir().unwrap();
