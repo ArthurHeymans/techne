@@ -477,9 +477,8 @@ impl Kernel<'_> {
                 b.ins().store(flags(), h, top, 0);
                 b.ins().store(flags(), va, top, 8);
                 b.ins().store(flags(), vb, top, 16);
-                let off = b.ins().isub(top, self.cage.unwrap());
-                let ptr = b.ins().bor_imm_s(off, TAG_PTR << 48);
-                self.set(b, dst, ptr);
+                let v = Gen::tag_ptr(b, top);
+                self.set(b, dst, v);
             }
             Op::Not { dst, a } => {
                 let is_false = if self.plan.fix[pc].contains(a) {
