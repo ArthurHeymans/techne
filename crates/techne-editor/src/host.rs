@@ -98,24 +98,52 @@ pub struct Host {
     generation: u64,
 }
 
+/// A live runtime serving inputs on its own thread.
+struct Running {
+    generation: u64,
+    inputs: mpsc::Sender<Msg>,
+    thread: Option<JoinHandle<()>>,
+    /// Over this runtime's journals.
+    fence: Fence,
+    /// Inputs sent to this runtime, by all its frontends.
+    sent: u64,
+}
+
+/// Lifecycle phase of the host's runtime.
+///
+/// Couples generation, input sender, thread handle, and journal fence so
+/// impossible combinations (such as a live sender without a runtime, or a
+/// given-up runtime that still accepts inputs) are unrepresentable.
+#[derive(Default)]
+enum Phase {
+    /// No runtime has been started yet.
+    #[default]
+    Idle,
+    /// A runtime ran and is no longer accepting inputs.
+    Down {
+        /// Generation of the last runtime started.
+        last: u64,
+        /// Last runtime's thread handle until joined; `None` if given up.
+        thread: Option<JoinHandle<()>>,
+        /// Inputs counted for the last runtime.
+        sent: u64,
+    },
+    /// A runtime is actively serving inputs.
+    Serving(Running),
+}
+
 /// The runtime, and the frontends attached to it.
 pub(crate) struct Shared {
     setup: Setup,
-    /// Counts the runtimes started.
-    pub(crate) generation: u64,
-    /// The running runtime's; none once it is told to stop, or given up.
-    pub(crate) inputs: Option<mpsc::Sender<Msg>>,
-    thread: Option<JoinHandle<()>>,
-    /// Over the running runtime's journals.
-    fence: Fence,
-    /// The runtime given up, if the running one was: what it still sends
-    /// is not passed on.
-    pub(crate) given_up: Option<u64>,
+    phase: Phase,
+    /// Monotonic counter for runtime generations; never reused across rollbacks.
+    next_generation: u64,
+    /// The runtime given up, if one was: survives a subsequent `spawn` so
+    /// callers waiting on an older generation still know it was abandoned.
+    given_up: Option<u64>,
     /// Held while delivering outputs, so that none of a runtime given up
     /// comes after its frontends are told it ended.
     order: Arc<Mutex<()>>,
-    /// The inputs sent to the running runtime, by all its frontends.
-    sent: u64,
     frontends: BTreeMap<Client, Frontend>,
     next_client: u64,
     /// The generation of the runtime whose thread ended last.
@@ -125,6 +153,103 @@ pub(crate) struct Shared {
     daemon: bool,
     /// Unlike a missing input sender after a crash, shutdown is final.
     stopping: bool,
+}
+
+impl Shared {
+    /// The generation of the current or most recently started runtime (0 if `Idle`).
+    pub(crate) fn generation(&self) -> u64 {
+        match &self.phase {
+            Phase::Idle => 0,
+            Phase::Down { last, .. } => *last,
+            Phase::Serving(r) => r.generation,
+        }
+    }
+
+    /// Whether a runtime is currently accepting inputs.
+    fn is_running(&self) -> bool {
+        matches!(self.phase, Phase::Serving(_))
+    }
+
+    /// Whether `generation` is the runtime currently accepting inputs.
+    fn is_serving(&self, generation: u64) -> bool {
+        matches!(&self.phase, Phase::Serving(r) if r.generation == generation)
+    }
+
+    /// Whether `generation` was explicitly given up via `give_up_unless_answered`.
+    ///
+    /// Unlike `is_abandoned`, this stays `false` when `generation` ended
+    /// normally and a newer runtime was later started, so finishing `Eval` and
+    /// `Open` calls can still deliver their results.
+    pub(crate) fn was_given_up(&self, generation: u64) -> bool {
+        self.given_up == Some(generation)
+    }
+
+    /// Whether `generation` was given up or superseded by a newer runtime.
+    pub(crate) fn is_abandoned(&self, generation: u64) -> bool {
+        self.generation() != generation || self.was_given_up(generation)
+    }
+
+    /// Send `msg` to the serving runtime, returning its generation if sent.
+    pub(crate) fn send(&self, msg: Msg) -> Option<u64> {
+        let Phase::Serving(r) = &self.phase else { return None };
+        r.inputs.send(msg).is_ok().then_some(r.generation)
+    }
+
+    /// How many inputs were counted for the current or most recent runtime.
+    fn sent(&self) -> u64 {
+        match &self.phase {
+            Phase::Idle => 0,
+            Phase::Down { sent, .. } => *sent,
+            Phase::Serving(r) => r.sent,
+        }
+    }
+
+    /// Take the current or last runtime's thread handle to join it unlocked.
+    fn take_thread(&mut self) -> Option<JoinHandle<()>> {
+        match &mut self.phase {
+            Phase::Idle => None,
+            Phase::Down { thread, .. } => thread.take(),
+            Phase::Serving(r) => r.thread.take(),
+        }
+    }
+
+    /// Remove `Serving(r)` (matching `expected`, if given) from `self.phase`,
+    /// leaving `Phase::Idle` for the caller to replace.
+    fn take_serving(&mut self, expected: Option<u64>) -> Option<Running> {
+        match std::mem::take(&mut self.phase) {
+            Phase::Serving(r) if expected.is_none_or(|g| r.generation == g) => Some(r),
+            other => {
+                self.phase = other;
+                None
+            }
+        }
+    }
+
+    /// Transition `Serving(generation)` to `Down` (normal end or startup failure).
+    /// Returns `true` if `generation` was still serving.
+    fn mark_ended(&mut self, generation: u64) -> bool {
+        let Some(r) = self.take_serving(Some(generation)) else { return false };
+        self.phase = Phase::Down { last: r.generation, thread: r.thread, sent: r.sent };
+        true
+    }
+
+    /// Transition `Serving(generation)` to `Down` (marked given up) and drop
+    /// its thread handle so it is never joined. Returns `true` if `generation`
+    /// was still serving.
+    fn mark_given_up(&mut self, generation: u64) -> bool {
+        let Some(r) = self.take_serving(Some(generation)) else { return false };
+        self.given_up = Some(r.generation);
+        self.phase = Phase::Down { last: r.generation, thread: None, sent: r.sent };
+        true
+    }
+
+    /// Transition `Serving` to `Down`, returning its input sender (if it was
+    /// serving) and leaving its thread handle in `Down`.
+    fn stop_inputs(&mut self) -> Option<mpsc::Sender<Msg>> {
+        let r = self.take_serving(None)?;
+        self.phase = Phase::Down { last: r.generation, thread: r.thread, sent: r.sent };
+        Some(r.inputs)
+    }
 }
 
 struct Frontend {
@@ -178,10 +303,8 @@ impl Host {
     /// Old frontend results cannot enter a restarted runtime.
     pub fn captured(&self, id: usize, result: Result<crate::present::CapturedFrame, String>) {
         let s = self.shared.lock().expect("the host");
-        if s.generation == self.generation
-            && let Some(tx) = &s.inputs
-        {
-            let _ = tx.send(Msg::Captured { client: self.client, id, result });
+        if s.is_serving(self.generation) {
+            let _ = s.send(Msg::Captured { client: self.client, id, result });
         }
     }
 
@@ -196,6 +319,7 @@ impl Host {
     pub(crate) fn sent(&mut self, input: Input) -> bool {
         let mut s = self.shared.lock().expect("the host");
         let s = &mut *s;
+        let generation = s.generation();
         let Some(f) = s.frontends.get_mut(&self.client) else { return false };
         if let Input::Key { key, at } = &input
             && key == "C-g"
@@ -204,7 +328,7 @@ impl Host {
             // A second while the first waits: unless it is answered soon,
             // the kill did not reach what the runtime is doing.
             if f.quit.is_some_and(|q| f.waiting.contains(&q)) {
-                give_up_unless_answered(Arc::downgrade(&self.shared), s.generation, self.client, *at);
+                give_up_unless_answered(Arc::downgrade(&self.shared), generation, self.client, *at);
             }
             f.quit = Some(*at);
         }
@@ -217,10 +341,16 @@ impl Host {
             f.waiting.push_back(at);
         }
         f.sent += 1;
-        s.sent += 1;
         let admitted = f.backlog.admit(&input);
-        if let Some(tx) = &s.inputs {
-            let _ = tx.send(Msg::Input(self.client, input, admitted));
+        match &mut s.phase {
+            Phase::Serving(r) => {
+                r.sent += 1;
+                let _ = r.inputs.send(Msg::Input(self.client, input, admitted));
+            }
+            Phase::Down { sent, .. } => {
+                *sent += 1;
+            }
+            Phase::Idle => {}
         }
         true
     }
@@ -254,31 +384,30 @@ impl Host {
             if s.stopping {
                 return false;
             }
-            if s.generation != self.generation {
+            if s.generation() != self.generation {
                 return self.restarted(&s);
             }
-            s.thread.take()
+            s.take_thread()
         };
         if let Some(t) = thread {
             let _ = t.join();
         }
         let mut s = shared.lock().expect("the host");
-        if s.generation != self.generation {
+        if s.generation() != self.generation {
             return self.restarted(&s);
         }
-        if s.stopping || s.sent == 0 {
+        if s.stopping || s.sent() == 0 {
             return false;
         }
-        s.inputs = None;
         spawn(&shared, &mut s);
-        self.generation = s.generation;
+        self.generation = s.generation();
         true
     }
 
     /// Another frontend restarted the runtime: whether this one is
     /// attached to the new one.
     fn restarted(&mut self, s: &Shared) -> bool {
-        self.generation = s.generation;
+        self.generation = s.generation();
         s.frontends.contains_key(&self.client)
     }
 
@@ -290,19 +419,17 @@ impl Host {
         let thread = {
             let mut s = self.shared.lock().expect("the host");
             let f = s.frontends.remove(&self.client);
-            if let (Some(f), Some(tx)) = (&f, &s.inputs) {
-                let _ = tx.send(Msg::Input(self.client, Input::Close, f.backlog.admit(&Input::Close)));
-            }
-            if let Some(f) = f {
+            if let Some(f) = &f {
+                let _ = s.send(Msg::Input(self.client, Input::Close, f.backlog.admit(&Input::Close)));
                 f.interrupts.kill_before(f.sent);
             }
             if !s.frontends.is_empty() || s.daemon {
                 return;
             }
-            if let Some(tx) = s.inputs.take() {
+            if let Some(tx) = s.stop_inputs() {
                 let _ = tx.send(Msg::Stop);
             }
-            s.thread.take()
+            s.take_thread()
         };
         if let Some(t) = thread {
             let deadline = Instant::now() + CLOSE_WAIT;
@@ -331,7 +458,8 @@ impl Host {
         loop {
             {
                 let s = shared.lock().expect("the host");
-                let ended = s.ended == s.generation || s.given_up == Some(s.generation);
+                let generation = s.generation();
+                let ended = s.ended == generation || s.was_given_up(generation);
                 if s.frontends.is_empty() {
                     let since = *alone.get_or_insert_with(Instant::now);
                     if ended || since.elapsed() >= CLOSE_WAIT {
@@ -347,13 +475,10 @@ impl Host {
 fn shared(setup: Setup, daemon: bool) -> Arc<Mutex<Shared>> {
     Arc::new(Mutex::new(Shared {
         setup,
-        generation: 0,
-        inputs: None,
-        thread: None,
-        fence: Fence::default(),
+        phase: Phase::Idle,
+        next_generation: 0,
         given_up: None,
         order: Arc::default(),
-        sent: 0,
         frontends: BTreeMap::new(),
         next_client: 0,
         ended: 0,
@@ -398,10 +523,10 @@ impl Daemon {
             std::thread::sleep(Duration::from_millis(100));
             let ended = {
                 let mut s = self.shared.lock().expect("the host");
-                if s.inputs.is_some() || !s.frontends.is_empty() {
+                if s.is_running() || !s.frontends.is_empty() {
                     continue;
                 }
-                s.thread.take()
+                s.take_thread()
             };
             // Joined unlocked: it locks as it ends. One given up is left.
             if let Some(t) = ended.filter(|t| t.is_finished()) {
@@ -413,7 +538,7 @@ impl Daemon {
             }
             restarts.push_back(Instant::now());
             let mut s = self.shared.lock().expect("the host");
-            if s.inputs.is_none() && s.frontends.is_empty() {
+            if !s.is_running() && s.frontends.is_empty() {
                 spawn(&self.shared, &mut s);
             }
         }
@@ -429,7 +554,7 @@ impl Daemon {
             // the listener. Close admission before taking the sender.
             s.stopping = true;
             let frontends = std::mem::take(&mut s.frontends);
-            if let Some(tx) = s.inputs.take() {
+            if let Some(tx) = s.stop_inputs() {
                 // Each detaches as it does closing, its session's state
                 // (minibuffer histories) kept, before the runtime stops.
                 for (&client, f) in &frontends {
@@ -438,7 +563,7 @@ impl Daemon {
                 }
                 let _ = tx.send(Msg::Stop);
             }
-            let thread = s.thread.take();
+            let thread = s.take_thread();
             drop(s);
             for frontend in frontends.into_values() {
                 (frontend.deliver)(Event::Failed(DAEMON_STOPPED.into()));
@@ -478,13 +603,13 @@ pub(crate) fn attach(shared: &Arc<Mutex<Shared>>, file: Option<File>, profile: S
         quit: None,
     };
     s.frontends.insert(client, frontend);
-    match &s.inputs {
-        Some(tx) => {
-            let _ = tx.send(Msg::Attach { client, file, profile, state: None, interrupts });
+    match &s.phase {
+        Phase::Serving(r) => {
+            let _ = r.inputs.send(Msg::Attach { client, file, profile, state: None, interrupts });
         }
-        None => spawn(shared, &mut s),
+        Phase::Idle | Phase::Down { .. } => spawn(shared, &mut s),
     }
-    Some(Host { shared: shared.clone(), client, generation: s.generation })
+    Some(Host { shared: shared.clone(), client, generation: s.generation() })
 }
 
 /// Start a new runtime, with every frontend in `s` attached to it.
@@ -496,7 +621,7 @@ fn spawn(shared: &Arc<Mutex<Shared>>, s: &mut Shared) {
         fn drop(&mut self) {
             let delivers: Vec<Deliver> = {
                 let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
-                if s.generation != self.1 || s.inputs.take().is_none() {
+                if !s.mark_ended(self.1) {
                     return;
                 }
                 s.frontends.values().map(|f| f.deliver.clone()).collect()
@@ -504,9 +629,9 @@ fn spawn(shared: &Arc<Mutex<Shared>>, s: &mut Shared) {
             delivers.iter().for_each(|d| d(Event::Ended));
         }
     }
-    s.generation += 1;
-    s.sent = 0;
-    s.fence = Fence::default();
+    s.next_generation += 1;
+    let generation = s.next_generation;
+    let fence = Fence::default();
     let (tx, rx) = mpsc::channel();
     for (&client, f) in &mut s.frontends {
         f.interrupts = Arc::default();
@@ -525,46 +650,47 @@ fn spawn(shared: &Arc<Mutex<Shared>>, s: &mut Shared) {
         };
         let _ = tx.send(attach);
     }
-    let (wake, setup, generation, shared, fence) = (tx.clone(), s.setup.clone(), s.generation, shared.clone(), s.fence.clone());
-    // The VM is not Send: the runtime is made on its own thread.
-    let thread = std::thread::Builder::new()
-        .name("runtime".into())
-        .spawn(move || {
-            /// Says the runtime's thread ended, however it ends: dropped
-            /// last, also while a panic unwinds.
-            struct Ended(Arc<Mutex<Shared>>, u64);
-            impl Drop for Ended {
-                fn drop(&mut self) {
-                    let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
-                    s.ended = s.ended.max(self.1);
+    let thread = {
+        let (wake, setup, shared, fence) = (tx.clone(), s.setup.clone(), shared.clone(), fence.clone());
+        // The VM is not Send: the runtime is made on its own thread.
+        std::thread::Builder::new()
+            .name("runtime".into())
+            .spawn(move || {
+                /// Says the runtime's thread ended, however it ends: dropped
+                /// last, also while a panic unwinds.
+                struct Ended(Arc<Mutex<Shared>>, u64);
+                impl Drop for Ended {
+                    fn drop(&mut self) {
+                        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+                        s.ended = s.ended.max(self.1);
+                    }
                 }
-            }
-            let _ended = Ended(shared.clone(), generation);
-            let ending = Ending(shared.clone(), generation);
-            fence.enter();
-            match Runtime::new() {
-                Ok(mut rt) => {
-                    setup(&mut rt);
-                    rt.serve(rx, wake, |client, o| route(&shared, generation, client, o));
+                let _ended = Ended(shared.clone(), generation);
+                let ending = Ending(shared.clone(), generation);
+                fence.enter();
+                match Runtime::new() {
+                    Ok(mut rt) => {
+                        setup(&mut rt);
+                        rt.serve(rx, wake, |client, o| route(&shared, generation, client, o));
+                    }
+                    Err(e) => {
+                        // Unless a newer runtime has taken over meanwhile.
+                        let delivers: Vec<Deliver> = {
+                            let mut s = shared.lock().expect("the host");
+                            if s.generation() != generation {
+                                return;
+                            }
+                            s.mark_ended(generation);
+                            std::mem::take(&mut s.frontends).into_values().map(|f| f.deliver).collect()
+                        };
+                        delivers.iter().for_each(|d| d(Event::Failed(e.to_string())));
+                    }
                 }
-                Err(e) => {
-                    // Unless a newer runtime has taken over meanwhile.
-                    let delivers: Vec<Deliver> = {
-                        let mut s = shared.lock().expect("the host");
-                        if s.generation != generation {
-                            return;
-                        }
-                        s.inputs = None;
-                        std::mem::take(&mut s.frontends).into_values().map(|f| f.deliver).collect()
-                    };
-                    delivers.iter().for_each(|d| d(Event::Failed(e.to_string())));
-                }
-            }
-            drop(ending);
-        })
-        .expect("a thread for the runtime");
-    s.inputs = Some(tx);
-    s.thread = Some(thread);
+                drop(ending);
+            })
+            .expect("a thread for the runtime")
+    };
+    s.phase = Phase::Serving(Running { generation, inputs: tx, thread: Some(thread), fence, sent: 0 });
 }
 
 /// Whether `backlog` has room for `input`: one input over the bytes is
@@ -584,10 +710,11 @@ fn give_up_unless_answered(shared: Weak<Mutex<Shared>>, generation: u64, client:
         let fence = {
             let s = shared.lock().expect("the host");
             let waiting = s.frontends.get(&client).is_some_and(|f| f.waiting.contains(&at));
-            if s.generation != generation || !waiting || s.inputs.is_none() {
+            let Phase::Serving(r) = &s.phase else { return };
+            if r.generation != generation || !waiting {
                 return;
             }
-            s.fence.clone()
+            r.fence.clone()
         };
         // While it is still the runtime running, so that none starts that
         // would open the journals before they are released; the host is
@@ -598,12 +725,9 @@ fn give_up_unless_answered(shared: Weak<Mutex<Shared>>, generation: u64, client:
         let delivers: Vec<Deliver> = {
             let mut s = shared.lock().expect("the host");
             // Given up even if it answered meanwhile: its journals are gone.
-            if s.generation != generation || s.inputs.take().is_none() {
+            if !s.mark_given_up(generation) {
                 return;
             }
-            s.given_up = Some(generation);
-            // Never joined: it may never end.
-            s.thread = None;
             s.frontends.values().map(|f| f.deliver.clone()).collect()
         };
         delivers.iter().for_each(|d| d(Event::Ended));
@@ -619,7 +743,7 @@ fn route(shared: &Mutex<Shared>, generation: u64, client: Client, output: Output
     let deliver = {
         let mut s = shared.lock().expect("the host");
         // Unless it is no longer the runtime running, or was given up.
-        if s.generation != generation || s.given_up == Some(generation) {
+        if s.is_abandoned(generation) {
             return;
         }
         let event = match output {
@@ -646,7 +770,7 @@ fn route(shared: &Mutex<Shared>, generation: u64, client: Client, output: Output
         if detached
             && s.frontends.is_empty()
             && !s.daemon
-            && let Some(tx) = s.inputs.take()
+            && let Some(tx) = s.stop_inputs()
         {
             let _ = tx.send(Msg::Stop);
         }
@@ -1158,7 +1282,7 @@ mod tests {
         snapshot(&a_events, |s| s.pane().text == "hi!");
         keys(&mut a, "C-x C-c");
         wait_before(&a_events, Instant::now() + Duration::from_secs(60), |e| matches!(e, Event::Output(Output::Quit)), "a to quit");
-        let thread = a.shared.lock().unwrap().thread.take().unwrap();
+        let thread = a.shared.lock().unwrap().take_thread().unwrap();
         let deadline = Instant::now() + Duration::from_secs(60);
         while !thread.is_finished() {
             assert!(Instant::now() < deadline, "the runtime did not end");
@@ -1206,5 +1330,51 @@ mod tests {
         wait_before(&b_events, Instant::now() + Duration::from_secs(60), |e| matches!(e, Event::Output(Output::Quit)), "b to quit");
         assert_eq!(a.shared.lock().unwrap().frontends.len(), 1);
         a.close();
+    }
+
+    /// A normal shutdown followed by a new runtime must not mark the earlier
+    /// generation as given up, so in-flight `Eval`/`Open` calls can finish.
+    #[test]
+    fn superseding_a_normally_stopped_runtime_is_not_given_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("socket");
+        let (a_events, deliver) = channel();
+        let a = Host::start(None, "emacs".into(), |_| {}, deliver);
+        let shared = a.shared.clone();
+        let _listener = a.listen(&socket).unwrap().expect("no other editor listens");
+        snapshot(&a_events, |_| true);
+        let started = dir.path().join("started");
+        let release = dir.path().join("release");
+        let code = format!(
+            "(begin (close-port (open-output-file {:?})) (let loop () (unless (file-exists? {:?}) (loop))) 42)",
+            started.display().to_string(),
+            release.display().to_string(),
+        );
+        let sock_clone = socket.clone();
+        let eval_thread = std::thread::spawn(move || {
+            let req =
+                crate::server::Request::Eval { source: code, module: None, detached: true, principal: None, timeout_ms: Some(15_000) };
+            crate::server::eval(&sock_clone, &req)
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !started.exists() {
+            assert!(Instant::now() < deadline, "eval did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Close the last frontend (transitions G=1 to Down without giving it up),
+        // then attach a new frontend (spawns G=2) while G=1 is still finishing eval.
+        a.close();
+        let (b_events, deliver) = channel();
+        let b = attach(&shared, None, "emacs".into(), Arc::new(deliver)).unwrap();
+        assert_eq!(b.generation(), 2);
+        assert!(!shared.lock().unwrap().was_given_up(1));
+        assert!(shared.lock().unwrap().is_abandoned(1));
+        // Hold past server::GONE_CHECK (1s) so Eval polls was_given_up while G=2 is serving.
+        std::thread::sleep(Duration::from_millis(1500));
+        std::fs::write(&release, "").unwrap();
+        let eval_res = eval_thread.join().unwrap().unwrap();
+        assert_eq!(eval_res.result.unwrap(), "42");
+        snapshot(&b_events, |_| true);
+        b.close();
     }
 }
