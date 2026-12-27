@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798401102712,
+  "lastUpdate": 1798401104463,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -88748,6 +88748,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 471173732,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 119204,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "c20546d78e176b2f9adb92448c59216b142c4543",
+          "message": "Merge pull request #545 from ArthurHeymans/vc/jj-graph-picks\n\nvc: pick Jujutsu revisions in the graph, and follow them",
+          "timestamp": "2026-12-27T20:24:24+01:00",
+          "tree_id": "31c670dcc820ece05a2a48b46b2445ce3bbed195",
+          "url": "https://github.com/ArthurHeymans/techne/commit/c20546d78e176b2f9adb92448c59216b142c4543"
+        },
+        "date": 1798401104388,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 546923993,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 471174224,
             "unit": "instructions"
           },
           {
