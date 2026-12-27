@@ -49,6 +49,7 @@
                      (cdr cs))))))
 
 (define (version-string? s)
+  "Return whether S is a valid package version string."
   (and (string? s) (positive? (string-length s)) (not (string-contains s ".."))
        (let* ((cs (string->list s)) (n0 (char->integer (car cs))))
          (and (or (<= 48 n0 57) (<= 65 n0 90) (<= 97 n0 122))

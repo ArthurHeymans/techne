@@ -48,7 +48,7 @@
 (require "requests.scm")
 (require "remote.scm")
 
-(provide editor-load-init! start-session editor-detach! editor-select! editor-open! %attach-file-document %attach-file-visit!
+(provide editor-restore-packages! editor-load-init! start-session editor-detach! editor-select! editor-open! %attach-file-document %attach-file-visit!
          editor-take-opened! editor-take-failed! editor-take-done! editor-forget! editor-eval! editor-eval-ended!
          editor-desktop! editor-set-launcher! editor-set-desktop-controls! editor-press editor-viewport! editor-pointer! editor-focus-event! editor-click editor-message! session-quit?
          editor-panes editor-focus pane-status pane-display echo-line editor-completion pane-layers pane-inlays pane-projections pane-folds face-table face-generation cursor-shape editor-minibuffer
@@ -56,17 +56,32 @@
          editor-insert-text! bound-keys editor-unsendable! editor-take-violations! keep-histories!
          editor-capture-request! editor-take-captures! editor-captured! editor-cancel-capture! editor-cancel-captures! editor-record! editor-stop-record!)
 
-;; Look only in the user's configuration directory, never in the project
+;; Look only in the user's trusted XDG/HOME directories, never in the project
 ;; or an environment supplied by its .envrc. Keep headless runtimes bare.
-(define (init-path)
+(define (trusted-xdg-path env-var home-subpath suffix)
   (let* ((get (eval 'trusted-environment-variable (environment '(techne trusted-process))))
-         (xdg (get "XDG_CONFIG_HOME")) (home (get "HOME")))
-    (cond ((and xdg (string-prefix? "/" xdg)) (string-append xdg "/techne/init.scm"))
-          ((and home (string-prefix? "/" home)) (string-append home "/.config/techne/init.scm"))
+         (xdg (get env-var)) (home (get "HOME")))
+    (cond ((and xdg (string-prefix? "/" xdg)) (string-append xdg suffix))
+          ((and home (string-prefix? "/" home)) (string-append home home-subpath suffix))
           (else #f))))
+
+(define (init-path) (trusted-xdg-path "XDG_CONFIG_HOME" "/.config" "/techne/init.scm"))
+(define (packages-dir) (trusted-xdg-path "XDG_DATA_HOME" "/.local/share" "/techne/packages"))
 
 (define (load-init! path)
   (with-init-themes (lambda () (load-package 'user-init path))))
+
+(define (editor-restore-packages!)
+  "Restore the active package world before init.scm, if one exists.
+Return the restored package names, or #f when skipped or absent.
+Skip startup with TECHNE_NO_INIT=1."
+  (and (not (equal? (get-environment-variable "TECHNE_NO_INIT") "1"))
+       (let ((dir (packages-dir)))
+         (and dir
+              (or (file-exists? (string-append dir "/profile.scm"))
+                  (file-exists? (string-append dir "/world.lock"))
+                  (file-exists? (string-append dir "/installed.scm")))
+              ((eval 'package-restore! (environment '(techne package-install))))))))
 
 (define (editor-load-init!)
   "Load the user's init.scm at frontend startup, if it exists.

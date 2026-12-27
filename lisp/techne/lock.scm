@@ -4,7 +4,8 @@
   "The name of the lockfile written beside `techne-package.scm`.")
 
 (define lockfile-format-version 1)
-(define default-techne-version "0.4")
+(define default-techne-version "0.4"
+  "The default Techne version recorded in newly created lockfiles.")
 
 (define-record-type lockfile
   (%make-lockfile techne packages)
@@ -65,19 +66,15 @@ list of canonical `(owner pkg)` dependency names."
 (define (reserved-namespace? name)
   (memq (car name) '(scheme srfi)))
 
-(define (version-string? s)
-  (and (string? s) (positive? (string-length s))
-       (char-numeric? (string-ref s 0))
-       (every (lambda (c) (or (char-alphabetic? c) (char-numeric? c) (memv c '(#\. #\- #\+))))
-              (string->list s))))
-
 (define (hex-string? s)
   (and (string? s) (every (lambda (c) (and (string-index "0123456789abcdef" c) #t)) (string->list s))))
 
 (define (oid? s)
+  "Return whether S is a 40- or 64-character lowercase hex Git object id."
   (and (hex-string? s) (memv (string-length s) '(40 64)) #t))
 
 (define (sha256-hex? s)
+  "Return whether S is a 64-character lowercase hex SHA-256 digest."
   (and (hex-string? s) (= 64 (string-length s))))
 
 (define (https-url? s)
@@ -322,22 +319,32 @@ Nothing is evaluated."
 
 ;; --- Content-addressed store ---
 
+;; Read NAME from the trusted startup environment; never fall back to the
+;; ambient environment if trusted lookup fails or raises.
+(define (trusted-env name)
+  (trusted-environment-variable name))
+
 (define (packages-data-dir)
   "Return the default packages data directory.
-Defaults to `$XDG_DATA_HOME/techne/packages`."
-  (let ((xdg (get-environment-variable "XDG_DATA_HOME")))
-    (path-join (if (and xdg (path-absolute? xdg))
-                   xdg
-                   (path-join (or (get-environment-variable "HOME") ".") ".local/share"))
-               "techne/packages")))
+Defaults to `$XDG_DATA_HOME/techne/packages` from the trusted environment,
+or `$HOME/.local/share/techne/packages`. Fails closed if neither is an
+absolute path."
+  (let ((xdg (trusted-env "XDG_DATA_HOME"))
+        (home (trusted-env "HOME")))
+    (cond ((and xdg (path-absolute? xdg)) (path-join xdg "techne/packages"))
+          ((and home (path-absolute? home)) (path-join home ".local/share/techne/packages"))
+          ((get-environment-variable "DIRENV_DIR")
+           (error "No trusted XDG_DATA_HOME or HOME directory (direnv cleanup failed; pass --store or #:directory)"))
+          (else (error "No trusted XDG_DATA_HOME or HOME directory for packages")))))
 
 (define (package-store-dir #:data-dir [data-dir #f])
   "Return the content-addressed package store directory.
-Uses DATA-DIR/store if DATA-DIR is given, else `TECHNE_PACKAGE_STORE` if
-set to an absolute path, else `(path-join (packages-data-dir) \"store\")`."
+Uses DATA-DIR/store if DATA-DIR is given, else `TECHNE_PACKAGE_STORE` from
+the trusted environment if set to an absolute path, else
+`(path-join (packages-data-dir) \"store\")`."
   (cond (data-dir (path-join data-dir "store"))
         (else
-         (let ((env (get-environment-variable "TECHNE_PACKAGE_STORE")))
+         (let ((env (trusted-env "TECHNE_PACKAGE_STORE")))
            (if (and env (path-absolute? env))
                env
                (path-join (packages-data-dir) "store"))))))

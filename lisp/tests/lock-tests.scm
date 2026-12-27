@@ -39,6 +39,19 @@
          (failed? (lambda () (parse-lockfile '(lock (lock-version 99) (techne "0.4"))))))
   (check "packages sorted deterministically" '((alice util) (bob zed))
          (map locked-package-name (lockfile-packages lf)))
+  (check "accepts v-prefixed and underscore versions matching package.scm" #t
+         (lockfile? (parse-lockfile
+                      `(lock
+                         (lock-version 1)
+                         (techne "0.4")
+                         (package (alice a) "v0.3"
+                           (source (path "../a"))
+                           (tree-sha256 ,h1)
+                           (depends))
+                         (package (bob b) "1.0_b"
+                           (source (path "../b"))
+                           (tree-sha256 ,h2)
+                           (depends))))))
   (make-directory (at "roundtrip"))
   (write-lockfile lock-path lf)
   (let ((lf2 (read-lockfile lock-path)))
