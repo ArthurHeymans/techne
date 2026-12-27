@@ -586,7 +586,8 @@ That is each commit it was, and the operation that made it."
     '("Jujutsu"
       ("Change at point" (suffix "d" "Describe" vc-jj-describe) (suffix "c" "Commit the working copy" vc-jj-commit)
                          (suffix "e" "Edit" vc-jj-edit) (suffix "o" "New…" vc-jj-new-menu) (suffix "O" "New on point" vc-jj-new)
-                         (suffix "x" "Abandon" vc-jj-abandon) (suffix "y" "Duplicate" vc-jj-duplicate))
+                         (suffix "x" "Abandon" vc-jj-abandon) (suffix "y" "Duplicate…" vc-jj-duplicate-menu)
+                         (suffix "V" "Revert…" vc-jj-revert-menu))
       ("Rewrite" (suffix "s" "Squash…" vc-jj-squash-menu) (suffix "S" "Split…" vc-jj-split-menu)
                  (suffix "R" "Restore (discard)" vc-jj-restore) (suffix "r" "Rebase…" vc-jj-rebase-menu)
                  (suffix "A" "Absorb into ancestors" vc-jj-absorb) (suffix "C" "Resolve a conflict" vc-jj-conflicts))

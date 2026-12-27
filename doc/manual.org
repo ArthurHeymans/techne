@@ -368,40 +368,63 @@ hunks, whatever change it is in.
 Commands act on the change, file, hunk or region at point, or on the
 changes marked with \[vc-jj-mark] (\[vc-jj-unmark-all] unmarks them).
 None asks to confirm what \[vc-jj-undo] undoes, except abandoning;
-\[vc-jj-redo] redoes. \[vc-jj-describe] edits a change's description in a
+\[vc-jj-redo] redoes. Each says what jj did, and the conflicts it made.
+\[vc-jj-describe] edits a change's description in a
 message buffer beside its patch, \[vc-jj-commit] describes the working
 copy and starts a new change on it. =o= is the menu for new changes (on
 point or the marked as a merge, inserted after or before),
 \[vc-jj-new] starts one on point at once. \[vc-jj-edit] edits the change
-at point, \[vc-jj-abandon] abandons it, \[vc-jj-duplicate] copies it,
-\[vc-jj-absorb] moves each of its edits into the ancestor that last
-changed those lines.
+at point, \[vc-jj-abandon] abandons it, \[vc-jj-absorb] moves each of its
+edits into the ancestor that last changed those lines.
 
-=s= opens Squash and shows what will move: the whole change, a file,
-a hunk, selected lines, or the marked changes. =s s= moves that selection
-into its parent (marked changes go into the change at point); =s i=
-lets you choose a destination. =S= opens Split; =S s= puts the selection
+Rebase (=r=), Squash (=s=), Duplicate (=y=) and Revert (=V=) take what
+you pick in the graph, which stays live while their menu is open: =n=,
+=p= and the arrows move, a pick is tagged on its row, and the menu shows
+the jj command the picks make. What to act on starts as the marked
+changes, or the one at point. A pick's key takes the change at point, or
+drops it; its flag, as =-o= for =o=, =-A= for =a=, reads a bookmark or any
+revset, also of changes not shown. =c= clears the picks, RET runs the
+command, C-g leaves. To rebase a change onto another: =r=, move there, RET.
+Revert puts its change before the working copy unless you pick a place.
+A bookmark or revset names what it does when the command runs; Squash
+settles it before its message opens.
+
+In Rebase, =s= takes a change with its descendants, =r= the change alone,
+=b= its whole branch; =o= puts them onto the change at point (onto
+several, as a merge), =a= after it, =B= before it. =r u= rebases the
+branch onto trunk at once.
+
+=s= shows what Squash will move: a file, a hunk, selected lines, or whole
+changes. =s s= moves that into its parent, or into the change point has
+moved to; =t= picks another, as it must for a merge, which has several
+parents. When whole changes with different descriptions are joined, a
+message buffer opens with all of them, unless =-u= or =-k= says to leave
+the destination's. A change whose file or hunk was taken keeps its
+description. =S= opens Split; =S s= puts the selection
 in a new change before the original. On a change, it asks which whole
 files to split out. For a smaller selection, use =F= from the change,
 =RET= on a file, then =n= or =p= to reach a hunk. Use the same Squash and
 Split menus there. =C-SPC= selects lines if you only want part of a hunk.
 \[vc-jj-restore] discards them from their change, after asking. Hunks and
 lines are selected with Git's patch applied in jj's temporary diff tree,
-for regular text files. =r= rebases the change at point or the marked
-ones (=-w= with descendants, the change alone, or its branch) onto, after
-or before a change read, or the marked ones onto the change at point.
+for regular text files.
 =b= is the bookmark menu (set, delete, forget, rename, track, untrack),
 =f= fetches, =P= previews or pushes one bookmark of the change at point.
 To publish a change without a bookmark, set one first with =b=.
 \[vc-jj-conflicts] resolves a supported two-sided text conflict by taking
-one side for the whole file. =l= chooses the revset (all, mine, trunk,
+one side for the whole file. The graph first shows what =jj log= does, as
+you configured it. =l= chooses the revset (all, mine, trunk,
 bookmarks), \[vc-jj-filter] edits it, \[vc-jj-more] shows more changes.
 \[vc-jj-evolog] shows how the change at point evolved, =X= the operation
 log, where \[vc-jj-revert-operation] reverts an operation.
 \[vc-jj-files] lists a change's files in a buffer of their own, as before.
 
-If a working-copy snapshot changes the reviewed operation, or a patch
-changed since it was shown, a rewrite is refused and the view refreshed.
+Moving, describing, copying or squashing a whole change follows it by its
+ID, whatever was recorded in it since. Committing the working copy,
+abandoning, absorbing, and rewriting a file, hunk or lines is refused if
+the edits changed since they were shown; a message typed is kept. Of a divergent
+change, a command acts on the commit at point; a mark or pick on one that
+is rewritten is dropped or held back, never moved to the other side.
 
 ** Forge
 

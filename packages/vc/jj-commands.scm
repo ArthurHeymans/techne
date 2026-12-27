@@ -1,14 +1,24 @@
-;; Writes resolve a stable change ID after jj's implicit snapshot. First
-;; check the exact reviewed commit and reject a change with visible forks.
-(define (jj-write-rev repo commit)
-  (let* ((visible "::visible_heads() & ")
-         (change (chomp (jj-read repo (list "log" "--no-graph" "-r" (string-append visible commit)
-                                          "-T" "change_id ++ \"\\n\""))))
-         (rev (string-append visible change)))
-    (unless (and (not (string=? change ""))
-                 (string=? commit (chomp (jj-read repo (list "log" "--no-graph" "-r" rev "-T" "commit_id ++ \"\\n\"")))))
-      (error "Change is stale or divergent; refresh the graph"))
-    rev))
+;; The revision a write names for the change COMMIT was shown as. A
+;; change ID, so that jj's own snapshot, or another rewrite since, is
+;; followed: moving a change is about the change, not what it held. One of
+;; several commits of a divergent change is itself, while it is visible.
+;; What discards or picks edits asks for the REVIEWED commit. jj itself
+;; refuses the revision if it is not one any more when the write runs.
+;; IDs are never bare: a bookmark can have any name, a commit's ID too.
+(define (jj-write-rev repo commit #:reviewed [reviewed #t])
+  (let* ((shown (string-append "commit_id(" commit ")"))
+         (id (jj-read repo (list "log" "--no-graph" "-r" shown "-T" "change_id")))
+         (change (string-append "change_id(" id ")"))
+         ;; No ID: a commit collected as garbage since.
+         (now (if (string=? id "") '()
+                  (nonempty-lines (jj-read repo (list "log" "--no-graph" "-r" change "-T" "commit_id ++ \"\\n\"")))))
+         (exactly (lambda (revset) (string-append "exactly(" revset ", 1)"))))
+    (cond ((null? now) (error "This change is gone; refresh the graph"))
+          ((pair? (cdr now))
+           (if (member commit now) (exactly (string-append "::visible_heads() & " shown))
+               (error "This change diverged since it was shown; choose one of its commits")))
+          ((or (not reviewed) (string=? commit (car now))) (exactly change))
+          (else (error "This change was rewritten since it was shown; look at it again")))))
 
 ;; The recorded commit of the change at point: a change's row, or the
 ;; change of the file, hunk or conflict at point.
@@ -20,31 +30,60 @@
              ((vc-hunk) (let ((f (jj-file-target t))) (and f (cadr (target-value f)))))
              (else #f)))))
 
-(define (jj-marks s)
+;; Marks and picks are items, plain data: (COMMIT CHANGE LABEL), a change
+;; as shown, its whole change ID, #f where that is not known, and what to
+;; call it; `follow-items!` adds LOST. Or a revset typed, a string.
+(define (entry-item f)
+  (list (jj-entry-commit f) (jj-entry-change-id f)
+        ;; The commits of a divergent change share its ID.
+        (if (jj-entry-divergent? f) (substring (jj-entry-commit f) 0 8) (jj-entry-change f))))
+
+(define (jj-item-at s)
+  (let ((commit (jj-change-at s)))
+    (and commit
+         (let ((f (find (lambda (f) (string=? (jj-entry-commit f) commit)) (graph-of s))))
+           (if f (entry-item f) (list commit #f (substring commit 0 8)))))))
+
+(define (item-label item) (if (string? item) item (caddr item)))
+(define (item-lost? item) (and (pair? item) (pair? (cdddr item))))
+(define (item-rev repo item)
+  (if (string? item) item (jj-write-rev repo (car item) #:reviewed #f)))
+
+(define (jj-marked s)
   (let ((b (session-buffer s)))
     (if (status-buffer? b) (or (hash-table-ref/default (buffer-state b) 'marks #f) '()) '())))
 
+(define (set-marks! b marks)
+  (hash-table-set! (buffer-state b) 'marks marks)
+  (hash-table-set! (buffer-state b) 'marks-lost 0))
+
+;; The marked changes, else the change at point.
+(define (jj-sources s)
+  (let ((marked (jj-marked s)))
+    (if (pair? marked) marked (list (or (jj-item-at s) (error "Move to a Jujutsu change first"))))))
+
 (define (clear-marks! s)
   (let ((b (session-buffer s)))
-    (when (status-buffer? b) (hash-table-set! (buffer-state b) 'marks '()))))
+    (when (status-buffer? b) (set-marks! b '()))))
 
-(define (with-jj-change s f)
+;; Call (F repo commit before rev) for the change at point. BEFORE is the
+;; operation the write must follow, for the commit REVIEWED, else #f.
+(define (with-jj-change s f #:reviewed [reviewed #f])
   (let* ((repo (current-jj-repo s))
          (commit (or (jj-change-at s) (error "Move to a Jujutsu change first"))))
     (request! (make-request-slot)
               (lambda ()
-                (cons (jj-operation-id repo) (jj-write-rev repo commit)))
+                (cons (and reviewed (jj-operation-id repo)) (jj-write-rev repo commit #:reviewed reviewed)))
               (lambda (resolved) (f repo commit (car resolved) (cdr resolved)))
               #:fail (lambda (e) (message! s (error-text e))))))
 
-;; Resolve COMMITS (the marked changes, else the change at point) to
-;; revisions, then call (F repo before revs).
-(define (with-jj-changes s f #:marks [use-marks #t])
-  (let* ((repo (current-jj-repo s))
-         (marks (if use-marks (jj-marks s) '()))
-         (commits (if (pair? marks) marks (list (or (jj-change-at s) (error "Move to a Jujutsu change first"))))))
+;; Resolve the marked changes, else the change at point, to revisions,
+;; then call (F repo before revs commits).
+(define (with-jj-changes s f #:reviewed [reviewed #f])
+  (let ((repo (current-jj-repo s)) (commits (map car (jj-sources s))))
     (request! (make-request-slot)
-              (lambda () (cons (jj-operation-id repo) (map (lambda (c) (jj-write-rev repo c)) commits)))
+              (lambda () (cons (and reviewed (jj-operation-id repo))
+                               (map (lambda (c) (jj-write-rev repo c #:reviewed reviewed)) commits)))
               (lambda (resolved) (f repo (car resolved) (cdr resolved) commits))
               #:fail (lambda (e) (message! s (error-text e))))))
 
@@ -53,52 +92,153 @@
   (let ((b (status-buffer (current-jj-repo s))))
     (filter jj-entry? (or (hash-table-ref/default (buffer-state b) 'summary #f) '()))))
 
-;; Move the edits of PATH (all of SOURCE without one) into a change read.
-(define (jj-pick-squash! s repo source before source-rev path files #:options [options '()] #:check [check #f])
-  (read-change s (string-append "Squash " (if path (label path) (substring source 0 8)) " into: ") (list source)
-    (lambda (dest)
-      (request! (make-request-slot)
-                (lambda () (cons (jj-write-rev repo dest) (chomp (jj-read repo (list "log" "--no-graph" "-r" dest "-T" "description")))))
-                (lambda (r)
-                  (jj-write! s repo before
-                             (append (list "squash" "--from" source-rev "--into" (car r))
-                                     (if (string=? (cdr r) "") '() '("--use-destination-message"))
-                                     options (if path (cons "--" files) '()))
-                             #:check-files (and path #t) #:check check))
-                #:fail (lambda (e) (message! s (error-text e)))))))
+;; A template making a line of JSON, an object of FIELDS: (NAME .
+;; TEMPLATE). jj before 0.46 has no map to give its json().
+(define (json-template fields)
+  (string-append "\"{\" ++ "
+                 (string-join (map (lambda (f) (string-append "\"" "\\\"" (car f) "\\\":\" ++ json(" (cdr f) ")")) fields) " ++ \",\" ++ ")
+                 " ++ \"}\\n\""))
 
-(define (graph-description graph commit)
-  (let ((f (find (lambda (f) (string=? (jj-entry-commit f) commit)) graph)))
-    (if f (jj-entry-description f) "")))
+;; NAME as a revset symbol, quoted when it has to be.
+(define (revset-symbol name)
+  (if (every (lambda (c) (or (char-alphabetic? c) (char-numeric? c) (memv c '(#\_ #\/)))) (string->list name)) name
+      (json->string name)))
 
-;; Read a change of the graph other than EXCLUDED; (F commit).
-(define (read-change s prompt excluded f)
+(define (jj-bookmark-revsets repo)
+  (map (lambda (line)
+         (let ((e (string->json line)))
+           (if (string? (dict-ref e "remote"))
+               (string-append (revset-symbol (dict-ref e "name")) "@" (revset-symbol (dict-ref e "remote")))
+               (revset-symbol (dict-ref e "name")))))
+       (nonempty-lines
+        (jj-read repo (list "bookmark" "list" "--all-remotes" "-T"
+                            (string-append "if(!remote || remote != \"git\", " (json-template '(("name" . "name") ("remote" . "remote"))) ")"))))))
+
+;; Give DELIVER what a revision can be chosen from: the bookmarks, then
+;; the changes of the graph, each with the item it stands for.
+(define (revision-candidates s deliver)
+  (let ((repo (current-jj-repo s)) (graph (graph-of s)))
+    (request! (make-request-slot) (lambda () (jj-bookmark-revsets repo))
+      (lambda (bookmarks)
+        (deliver (append (map (lambda (b) (candidate b #:annotation "bookmark" #:target b)) bookmarks)
+                         (map (lambda (r)
+                                (candidate (string-append (jj-entry-change r) "  "
+                                                          (let ((d (jj-entry-description r))) (if (string=? d "") "(no description)" (label d))))
+                                           #:annotation (substring (jj-entry-commit r) 0 8) #:target (entry-item r)))
+                              graph))))
+      #:fail (lambda (e) (message! s (error-text e))))))
+
+;;; Menus that pick changes in the graph: the graph stays live, each pick
+;;; is tagged there, and the command to run is spelt out. What to act on
+;;; starts as the marked changes, else the one at point.
+
+;; The tag and face of what each flag picked.
+(define %pick-tags
+  '(("-s" "SOURCE" vc.source) ("-b" "BRANCH" vc.source) ("-r" "CHANGE" vc.source) ("-f" "FROM" vc.source)
+    ("-o" "ONTO" vc.destination) ("-A" "AFTER" vc.destination) ("-B" "BEFORE" vc.destination) ("-t" "INTO" vc.destination)))
+
+(define %pick-moves
+  '(("n" . vc-next-item) ("p" . vc-previous-item) ("j" . vc-next-item) ("k" . vc-previous-item)
+    ("<down>" . vc-next-item) ("<up>" . vc-previous-item) ("C-n" . vc-next-item) ("C-p" . vc-previous-item)
+    ("M-n" . vc-next-section) ("M-p" . vc-previous-section) ("TAB" . vc-toggle-section)
+    ("M-<" . beginning-of-buffer) ("M->" . end-of-buffer) ("G" . end-of-buffer)))
+
+;; The runs that tag COMMIT in the graph with what PICKS has it as.
+(define (pick-runs picks commit)
+  (append-map (lambda (tag)
+                (if (assoc commit (filter pair? (hash-table-ref/default picks (car tag) '())))
+                    (list (list (string-append " " (cadr tag) " ") (caddr tag)) " ") '()))
+              (if picks %pick-tags '())))
+
+;; What FLAGS picked in PICKS, as (FLAG . ITEM).
+(define (picked-as picks flags)
+  (append-map (lambda (flag) (map (lambda (item) (cons flag item)) (hash-table-ref/default picks flag '()))) flags))
+
+;; The same, or the change at point as FLAG's, unless it is one of TAKEN.
+(define (picked-or-point s picks flags flag taken)
+  (let ((picked (picked-as picks flags)) (at (jj-item-at s)))
+    (cond ((pair? picked) picked)
+          ((and at (not (assoc (car at) (filter pair? (map cdr taken))))) (list (cons flag at)))
+          (else '()))))
+
+;; Open the menu TITLE GROUPS. INITIAL is picks, (FLAG . ITEMS). (PLAN s
+;; picks) is the picks a command would use, (FLAG . ITEM) each, or text
+;; saying what is missing; (SHOWN plan) the command they make. A `run`
+;; entry's action gets the session, the switches and the plan shown.
+(define (jj-pick-menu! s title groups initial plan shown)
+  (let* ((b (session-buffer s)) (picks (make-hash-table))
+         (show! (lambda (value)
+                  (when (status-buffer? b)
+                    (hash-table-set! (buffer-state b) 'picks value)
+                    (render-status! b)))))
+    (for-each (lambda (pick) (hash-table-set! picks (car pick) (cdr pick))) initial)
+    (show! picks)
+    (vc-transient! s (cons title groups)
+      #:picker (make-vc-picker picks
+                 (lambda (s) (or (jj-item-at s) (error "Move to a change first")))
+                 revision-candidates
+                 item-label
+                 (lambda (s args)
+                   (let ((plan (plan s picks)) (lost (find item-lost? (append-map values (hash-table-values picks)))))
+                     (cond (lost (cons #f (string-append (item-label lost) " left the log or diverged; pick again")))
+                           ((string? plan) (cons #f plan))
+                           (else (cons plan (string-join (cons (shown plan) args) " "))))))
+                 (lambda () (show! picks))
+                 (lambda () (show! #f))
+                 %pick-moves
+                 "a pick's flag, typed out, reads a bookmark or revset"))
+    picks))
+
+(define (shown-picks plan)
+  (string-join (append-map (lambda (pick) (list (car pick) (item-label (cdr pick)))) plan) " "))
+
+;; A menu whose command is jj VERB with its picks as arguments: those of
+;; the flags WHAT, then WHERE. With DEFAULT, a flag, the change point
+;; moved to is picked for it. NEEDED is for when nothing says where: text
+;; asking for it, or the picks to run with, (FLAG . ITEM) each. RET runs
+;; the command, and so does KEY, the menu's own, unless that is #f.
+(define (jj-verb-menu! s verb title key groups initial what where #:default [default #f] #:needed [needed '()])
   (let* ((repo (current-jj-repo s))
-         (choices (filter (lambda (r) (and (not (member (jj-entry-commit r) excluded))
-                                           (not (string-prefix? "000000000000" (jj-entry-commit r)))))
-                          (graph-of s))))
-    (if (null? choices) (message! s "No other change in this graph")
-        (completing-read s prompt
-          (map (lambda (r)
-                 (candidate (string-append (jj-entry-change r) "  " (let ((d (jj-entry-description r))) (if (string=? d "") "(no description)" (label d))))
-                            #:annotation (substring (jj-entry-commit r) 0 8) #:target (target 'vc-change (list repo (jj-entry-commit r)))))
-               choices)
-          #:accept (lambda (s c) (f (cadr (target-value (candidate-target c)))))))))
+         (run-plan (lambda (s args plan) (jj-run-picks! s repo verb plan args))))
+    (jj-pick-menu! s title
+      (append groups `(("Do" (run "RET" ,title ,run-plan) ,@(if key `((run ,key ,title ,run-plan)) '())
+                             (clear "c" "Clear the picks"))))
+      initial
+      (lambda (s picks)
+        (let* ((sources (picked-as picks what))
+               (places (if default (picked-or-point s picks where default sources) (picked-as picks where))))
+          (cond ((null? sources) "Pick what to act on")
+                ((pair? places) (append sources places))
+                ((string? needed) needed)
+                (else (append sources needed)))))
+      (lambda (plan) (string-append "jj " verb " " (shown-picks plan))))))
+
+(define (jj-run-picks! s repo verb plan args)
+  (jj-write! s repo #f
+             (lambda ()
+               (append (list verb)
+                       (append-map (lambda (pick) (list (car pick) (item-rev repo (cdr pick)))) plan)
+                       args))
+             #:after (lambda () (clear-marks! s))))
+
+(define %place-picks
+  '("Where" (pick "o" "Onto" "-o" where #t) (pick "a" "After" "-A" where #t) (pick "B" "Before" "-B" where #t)))
+(define %immutable-switch '(switch "-I" "Rewrite immutable changes" "--ignore-immutable"))
 
 (define-command (vc-jj-filter s n)
   "Show the changes of a revset in the Jujutsu graph."
   (let ((b (current-status s)))
     (current-jj-repo s)
     (completing-read s "Jujutsu revset: " '() #:require-match #f #:history 'vc-jj-revset
-      #:initial (hash-table-ref/default (buffer-state b) 'revset %default-jj-revset)
+      #:initial (or (hash-table-ref/default (buffer-state b) 'shown-revset #f) "")
       #:accept (lambda (_ c)
                  (let ((text (string-trim (candidate-text c))))
-                   (refresh! b #:revset (if (string=? text "") %default-jj-revset text)))))))
+                   (refresh! b #:revset (if (string=? text "") 'default text)))))))
 
 (define (set-revset! s revset)
   (refresh! (current-status s) #:revset revset))
 
-(define-command (vc-jj-log-default s n) "Show the working copy's ancestors and every head." (set-revset! s %default-jj-revset))
+(define-command (vc-jj-log-default s n) "Show the changes jj log shows, as you configured it." (set-revset! s 'default))
 (define-command (vc-jj-log-all s n) "Show every visible change." (set-revset! s "all()"))
 (define-command (vc-jj-log-mine s n) "Show the changes you authored." (set-revset! s "mine() | @"))
 (define-command (vc-jj-log-trunk s n) "Show the changes from trunk to the working copy and its heads." (set-revset! s "trunk()::@ | trunk()::visible_heads() | trunk()"))
@@ -114,7 +254,7 @@
   "Show the menu of revsets the graph shows."
   (vc-transient! s
     '("Jujutsu log"
-      ("Revset" (suffix "l" "Working copy ancestors and heads" vc-jj-log-default) (suffix "a" "All changes" vc-jj-log-all)
+      ("Revset" (suffix "l" "As jj log" vc-jj-log-default) (suffix "a" "All changes" vc-jj-log-all)
                 (suffix "m" "Mine" vc-jj-log-mine) (suffix "t" "From trunk" vc-jj-log-trunk) (suffix "b" "Bookmarks" vc-jj-log-bookmarks))
       ("Other" (suffix "/" "A revset" vc-jj-filter) (suffix "+" "More changes" vc-jj-more)))))
 
@@ -128,24 +268,26 @@
                                    (target-diff (target 'vc-change (list repo commit)))))
                   (lambda (data)
                     (guard (e (#t (message! s (error-text e))))
-                      (open-vc-draft! s repo origin 'describe rev (car data) (cons before rev)
+                      (open-vc-draft! s repo origin 'describe rev (car data) (cons (car data) rev)
                                       (target 'vc-change (list repo commit)) (cdr data))))
                   #:fail (lambda (e) (message! s (error-text e))))))))
+
+(define (jj-working-copy-id repo) (jj-read repo '("log" "--no-graph" "-r" "@" "-T" "commit_id")))
 
 (define-command (vc-jj-commit s n)
   "Describe the working-copy change and start a new one on it."
   (let* ((repo (current-jj-repo s)) (origin (session-buffer s)))
     (request! (make-request-slot)
               (lambda ()
-                (let* ((commit (chomp (jj-read repo '("log" "--no-graph" "-r" "@" "-T" "commit_id"))))
+                (let* ((commit (jj-working-copy-id repo))
                        (rev (jj-write-rev repo commit)))
-                  (list (jj-operation-id repo) rev commit
+                  (list rev commit
                         (jj-read repo (list "log" "--no-graph" "-r" commit "-T" "description"))
                         (target-diff (target 'vc-change (list repo commit))))))
               (lambda (data)
                 (guard (e (#t (message! s (error-text e))))
-                  (open-vc-draft! s repo origin 'jj-commit (cadr data) (cadddr data) (cons (car data) (cadr data))
-                                  (target 'vc-change (list repo (caddr data))) (list-ref data 4))))
+                  (open-vc-draft! s repo origin 'jj-commit (car data) (caddr data) (cadr data)
+                                  (target 'vc-change (list repo (cadr data))) (cadddr data))))
               #:fail (lambda (e) (message! s (error-text e))))))
 
 (define (jj-new! s args-for)
@@ -177,13 +319,11 @@ On several marked changes, it merges them."
 
 (define-command (vc-jj-new-merge s n)
   "Start a new change merging the marked changes and the change at point."
-  (let ((args (new-args s)) (marks (jj-marks s)) (at (jj-change-at s)))
+  (let ((args (new-args s)) (marks (jj-marked s)) (at (jj-item-at s)) (repo (current-jj-repo s)))
     (when (null? marks) (error "Mark the changes to merge with m first"))
-    (let ((repo (current-jj-repo s)) (commits (if (and at (not (member at marks))) (append marks (list at)) marks)))
-      (request! (make-request-slot)
-                (lambda () (cons (jj-operation-id repo) (map (lambda (c) (jj-write-rev repo c)) commits)))
-                (lambda (r) (clear-marks! s) (jj-write! s repo (car r) (append '("new") args (cdr r))))
-                #:fail (lambda (e) (message! s (error-text e)))))))
+    (let ((items (if (and at (not (assoc (car at) marks))) (append marks (list at)) marks)))
+      (jj-write! s repo #f (lambda () (append '("new") args (map (lambda (i) (item-rev repo i)) items)))
+                 #:after (lambda () (clear-marks! s))))))
 
 (define-command (vc-jj-new-menu s n)
   "Show the menu for new changes."
@@ -210,21 +350,28 @@ On several marked changes, it merges them."
                                                  (string-append (number->string (length commits)) " changes"))
                                   " and rebase their descendants?")
         (lambda () (jj-write! s repo before (cons "abandon" revs)
-                              #:check-files #t #:after (lambda () (clear-marks! s))))))))
+                              #:check-files #t #:after (lambda () (clear-marks! s))))))
+    #:reviewed #t))
 
-(define-command (vc-jj-duplicate s n)
-  "Copy the change at point, or the marked ones, onto the same parents."
-  (with-jj-changes s
-    (lambda (repo before revs commits)
-      (clear-marks! s)
-      (jj-write! s repo before (cons "duplicate" revs)))))
+(define-command (vc-jj-duplicate-menu s n)
+  "Copy changes: onto the same parents, or where you pick in the graph."
+  (jj-verb-menu! s "duplicate" "Duplicate" "y"
+    `(("What" (pick "r" "Change" "-r" what #t)) ,%place-picks)
+    `(("-r" . ,(jj-sources s))) '("-r") '("-o" "-A" "-B")))
+
+(define-command (vc-jj-revert-menu s n)
+  "Undo changes in new ones, before the working copy or where you pick."
+  (jj-verb-menu! s "revert" "Revert" "V"
+    `(("What" (pick "r" "Change" "-r" what #t)) ,%place-picks)
+    `(("-r" . ,(jj-sources s))) '("-r") '("-o" "-A" "-B") #:needed '(("-B" . "@"))))
 
 (define-command (vc-jj-absorb s n)
   "Move each edit of the change at point into an ancestor, as jj absorb.
 That is the ancestor that last changed its lines."
   (with-jj-change s
     (lambda (repo commit before rev)
-      (jj-write! s repo before (list "absorb" "--from" rev) #:check-files #t))))
+      (jj-write! s repo before (list "absorb" "--from" rev) #:check-files #t))
+    #:reviewed #t))
 
 (define-command (vc-jj-undo s n)
   "Undo the last Jujutsu operation; U redoes it."
@@ -244,8 +391,9 @@ That is the ancestor that last changed its lines."
   "Mark the change at point, or unmark it, for the next command."
   (let* ((b (current-status s)) (st (buffer-state b)) (t (target-at (doc s) (point s))))
     (unless (and t (eq? (target-kind t) 'vc-change)) (error "Move to a change in the graph"))
-    (let* ((commit (cadr (target-value t))) (marks (or (hash-table-ref/default st 'marks #f) '())))
-      (hash-table-set! st 'marks (if (member commit marks) (remove (lambda (c) (string=? c commit)) marks) (append marks (list commit))))
+    (let* ((item (jj-item-at s)) (marks (jj-marked s)))
+      (set-marks! b (if (assoc (car item) marks) (remove (lambda (i) (string=? (car i) (car item))) marks)
+                        (append marks (list item))))
       (render-status! b)
       (step-item! s 1)
       (message! s (string-append (number->string (length (hash-table-ref st 'marks))) " marked · M unmarks all")))))
@@ -253,7 +401,7 @@ That is the ancestor that last changed its lines."
 (define-command (vc-jj-unmark-all s n)
   "Unmark every change."
   (let ((b (current-status s)))
-    (hash-table-set! (buffer-state b) 'marks '())
+    (set-marks! b '())
     (render-status! b)
     (message! s "Nothing marked")))
 
@@ -304,58 +452,109 @@ That is the ancestor that last changed its lines."
           (source (string-append "Whole change · " (substring source 0 8)))
           (else "No Jujutsu change at point"))))
 
-(define (jj-squash! s choose-destination)
-  (let ((repo (current-jj-repo s)) (marks (jj-marks s))
-        (keep? (vc-transient-arg? s "--keep-emptied")) (done (jj-patch-back-after-write s)))
-    (jj-selection s
-      (lambda (path files options check)
-        (let* ((source (or (jj-change-at s) (error "Move to a Jujutsu change first")))
-               (marked? (and (not path) (pair? marks)))
-               (sources (if marked? marks (list source))))
-          (choose-destination repo source sources marked?
-            (lambda (dest)
-              (if (member dest sources) (message! s "A change cannot be squashed into itself")
-                  (request! (make-request-slot)
-                    (lambda ()
-                      (list (jj-operation-id repo) (map (lambda (c) (jj-write-rev repo c)) sources) (jj-write-rev repo dest)
-                            (chomp (jj-read repo (list "log" "--no-graph" "-r" dest "-T" "description")))))
-                    (lambda (plan)
-                      (clear-marks! s)
-                      (jj-write! s repo (car plan)
-                                 (append '("squash") (append-map (lambda (rev) (list "--from" rev)) (cadr plan))
-                                         (list "--into" (caddr plan)) (if keep? '("--keep-emptied") '())
-                                         (if (string=? (cadddr plan) "") '() '("--use-destination-message"))
-                                         options (if path (cons "--" files) '()))
-                                 #:check-files (and path #t) #:check check #:after done))
-                    #:fail (lambda (e) (message! s (error-text e))))))))))))
+;;; Squash. Its targets are settled before anything is asked or written:
+;;; (INTO FROM ...), items of single changes, whatever revset or bookmark
+;;; named them. A message buffer keeps them, as data.
 
-(define-command (vc-jj-squash s n)
-  "Squash the change, file, hunk or lines at point into the parent.
-On a change, marked changes are squashed into the change at point instead."
-  (jj-squash! s
-    (lambda (repo source sources marked? go)
-      (if marked? (go source)
-          (request! (make-request-slot)
-            (lambda () (nonempty-lines (jj-read repo (list "log" "--no-graph" "-r" (string-append "parents(" source ")")
-                                                           "-T" "commit_id ++ \"\n\""))))
-            (lambda (parents)
-              (if (= (length parents) 1) (go (car parents))
-                  (message! s "No single parent; choose the destination with s i")))
-            #:fail (lambda (e) (message! s (error-text e))))))))
+(define (jj-resolved repo rev)
+  (map (lambda (line) (string-split line "\t"))
+       (nonempty-lines (jj-read repo (list "log" "--no-graph" "-r" rev "-T"
+                                           "commit_id ++ \"\\t\" ++ change_id ++ \"\\t\" ++ change_id.shortest(8) ++ \"\\n\"")))))
 
-(define-command (vc-jj-squash-into s n)
-  "Squash the change, file, hunk or lines at point into a change read."
-  (jj-squash! s (lambda (repo source sources marked? go) (read-change s "Squash into: " sources go))))
+;; INTO is an item, or #f for the parent of what SOURCES are.
+(define (squash-targets repo sources into)
+  (let* ((from (delete-duplicates (append-map (lambda (item) (jj-resolved repo (item-rev repo item))) sources)))
+         (revs (map (lambda (item) (string-append "(" (item-rev repo item) ")")) from))
+         (to (cond ((null? from) (error "Nothing to squash"))
+                   (into (jj-resolved repo (item-rev repo into)))
+                   (else (jj-resolved repo (string-append "parents(roots(" (string-join revs " | ") "))"))))))
+    (cond ((null? to) (error "There is no change to squash into"))
+          ((pair? (cdr to)) (error (if into "The destination names several changes; pick one"
+                                       "There are several parents; pick the one to squash into with t")))
+          ((assoc (caar to) from) (error "A change cannot be squashed into itself")))
+    (cons (car to) from)))
+
+(define (squash-args repo targets args)
+  (append '("squash") (append-map (lambda (item) (list "--from" (item-rev repo item))) (cdr targets))
+          (list "--into" (item-rev repo (car targets))) args))
+
+(define (jj-descriptions repo rev)
+  (map string->json (nonempty-lines (jj-read repo (list "log" "--no-graph" "-r" rev "-T" "json(description) ++ \"\\n\"")))))
+
+;; The descriptions of ITEMS, each once.
+(define (item-messages repo items)
+  (delete-duplicates (filter (lambda (d) (not (string=? d "")))
+                             (append-map (lambda (item) (jj-descriptions repo (item-rev repo item))) items))))
+
+(define (join-messages messages) (string-join messages "\n"))
+
+;; Squash whole changes. Where jj would open an editor on the joined
+;; descriptions, a message buffer does; none is dropped unasked.
+(define (jj-squash-changes! s repo sources into args #:after [done #f])
+  (let ((origin (if (jj-patch-subject s) (status-buffer repo) (session-buffer s)))
+        ;; With either, jj has the message: no description is given up.
+        (settled? (or (member "--use-destination-message" args) (member "--keep-emptied" args))))
+    (request! (make-request-slot)
+      (lambda ()
+        (let* ((targets (squash-targets repo sources into)) (messages (if settled? '() (item-messages repo targets))))
+          (if (and (pair? messages) (pair? (cdr messages)))
+              (let ((source (target 'vc-change (list repo (car (cadr targets))))))
+                (list targets (join-messages messages) source (target-diff source)))
+              (append (squash-args repo targets args)
+                      (cond (settled? '()) ((null? messages) '("-m" "")) (else (list "-m" (chomp (car messages)))))))))
+      (lambda (found)
+        (guard (e (#t (message! s (error-text e))))
+          (if (pair? (car found))
+              (open-vc-draft! s repo origin 'squash (car found) (cadr found) (list (cadr found) (car found) args) (caddr found) (cadddr found))
+              (jj-write! s repo #f found #:after (lambda () (clear-marks! s) (when done (done)))))))
+      #:fail (lambda (e) (message! s (error-text e)) (refresh-repository! repo)))))
+
+;; Move the part SELECTION, (path files options check) of `jj-selection`,
+;; of the change SOURCE. Its description stays with it, even once empty.
+(define (jj-squash-part! s repo source into args selection #:after [done #f])
+  (request! (make-request-slot)
+    (lambda ()
+      (let ((before (jj-operation-id repo)) (targets (squash-targets repo (list source) into))
+            (unless-set (lambda (switch) (if (member switch args) '() (list switch)))))
+        ;; Raises unless the change is what was shown.
+        (jj-write-rev repo (car source))
+        (cons before
+              (append (squash-args repo targets args)
+                      (if (null? (item-messages repo (cdr targets))) '() (unless-set "--keep-emptied"))
+                      (unless-set "--use-destination-message")
+                      (caddr selection) (cons "--" (cadr selection))))))
+    (lambda (found)
+      (jj-write! s repo (car found) (cdr found) #:check-files #t #:check (cadddr selection) #:after done))
+    #:fail (lambda (e) (message! s (error-text e)) (refresh-repository! repo))))
 
 (define-command (vc-jj-squash-menu s n)
-  "Show what would be squashed and choose where it goes."
-  (let* ((marks (jj-marks s)) (marked? (and (pair? marks) (not (jj-file-target (jj-rewrite-target s)))))
-         (scope (if marked? (string-append (number->string (length marks)) " marked changes") (jj-scope-label s))))
-    (vc-transient! s
-      `("Squash · move edits into an existing change"
-        (,scope (suffix "s" ,(if marked? "Move into change at point" "Move into parent") vc-jj-squash ,jj-rewrite-at-point?)
-                (suffix "i" "Choose destination…" vc-jj-squash-into ,jj-rewrite-at-point?))
-        ("Options" (switch "-k" "Keep the emptied source" "--keep-emptied"))))))
+  "Move edits into another change: the parent, or one picked in the graph.
+What moves is the selected lines, hunk or file at point, else the marked
+changes or the one at point. Moving point to another change picks it."
+  (let* ((repo (current-jj-repo s)) (selection (jj-selection s list)) (part? (and (car selection) #t))
+         (scope (jj-scope-label s)) (done (jj-patch-back-after-write s))
+         (sources (if part? (list (or (jj-item-at s) (error "Move to a Jujutsu change first"))) (jj-sources s)))
+         (squash (lambda (s args plan)
+                   (let ((from (map cdr (remove (lambda (p) (string=? (car p) "-t")) plan)))
+                         (into (let ((p (assoc "-t" plan))) (and p (cdr p)))))
+                     (if part? (jj-squash-part! s repo (car from) into args selection #:after done)
+                         (jj-squash-changes! s repo from into args #:after done))))))
+    (jj-pick-menu! s "Squash"
+      `((,(if part? scope "What") ,@(if part? '() '((pick "f" "From" "-f" what #t))))
+        ("Where" (pick "t" "Into, else the parent" "-t" where #f))
+        ("Options" (switch "-k" "Keep the emptied source" "--keep-emptied")
+                   (switch "-u" "Use only the destination's message" "--use-destination-message") ,%immutable-switch)
+        ("Do" (run "s" "Squash" ,squash) (run "RET" "Squash" ,squash) (clear "c" "Clear the picks")))
+      `(("-f" . ,sources))
+      (lambda (s picks)
+        (let ((from (if part? (map (lambda (i) (cons "-f" i)) sources) (picked-as picks '("-f")))))
+          (if (null? from) "Pick what to squash"
+              (append from (picked-or-point s picks '("-t") "-t" from)))))
+      (lambda (plan)
+        (string-append "jj squash " (shown-picks plan)
+                       (if (assoc "-t" plan) ""
+                           (string-append " -t parents(roots(" (string-join (map (lambda (p) (item-label (cdr p))) plan) " | ") "))"))
+                       (if part? (string-append "  " scope) ""))))))
 
 (define-command (vc-jj-split-menu s n)
   "Review what would be split out before choosing a description."
@@ -420,49 +619,24 @@ On a change, discard all its edits."
                                      #:check-files #t #:check check))
                         #:fail (lambda (e) (message! s (error-text e)))))))))))
 
-(define (rebase-modes s)
-  (let ((args (vc-transient-args s)))
-    (cons (cond ((member "-r" args) "-r") ((member "-b" args) "-b") (else "-s"))
-          (cond ((member "--insert-after" args) "--insert-after") ((member "--insert-before" args) "--insert-before")
-                (else "--destination")))))
-
-(define-command (vc-jj-rebase s n)
-  "Rebase the change at point, or the marked ones, onto a change read."
-  (let ((modes (rebase-modes s)))
-    (with-jj-changes s
-      (lambda (repo before revs commits)
-        (read-change s (string-append "Rebase " (if (= 1 (length commits)) (substring (car commits) 0 8) "the marked changes")
-                                      (case (string->symbol (cdr modes)) ((--insert-after) " after: ") ((--insert-before) " before: ") (else " onto: ")))
-                     commits
-          (lambda (dest)
-            (request! (make-request-slot) (lambda () (jj-write-rev repo dest))
-                      (lambda (dest-rev)
-                        (clear-marks! s)
-                        (jj-write! s repo before (append '("rebase") (append-map (lambda (r) (list (car modes) r)) revs)
-                                                         (list (cdr modes) dest-rev))))
-                      #:fail (lambda (e) (message! s (error-text e))))))))))
-
-(define-command (vc-jj-rebase-marked-here s n)
-  "Rebase the marked changes onto the change at point."
-  (let ((modes (rebase-modes s)) (marks (jj-marks s)) (dest (jj-change-at s)) (repo (current-jj-repo s)))
-    (when (null? marks) (error "Mark the changes to move with m first"))
-    (unless dest (error "Move to the destination change"))
-    (request! (make-request-slot)
-              (lambda () (list (jj-operation-id repo) (map (lambda (c) (jj-write-rev repo c)) marks) (jj-write-rev repo dest)))
-              (lambda (r)
-                (clear-marks! s)
-                (jj-write! s repo (car r) (append '("rebase") (append-map (lambda (rev) (list (car modes) rev)) (cadr r))
-                                                  (list (cdr modes) (caddr r)))))
-              #:fail (lambda (e) (message! s (error-text e))))))
-
 (define-command (vc-jj-rebase-menu s n)
-  "Show the rebase menu."
-  (vc-transient! s
-    '("Rebase"
-      ("What" (choice "-w" "Move" ("-s" "-r" "-b") 0))
-      ("Where" (choice "-p" "Place" ("--destination" "--insert-after" "--insert-before") 0))
-      ("Do" (suffix "r" "Point or marked, onto a change read" vc-jj-rebase)
-            (suffix "m" "The marked, onto point" vc-jj-rebase-marked-here)))))
+  "Move changes: pick what and where in the graph.
+Moving point to another change is enough to rebase onto it."
+  (letrec* ((repo (current-jj-repo s))
+            (onto-trunk (lambda (s args)
+                          (let ((sources (map cdr (picked-as picks '("-s" "-r" "-b")))))
+                            (if (null? sources) (message! s "Pick what to rebase")
+                                (jj-run-picks! s repo "rebase" (append (map (lambda (i) (cons "-b" i)) sources) '(("-o" . "trunk()"))) args)))))
+            (picks (jj-verb-menu! s "rebase" "Rebase" #f
+                     `(("What" (pick "s" "Change and its descendants" "-s" what #t) (pick "r" "Change alone" "-r" what #t)
+                               (pick "b" "Its whole branch" "-b" what #t))
+                       ,%place-picks
+                       ("Options" (switch "-e" "Skip changes it empties" "--skip-emptied")
+                                  (switch "-p" "Simplify parents" "--simplify-parents") ,%immutable-switch)
+                       ("Shortcut" (suffix "u" "Branch onto trunk" ,onto-trunk)))
+                     `(("-s" . ,(jj-sources s))) '("-s" "-r" "-b") '("-o" "-A" "-B")
+                     #:default "-o" #:needed "Move to the destination, or pick it: o onto, a after, B before")))
+    picks))
 
 (define (bookmarks-at repo rev)
   (nonempty-lines (jj-read repo (list "bookmark" "list" "-r" rev "-T" "if(remote, \"\", name ++ \"\\n\")"))))
@@ -550,7 +724,7 @@ On a change, discard all its edits."
   (map string->json
        (nonempty-lines
         (jj-read repo (list "diff" "-r" commit "-T"
-                            "json({\"path\" => path, \"source\" => source.path(), \"status\" => status_char}) ++ \"\\n\"")))))
+                            (json-template '(("path" . "path") ("source" . "source.path()") ("status" . "status_char"))))))))
 
 (define-mode vc-jj-files-mode
   "Browse the changed files of an exact recorded Jujutsu change."
@@ -688,11 +862,18 @@ On a change, discard all its edits."
 
 (define-command (vc-jj-squash-hunk s n)
   "Move only the text hunk at point into a chosen Jujutsu change."
-  (let* ((files (hash-table-ref (buffer-state (session-buffer s)) 'origin))
-         (graph (hash-table-ref (buffer-state files) 'origin)))
-    (with-reviewed-jj-hunk s
-      (lambda (repo id path files options check before rev)
-        (jj-pick-squash! s repo id before rev path files #:options options #:check check)))))
+  (with-reviewed-jj-hunk s
+    (lambda (repo id path files options check before rev)
+      (jj-squash-file-into! s repo id (list path files options check)))))
+
+(define (jj-squash-file-into! s repo commit selection)
+  (revision-candidates s
+    (lambda (candidates)
+      (completing-read s (string-append "Squash " (label (car selection)) " into: ") candidates #:require-match #f
+        #:accept (lambda (s c)
+                   (let ((into (or (candidate-target c) (string-trim (candidate-text c)))))
+                     (when (equal? into "") (error "Enter the change to squash into"))
+                     (jj-squash-part! s repo (list commit #f (substring commit 0 8)) into '() selection)))))))
 
 (define-mode vc-jj-conflict-mode
   "Inspect an exact recorded Jujutsu conflict before resolving it."
@@ -757,7 +938,7 @@ On a change, discard all its edits."
 (define (jj-conflicted-files repo commit)
   (map string->json (nonempty-lines
     (jj-read repo (list "log" "--no-graph" "-r" commit "-T"
-      "conflicted_files.map(|f| json({\"path\" => f.path(), \"sides\" => f.conflict_side_count()}) ++ \"\\n\").join(\"\")")))))
+      (string-append "conflicted_files.map(|f| " (json-template '(("path" . "f.path()") ("sides" . "f.conflict_side_count()"))) ").join(\"\")"))))))
 
 (define (jj-resolve-side! s number)
   (let* ((b (session-buffer s)) (st (buffer-state b)) (plan (hash-table-ref st 'plan)))
@@ -810,10 +991,9 @@ On a change, discard all its edits."
 
 (define-command (vc-jj-squash-file s n)
   "Move a selected file's edits into a different Jujutsu change."
-  (let ((origin (hash-table-ref (buffer-state (session-buffer s)) 'origin)))
-    (with-reviewed-jj-file s
-      (lambda (repo commit path files before rev)
-        (jj-pick-squash! s repo commit before rev path files)))))
+  (let ((v (target-value (jj-file-at s))))
+    (unless (list-ref v 4) (error "Open the whole change to rewrite a rename or copy"))
+    (jj-squash-file-into! s (car v) (cadr v) (list (caddr v) (cadddr v) '() #f))))
 
 (define-command (vc-jj-split-file s n)
   "Split the selected file out into its own Jujutsu change."
@@ -1403,5 +1583,6 @@ On a change, discard all its edits."
                                      (let ((bookmark (candidate-text c)))
                                        (pick-jj-remote s repo "Push to: "
                                          (lambda (s remote) (confirm-jj-publish s repo before commit bookmark remote dry?))))))))
-                  #:fail (lambda (e) (message! s (error-text e))))))))
+                  #:fail (lambda (e) (message! s (error-text e)))))
+      #:reviewed #t)))
 

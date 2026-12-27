@@ -956,9 +956,6 @@ fn reword_preserves_the_index_then_amend_commits_it() {
 
 #[test]
 fn jj_conflict_resolution_keeps_the_other_conflicted_file() {
-    if !Command::new("jj").arg("version").output().is_ok_and(|out| out.status.success()) {
-        return;
-    }
     let dir = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let path = dir.path().join("a (cache).txt");
@@ -1007,7 +1004,7 @@ fn jj_conflict_resolution_keeps_the_other_conflicted_file() {
     assert_eq!(confirm.minibuffer.unwrap().rows[0].text(0), "no");
     type_text(&mut rt, "yes");
     keys(&mut rt, "RET");
-    until(&mut rt, "resolution recorded", |s| s.echo.starts_with("Recorded Jujutsu operation"));
+    until(&mut rt, "resolution recorded", |s| s.echo.starts_with("jj "));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "side two\n");
     assert_eq!(std::fs::read_to_string(&other).unwrap(), unchanged);
     assert_eq!(jj(&["--ignore-working-copy", "file", "show", "-r", "@", "root-file:\"a (cache).txt\""]), "side two\n");
@@ -1017,9 +1014,6 @@ fn jj_conflict_resolution_keeps_the_other_conflicted_file() {
 
 #[test]
 fn jj_split_and_squash_move_only_the_selected_hunk() {
-    if !Command::new("jj").arg("version").output().is_ok_and(|out| out.status.success()) {
-        return;
-    }
     let dir = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let path = dir.path().join("a (cache).txt");
@@ -1052,7 +1046,7 @@ fn jj_split_and_squash_move_only_the_selected_hunk() {
     until(&mut rt, "hunk split message", |s| s.minibuffer.as_ref().is_some_and(|m| m.prompt.contains("Description for selected hunk")));
     type_text(&mut rt, "Top only");
     keys(&mut rt, "RET");
-    until(&mut rt, "hunk split recorded", |s| s.echo.starts_with("Recorded Jujutsu operation"));
+    until(&mut rt, "hunk split recorded", |s| s.echo.starts_with("jj "));
     assert_eq!(recorded("@-"), contents("new top $left", "old middle", "old bottom"));
     assert_eq!(recorded("@"), contents("new top $left", "new middle", "new bottom"));
     keys(&mut rt, "q q");
@@ -1062,7 +1056,7 @@ fn jj_split_and_squash_move_only_the_selected_hunk() {
     until(&mut rt, "hunk squash destination", |s| s.minibuffer.as_ref().is_some_and(|m| m.prompt.contains("Squash")));
     type_text(&mut rt, "Top only");
     keys(&mut rt, "RET");
-    until(&mut rt, "hunk squash recorded", |s| s.echo.starts_with("Recorded Jujutsu operation"));
+    until(&mut rt, "hunk squash recorded", |s| s.echo.starts_with("jj "));
     assert_eq!(recorded("@-"), contents("new top $left", "new middle", "old bottom"));
     assert_eq!(recorded("@"), contents("new top $left", "new middle", "new bottom"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), contents("new top $left", "new middle", "new bottom"));
@@ -1070,10 +1064,6 @@ fn jj_split_and_squash_move_only_the_selected_hunk() {
 
 #[test]
 fn jj_file_rewrites_are_scoped_and_reject_unreviewed_edits() {
-    if !Command::new("jj").arg("version").output().is_ok_and(|out| out.status.success()) {
-        eprintln!("skipping jj fixture: jj is not available");
-        return;
-    }
     let dir = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -1116,7 +1106,7 @@ fn jj_file_rewrites_are_scoped_and_reject_unreviewed_edits() {
     until(&mut rt, "split prompt", |s| s.minibuffer.as_ref().is_some_and(|m| m.prompt.contains("Description of the part")));
     type_text(&mut rt, "Cache only");
     keys(&mut rt, "RET");
-    until(&mut rt, "split recorded", |s| s.echo.starts_with("Recorded Jujutsu operation"));
+    until(&mut rt, "split recorded", |s| s.echo.starts_with("jj "));
     assert_eq!(jj(&["--ignore-working-copy", "file", "show", "-r", "@-", "root-file:\"a (cache).txt\""]), "cache edit\n");
     assert_eq!(jj(&["--ignore-working-copy", "file", "show", "-r", "@-", "z.txt"]), "other base\n");
     assert_eq!(jj(&["--ignore-working-copy", "file", "show", "-r", "@", "z.txt"]), "other edit\n");
@@ -1130,7 +1120,7 @@ fn jj_file_rewrites_are_scoped_and_reject_unreviewed_edits() {
     until(&mut rt, "squash destination", |s| s.minibuffer.as_ref().is_some_and(|m| m.prompt.contains("Squash z.txt into")));
     type_text(&mut rt, "Cache only");
     keys(&mut rt, "RET");
-    until(&mut rt, "squash recorded", |s| s.echo.starts_with("Recorded Jujutsu operation"));
+    until(&mut rt, "squash recorded", |s| s.echo.starts_with("jj "));
     assert_eq!(jj(&["--ignore-working-copy", "file", "show", "-r", "@-", "z.txt"]), "other edit\n");
 
     std::fs::write(&selected, "cache revised\n").unwrap();
@@ -1162,17 +1152,13 @@ fn jj_file_rewrites_are_scoped_and_reject_unreviewed_edits() {
     });
     type_text(&mut rt, "yes");
     keys(&mut rt, "RET");
-    until(&mut rt, "restore recorded", |s| s.echo.starts_with("Recorded Jujutsu operation"));
+    until(&mut rt, "restore recorded", |s| s.echo.starts_with("jj "));
     assert_eq!(std::fs::read_to_string(&selected).unwrap(), "cache edit\n");
     assert_eq!(std::fs::read_to_string(&other).unwrap(), "other revised\n");
 }
 
 #[test]
 fn jj_browsing_does_not_snapshot_the_working_copy() {
-    if !Command::new("jj").arg("version").output().is_ok_and(|out| out.status.success()) {
-        eprintln!("skipping jj fixture: jj is not available");
-        return;
-    }
     let dir = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -1237,7 +1223,7 @@ fn jj_browsing_does_not_snapshot_the_working_copy() {
     // must follow the new working-copy commit, not create a divergent fork.
     std::fs::write(&file, "saved while describing\n").unwrap();
     keys(&mut rt, "C-c C-c");
-    until(&mut rt, "recorded description", |s| s.echo.starts_with("Recorded Jujutsu operation"));
+    until(&mut rt, "recorded description", |s| s.echo.starts_with("jj "));
     assert!(
         jj(&["--ignore-working-copy", "log", "-r", "@ | @-", "--no-graph", "-T", "commit_id.short() ++ \" \" ++ description"])
             .contains("Better description"),
@@ -1260,7 +1246,7 @@ fn jj_browsing_does_not_snapshot_the_working_copy() {
     keys(&mut rt, "U");
     until(&mut rt, "revert prompt", |s| s.minibuffer.as_ref().is_some_and(|m| m.prompt.contains("Revert local repo changes")));
     keys(&mut rt, "RET");
-    until(&mut rt, "reverted operation", |s| s.echo.starts_with("Recorded Jujutsu operation"));
+    until(&mut rt, "reverted operation", |s| s.echo.starts_with("jj "));
     assert_eq!(jj(&["--ignore-working-copy", "log", "-r", "@", "--no-graph", "-T", "description"]), "Recorded work\n");
     keys(&mut rt, "C-x v d");
     until(&mut rt, "status after revert", |s| text(s).starts_with("Jujutsu workspace"));
@@ -1281,7 +1267,10 @@ fn jj_browsing_does_not_snapshot_the_working_copy() {
     let wc = text(&graph).find("@ ").unwrap();
     rt.eval(&format!("(move! (current-session) (lambda (_) {wc}))")).unwrap();
     keys(&mut rt, "s s");
-    until(&mut rt, "squashed change", |s| s.echo.starts_with("Recorded Jujutsu operation"));
+    // Both have a description: joined, and shown before anything is written.
+    until(&mut rt, "joined descriptions", |s| text(s) == "Recorded work\n\nSquash source\n");
+    keys(&mut rt, "C-c C-c");
+    until(&mut rt, "squashed change", |s| s.echo.starts_with("jj "));
     assert_eq!(jj(&["--ignore-working-copy", "file", "show", "-r", "@-", "a.txt"]), "work to squash\n");
     let operation_after_squash = operation();
     keys(&mut rt, "g");
@@ -1312,7 +1301,7 @@ fn jj_browsing_does_not_snapshot_the_working_copy() {
     until(&mut rt, "dry-run confirmation", |s| s.minibuffer.as_ref().is_some_and(|m| m.prompt.contains("Preview push of topic")));
     type_text(&mut rt, "yes");
     keys(&mut rt, "RET");
-    until(&mut rt, "dry-run completed", |s| s.echo == "No Jujutsu operation recorded");
+    until(&mut rt, "dry-run completed", |s| s.echo == "jj git push changed nothing");
     assert!(git_out(upstream.path(), &["for-each-ref", "refs/heads/topic"]).is_empty());
     keys(&mut rt, "P p");
     until(&mut rt, "bookmark to push", |s| s.minibuffer.as_ref().is_some_and(|m| m.prompt.contains("Publish bookmark")));
@@ -1322,7 +1311,7 @@ fn jj_browsing_does_not_snapshot_the_working_copy() {
     until(&mut rt, "jj push confirmation", |s| s.minibuffer.as_ref().is_some_and(|m| m.prompt.contains("Push topic")));
     type_text(&mut rt, "yes");
     keys(&mut rt, "RET");
-    until(&mut rt, "bookmark pushed", |s| s.echo.starts_with("Recorded Jujutsu operation"));
+    until(&mut rt, "bookmark pushed", |s| s.echo.starts_with("jj "));
     let shown = Command::new("git").current_dir(upstream.path()).args(["log", "-1", "--format=%s", "topic"]).output().unwrap();
     assert!(shown.status.success());
     assert_eq!(shown.stdout, b"Publish topic\n");
@@ -1644,9 +1633,6 @@ fn cherry_pick_and_revert_from_the_log() {
 /// its own change, undo; and rebase a marked change onto another.
 #[test]
 fn jj_hunks_from_the_workspace_and_marked_rebase() {
-    if !Command::new("jj").arg("version").output().is_ok_and(|out| out.status.success()) {
-        return;
-    }
     let dir = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -1687,9 +1673,9 @@ fn jj_hunks_from_the_workspace_and_marked_rebase() {
     until(&mut rt, "focused Jujutsu file", |s| text(s).contains("C-SPC selects lines") && text(s).contains("+TWO"));
     keys(&mut rt, "n s");
     let menu = pane_named(&rt.snapshot(), "*vc-menu*").unwrap();
-    assert!(menu.contains("Hunk at point · c.txt") && menu.contains("Move into parent"), "{menu}");
+    assert!(menu.contains("Hunk at point · c.txt") && menu.contains("jj squash -f"), "{menu}");
     keys(&mut rt, "s");
-    until(&mut rt, "hunk squashed", |s| s.echo.starts_with("Recorded Jujutsu operation"));
+    until(&mut rt, "hunk squashed", |s| s.echo.starts_with("jj "));
     assert_eq!(show("@-"), lines(&[(2, "TWO")]));
     keys(&mut rt, "q q");
     until(&mut rt, "refreshed graph", |s| text(s).contains("+TWENTY-EIGHT") && !text(s).contains("+TWO"));
@@ -1698,7 +1684,7 @@ fn jj_hunks_from_the_workspace_and_marked_rebase() {
     keys(&mut rt, "R");
     until(&mut rt, "restore question", |s| s.echo.ends_with("(y or n) "));
     keys(&mut rt, "y");
-    until(&mut rt, "hunk restored", |s| s.echo.starts_with("Recorded Jujutsu operation") && !text(s).contains("+TWENTY-EIGHT"));
+    until(&mut rt, "hunk restored", |s| s.echo.starts_with("jj ") && !text(s).contains("+TWENTY-EIGHT"));
     assert_eq!(show("@"), lines(&[(2, "TWO"), (15, "FIFTEEN")]));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), lines(&[(2, "TWO"), (15, "FIFTEEN")]));
     goto(&mut rt, "+FIFTEEN", 0);
@@ -1735,8 +1721,8 @@ fn jj_hunks_from_the_workspace_and_marked_rebase() {
     keys(&mut rt, "m");
     until(&mut rt, "marked", |s| s.echo.starts_with("1 marked"));
     goto(&mut rt, "Right  ", 0);
-    keys(&mut rt, "r m");
-    until(&mut rt, "rebased", |s| s.echo.starts_with("Recorded Jujutsu operation"));
+    keys(&mut rt, "r RET");
+    until(&mut rt, "rebased", |s| s.echo.starts_with("jj "));
     assert_eq!(jj(&["--ignore-working-copy", "log", "--no-graph", "-r", "description(exact:\"Left\n\")-", "-T", "description"]), "Right\n");
 }
 

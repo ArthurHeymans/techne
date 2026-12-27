@@ -94,6 +94,7 @@
               typos      # spelling (_typos.toml)
               emacs-nox  # the Emacs client's tests (editors/emacs/techne-test.el)
               ripgrep    # remote project search (lisp/editor/project-remote-search.scm)
+              jujutsu    # version control tests (packages/vc)
               bashInteractive fish zsh starship zoxide # M-x shell startup profiles
             ]);
             TECHNE_R7RS_TESTS = "${chibi-scheme}/tests/r7rs-tests.scm";
