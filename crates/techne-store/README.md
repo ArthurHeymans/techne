@@ -46,8 +46,9 @@ finished commit does **not** prove a write failed: use idempotent keys.
 - Query: 4096 rows / 40 MiB including estimated cell overhead, 128 columns.
   Exceeding limits errors, never silently truncates. Page in SQL.
 - Five-second SQLite progress budget, checked every 1000 VM instructions;
-  lock waits at most 250 ms. Cancellation is job-specific. These are not hard
-  deadlines on filesystem calls, commit or rollback.
+  waits for other connections' locks count towards it. Cancellation is
+  job-specific, and noticed within 250 ms while waiting for a lock. These are
+  not hard deadlines on filesystem calls, commit or rollback.
 - At most 32 connections, each with a serialized blocking worker. VM/editor
   tasks remain runnable. A host-owned runtime must provide enough blocking
   threads, stay alive, and outlive its database handles.

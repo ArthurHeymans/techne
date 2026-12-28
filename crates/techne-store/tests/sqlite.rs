@@ -131,6 +131,43 @@ fn persistence_constraints_and_multiple_statements() {
     );
 }
 
+/// A reader that takes longer than the busy timeout delays a write, which
+/// cannot commit meanwhile, and those who would read after that write: it
+/// fails neither.
+#[test]
+fn a_long_reader_delays_others_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("read.sqlite");
+    let mut s = Store::new();
+    s.eval(&format!(
+        r#"(define path {:?}) (define db (sqlite-open path)) (define other (sqlite-open path))
+           (sqlite-execute db "create table t (id integer)" '())
+           (sqlite-execute db "insert into t values (1)" '())"#,
+        path.to_str().unwrap()
+    ));
+    let reader = rusqlite::Connection::open(&path).unwrap();
+    reader.execute_batch("BEGIN; SELECT * FROM t").unwrap();
+    // The write is with its worker once this waits.
+    s.eval(
+        r#"(define write (spawn (lambda () (report (lambda () (sqlite-execute db "insert into t values (2)" '()))))))
+           (sleep 20)"#,
+    );
+    // From when it waits to commit, no one else may begin to read.
+    let probe = rusqlite::Connection::open(&path).unwrap();
+    probe.busy_timeout(Duration::ZERO).unwrap();
+    let start = Instant::now();
+    while probe.execute_batch("SELECT * FROM t").is_ok() {
+        assert!(start.elapsed() < Duration::from_secs(4), "the write does not wait to commit");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let reading = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1000));
+        reader.execute_batch("COMMIT").unwrap();
+    });
+    assert_eq!(s.eval(r#"(list (report (lambda () (sqlite-query other "select count(*) from t" '()))) (task-join write))"#), "(((2)) 1)");
+    reading.join().unwrap();
+}
+
 #[test]
 fn fts5_and_foreign_keys() {
     let mut s = Store::new();
