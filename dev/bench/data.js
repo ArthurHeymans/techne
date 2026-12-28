@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798466824953,
+  "lastUpdate": 1798466827021,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -89444,6 +89444,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 484062890,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 119321,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "9cff8690ee5206b30716775106c1faa867cf5e02",
+          "message": "Merge pull request #547 from ArthurHeymans/store/write-lock\n\nstore: wait for other connections' locks, up to the job's time limit",
+          "timestamp": "2026-12-28T15:00:43+01:00",
+          "tree_id": "fb1427a7fc4f3583db7fb3f2bdf74f25e34cfb02",
+          "url": "https://github.com/ArthurHeymans/techne/commit/9cff8690ee5206b30716775106c1faa867cf5e02"
+        },
+        "date": 1798466826912,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 560011709,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 484059122,
             "unit": "instructions"
           },
           {
