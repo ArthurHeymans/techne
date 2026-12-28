@@ -327,6 +327,17 @@ fn statement(c: &Connection, job: &Job) -> Result<Reply, String> {
     }
 }
 
+/// Run `sql`, which takes a lock, waiting for whoever holds it as long as
+/// `wanted`: longer than the busy timeout, if need be.
+fn when_unlocked(c: &Connection, sql: &str, wanted: impl Fn() -> bool) -> Result<(), String> {
+    loop {
+        match c.execute_batch(sql) {
+            Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) && wanted() => {}
+            done => return done.map_err(|e| e.to_string()),
+        }
+    }
+}
+
 fn perform(c: &mut Connection, job: &Job, closed: &Arc<AtomicBool>) -> Result<Reply, String> {
     if closed.load(Ordering::SeqCst) || job.cancel.load(Ordering::SeqCst) {
         return Err("sqlite: closed or cancelled".into());
@@ -339,10 +350,22 @@ fn perform(c: &mut Connection, job: &Job, closed: &Arc<AtomicBool>) -> Result<Re
         Some(move || cancel.load(Ordering::SeqCst) || progress_closed.load(Ordering::SeqCst) || Instant::now() >= deadline),
     )
     .map_err(|e| e.to_string())?;
+    let wanted =
+        || !closed.load(Ordering::SeqCst) && !job.cancel.load(Ordering::SeqCst) && !job.reply.is_closed() && Instant::now() < deadline;
     // The worker owns the transaction. rusqlite's hooks need mutable access
     // to the connection, so do not borrow it with a Transaction guard here.
     let result = (|| {
-        c.execute_batch("BEGIN").map_err(|e| e.to_string())?;
+        if job.query {
+            // Locked for reading here, not by the query: a write that waits
+            // to commit lets no one else begin to read.
+            c.execute_batch("BEGIN").map_err(|e| e.to_string())?;
+            when_unlocked(c, "SELECT 1 FROM sqlite_schema LIMIT 1", wanted)?;
+        } else {
+            // Locked for writing from its start. Begun as a reader, two
+            // writers would each wait for the other to stop reading, and
+            // SQLite refuses one at once rather than let it wait.
+            when_unlocked(c, "BEGIN IMMEDIATE", wanted)?;
+        }
         c.authorizer(Some(authorize)).map_err(|e| e.to_string())?;
         statement(c, job)
     })();
@@ -352,10 +375,11 @@ fn perform(c: &mut Connection, job: &Job, closed: &Arc<AtomicBool>) -> Result<Re
     let result = result.and_then(|reply| {
         authorizer.map_err(|e| e.to_string())?;
         progress.map_err(|e| e.to_string())?;
-        if closed.load(Ordering::SeqCst) || job.cancel.load(Ordering::SeqCst) || job.reply.is_closed() || Instant::now() >= deadline {
+        if !wanted() {
             return Err("sqlite: cancelled or timed out".into());
         }
-        c.execute_batch("COMMIT").map_err(|e| e.to_string())?;
+        // Once those reading are done.
+        when_unlocked(c, "COMMIT", wanted)?;
         Ok(reply)
     });
     if !c.is_autocommit() {
@@ -539,9 +563,10 @@ fn natives(vm: &mut Vm, io: Handle) {
         /// finite flonums, strings, bytevectors and #f (SQL NULL), at most 256
         /// values and 32 MiB. SQL is at most 64 KiB. Each statement is atomic;
         /// explicit transactions, ATTACH, extensions and most PRAGMAs are denied.
-        /// SQLite work has a five-second budget, lock waits 250 ms (not a hard
-        /// deadline on OS filesystem calls). Cancellation
-        /// rolls back unfinished work, but can race an already completed commit.
+        /// SQLite work has a five-second budget, waits for other connections'
+        /// locks included (not a hard deadline on OS filesystem calls).
+        /// Cancellation rolls back unfinished work, but can race an already
+        /// completed commit.
         "(sqlite-execute db sql params)";
         /// Query DB with one read-only SQL statement and bound PARAMS.
         /// Return a list of row lists: NULL is #f, blobs are bytevectors, and
