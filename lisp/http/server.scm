@@ -99,8 +99,7 @@
                 (raise condition)
                 (begin (on-error condition request) (k #f))))
           (lambda ()
-            (dynamic-wind
-             (lambda () #f)
+            (unwind-protect
              (lambda ()
                ((car stream)
                 (lambda (data)
@@ -132,7 +131,7 @@
                                     (begin (sleep (max left 1)) (loop))))))))
          (within (lambda (ms thunk)
                    (dynamic-wind (lambda () (set! deadline (+ (now-ms) ms))) thunk (lambda () (set! deadline #f))))))
-    (dynamic-wind (lambda () #f) (lambda () (f within)) (lambda () (task-cancel watchdog)))))
+    (unwind-protect (lambda () (f within)) (lambda () (task-cancel watchdog)))))
 
 (define (http-serve-connection connection handler #:on-error [on-error default-on-error] #:timeout [timeout 30000]
                                #:max-head [max-head 16384] #:max-body [max-body 1048576] #:stream-bodies [stream-bodies #f])
@@ -201,8 +200,7 @@ calls for its next bytes (the eof object at its end)."
       (channel-send slots #t)
       (let ((connection (tcp-accept listener)))
         (spawn (lambda ()
-                 (dynamic-wind
-                  (lambda () #f)
+                 (unwind-protect
                   (lambda ()
                     (call-with-socket connection
                                       (lambda (c)

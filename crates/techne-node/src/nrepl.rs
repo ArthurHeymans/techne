@@ -103,8 +103,7 @@ const LISP: &str = r#"
          (choices (make-channel 1))
          (id (%nrepl-debug-id key)))
     (hash-table-set! %nrepl-choices id choices)
-    (let ((choice (dynamic-wind
-                   (lambda () #f)
+    (let ((choice (unwind-protect
                    (lambda () (if (%nrepl-debug-open id c restarts trace) (channel-recv choices) 'abort))
                    (lambda () (%nrepl-forget id) (%nrepl-debug-close key id)))))
       (if (pair? choice)
@@ -126,8 +125,7 @@ const LISP: &str = r#"
          (id (%nrepl-debug-id 0))
          (module #f))
     (hash-table-set! %nrepl-choices id choices)
-    (let ((choice (dynamic-wind
-                   (lambda () #f)
+    (let ((choice (unwind-protect
                    (lambda ()
                      (set! module (%nrepl-debug-request-open id c restarts))
                      (if module (channel-recv choices) 'abort))

@@ -38,6 +38,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod continuations;
+use continuations::{Entering, Next};
 pub(crate) mod held;
 mod host;
 pub(crate) mod jit_stats;
@@ -64,7 +66,7 @@ use rustc_hash::FxHashMap;
 use crate::{
     api::Root,
     code::{CapSrc, Code, Op},
-    compiler::Compiler,
+    compiler::{self, Compiler},
     expand::Macro,
     heap::{self, CODE_SLOTS, Heap, Kind, LARGE_WORDS, Roots, code_slot, field, header, is_kind, len_of, set_field},
     num,
@@ -184,8 +186,8 @@ pub struct ErrorData {
     pub trace: Vec<String>,
     /// The raised Scheme object, if any (error objects, `raise`d values).
     pub(crate) payload: Option<Root>,
-    /// Escape to the `call/cc` with this id, carrying the value.
-    pub(crate) escape: Option<(i64, Root)>,
+    /// Escape to, or enter, a continuation, carrying the value.
+    pub(crate) escape: Option<(Target, Root)>,
     /// Handlers at or above this index of this world's were already
     /// consulted (set when the error leaves a dispatch level, so outer
     /// levels continue below it).
@@ -197,8 +199,19 @@ pub struct ErrorData {
     /// Resuming a saved transfer, whose trace already covers this dispatch
     /// level. The unwind trampoline must not add itself to that trace.
     unwinding: bool,
+    /// The stack or memory ran out: there may be no room above where it was
+    /// raised, for a handler or to keep a continuation.
+    exhausted: bool,
     /// What kind of failure, for `file-error?` and `read-error?`.
     pub kind: ErrorKind,
+}
+
+/// The continuation a transfer goes to.
+pub(crate) enum Target {
+    /// The `call/ec` with this id, still running.
+    Point(i64),
+    /// One of `call/cc` (`continuations`).
+    Reentrant(Root),
 }
 
 enum NativeCall {
@@ -229,6 +242,8 @@ pub enum ErrorKind {
     /// `exit` asked the host to end the program with this status. Handlers
     /// do not see it; it unwinds to the host.
     Exit(i32),
+    /// `emergency-exit`: the same, but `dynamic-wind` after thunks do not run.
+    EmergencyExit(i32),
     /// The execution was killed (`crate::stop`). Handlers do not see it, and
     /// `dynamic-wind` after thunks do not run.
     Killed,
@@ -260,6 +275,7 @@ impl Error {
             wait: None,
             tail_call: None,
             unwinding: false,
+            exhausted: false,
             kind: ErrorKind::General,
         }))
     }
@@ -267,6 +283,12 @@ impl Error {
     /// A violation (`ErrorKind::Violation`): a mistake in the program.
     pub fn violation(msg: impl Into<String>) -> Error {
         Error::new(msg).with_kind(ErrorKind::Violation)
+    }
+
+    /// The same, raised because the stack or memory ran out.
+    pub(crate) fn exhausting(mut self) -> Error {
+        self.exhausted = true;
+        self
     }
 
     /// Its parts, to move them out.
@@ -287,7 +309,7 @@ impl Error {
         if self.payload.as_ref().is_some_and(foreign) {
             self.0.payload = None;
         }
-        if self.escape.as_ref().is_some_and(|(_, r)| foreign(r)) {
+        if self.escape.as_ref().is_some_and(|(to, r)| foreign(r) || matches!(to, Target::Reentrant(k) if foreign(k))) {
             self.0.escape = None;
         }
         if self.tail_call.as_ref().is_some_and(|call| foreign(&call.procedure) || call.args.iter().any(foreign)) {
@@ -309,7 +331,7 @@ impl Error {
     /// The status of an `exit` request, which the host carries out.
     pub fn exit_code(&self) -> Option<i32> {
         match self.kind {
-            ErrorKind::Exit(code) => Some(code),
+            ErrorKind::Exit(code) | ErrorKind::EmergencyExit(code) => Some(code),
             _ => None,
         }
     }
@@ -331,7 +353,7 @@ impl Error {
 
     /// Whether it unwinds to the host, past every handler.
     fn reaches_host(&self) -> bool {
-        matches!(self.kind, ErrorKind::Exit(_) | ErrorKind::Killed | ErrorKind::Poisoned)
+        matches!(self.kind, ErrorKind::Exit(_) | ErrorKind::EmergencyExit(_) | ErrorKind::Killed | ErrorKind::Poisoned)
     }
 
     /// A copy for another consumer (e.g. every task joining a failed task).
@@ -363,7 +385,7 @@ pub(crate) struct Suspend {
 pub(crate) struct Stack {
     pub(crate) regs: Slots,
     frames: Vec<Frame>,
-    handlers: Vec<Handler>,
+    handlers: Vec<Installed>,
     pub(crate) stack_top: usize,
     /// Task-local dynamic state (parameters, output port, restarts).
     pub locals: FxHashMap<i64, Root>,
@@ -372,6 +394,8 @@ pub(crate) struct Stack {
     pub(crate) module: u32,
     /// The modules `enter_module` saved, to restore: GC roots.
     pub(crate) saved_modules: Vec<u32>,
+    /// `Vm::captured`.
+    captured: Value,
 }
 
 impl Stack {
@@ -384,6 +408,7 @@ impl Stack {
             locals: FxHashMap::default(),
             module: USER_MODULE,
             saved_modules: Vec::new(),
+            captured: Value::FALSE,
         }
     }
 
@@ -548,6 +573,9 @@ pub struct NativeDoc {
 pub(crate) enum GlobalBinding {
     Var(u32),
     Macro(Rc<Macro>),
+    /// Syntax with no definition in a module (`compiler::syntax_binding`), under
+    /// the name an import or export gave it: its own is visible everywhere.
+    Syntax(u32),
 }
 
 /// Host OS reading policy for a world (`Vm::confine_reading`,
@@ -800,6 +828,8 @@ struct Frame {
     top: u32,
     /// Entered an ordinary callee, rather than an error-handler trampoline.
     trace_call: bool,
+    /// Copied by a continuation (`Vm::captured`): it has not run since.
+    sealed: bool,
 }
 
 impl Frame {
@@ -810,20 +840,48 @@ impl Frame {
     }
 }
 
+/// An entry of the handler stack.
+#[derive(Clone)]
+struct Installed {
+    /// Its identity, never reused: a continuation entered again puts back
+    /// the same entries, and tells them from others that look alike.
+    id: i64,
+    handler: Handler,
+}
+
+impl std::ops::Deref for Installed {
+    type Target = Handler;
+    fn deref(&self) -> &Handler {
+        &self.handler
+    }
+}
+
 /// An installed exception handler.
 #[derive(Clone)]
 enum Handler {
     /// `guard`: unwind to `target` in the frame that installed it.
     Guard { frames_len: usize, code: *const Code, bp: usize, target: u32, dst: u16 },
-    /// `with-exception-handler`: call the procedure at the raise point.
-    Proc { handler: Root },
-    /// `call/cc` escape point.
-    Escape { id: i64, frames_len: usize, code: *const Code, bp: usize, target: u32, dst: u16 },
-    /// `dynamic-wind`: run `after` when unwinding past this point.
-    Wind { after: Root },
-    /// An after-thunk is running. Its normal return resumes this owned,
+    /// `with-exception-handler`: call the procedure at the raise point. That
+    /// of a `guard`, which only leaves to the guard, has a register of the
+    /// frame that installed it (`Vm::unwound`): where the stack or memory ran
+    /// out, it is called there, once unwound.
+    Proc { handler: Root, guard: Option<usize> },
+    /// The escape point of the `call/ec` numbered `point`.
+    Escape { point: i64, frames_len: usize, code: *const Code, bp: usize, target: u32, dst: u16 },
+    /// `dynamic-wind`: its thunks, a vector. The second runs when unwinding
+    /// past this point, the first when a continuation from within is
+    /// entered; #f for an `unwind-protect`, which cannot be. `frames_len` is
+    /// how many frames there were (for an interpreted caller), `reg` a
+    /// register of the frame that installed it (`Vm::unwound`).
+    Wind { thunks: Root, frames_len: usize, reg: usize },
+    /// An after-thunk is running, for an unwinding or (none pending) after an
+    /// `unwind-protect` returned. Its normal return resumes this owned,
     /// rooted transfer; an error/escape unwinding past it drops it instead.
     Unwind { pending: Rc<RefCell<Option<Error>>> },
+    /// The before thunk of the next wind of continuation `k` is running,
+    /// called by the VM's helper over `frames_len` frames: only its return
+    /// there enters the wind, and goes on to give `k` the value.
+    Enter { k: Root, value: Root, frames_len: usize },
     /// A handler procedure is running: entries from `lo` up to this one
     /// are hidden from what it raises (escape points and winds there stay
     /// live). Pushed when it is called, popped when it returns, and with
@@ -837,9 +895,21 @@ pub(crate) struct Forms {
     module: u32,
     forms: RefCell<VecDeque<(Sexp, u32)>>,
     library: bool,
+    leading: RefCell<Leading>,
     /// Let go of once the forms are done (`Vm::finish_forms`), or else
     /// when the collector finds them unreachable. Includes may add files.
     holds: RefCell<Vec<Hold>>,
+}
+
+/// Whether a text is still at what it starts with, imports and what may
+/// stand for them: they may rename `define`, so what the text defines is not
+/// known and not declared yet (`Vm::settle_forms`).
+#[derive(Default)]
+struct Leading {
+    over: bool,
+    /// What the forms before the next import define, once asked for: kept,
+    /// not to look through them all for each.
+    defined: Option<rustc_hash::FxHashSet<u32>>,
 }
 
 /// Keeps a source file registered and a module alive (`Vm::held_files`,
@@ -862,6 +932,11 @@ impl Drop for Hold {
 struct Raised {
     /// The condition.
     payload: Root,
+    at: Rc<RaisedAt>,
+}
+
+/// Where it was raised.
+struct RaisedAt {
     /// Its error's trace when the handler was called: what the error keeps
     /// if the handler raises the same condition again.
     origin: Vec<String>,
@@ -870,6 +945,8 @@ struct Raised {
     /// How many frames the raising stack had: those of the handler are
     /// above them.
     frames_len: usize,
+    /// The stack was unwound before the handler was called (`Handler::Proc`).
+    unwound: bool,
 }
 
 /// What `catch` found for an error.
@@ -880,9 +957,15 @@ enum Caught {
     /// calls `%handle-raise` (`Vm::call_handler`).
     Handle(HandlerCall),
     After {
-        after: Root,
+        after: After,
         pending: Error,
     },
+}
+
+/// An after thunk to call, and a register of the frame of its wind.
+pub(crate) struct After {
+    thunk: Root,
+    reg: usize,
 }
 
 struct HandlerCall {
@@ -890,6 +973,8 @@ struct HandlerCall {
     /// The handler's index in the handler stack.
     index: usize,
     raised: Rc<Raised>,
+    /// Unwind to the frame of this register first.
+    unwind_to: Option<usize>,
 }
 
 /// Where unwinding resumes: a guard's handler or an escape point.
@@ -919,8 +1004,12 @@ pub enum SpecialObj {
     UnwindAfter = 8,
     InputForms = 9,
     InputCall = 10,
+    /// The type of `call/cc`'s continuations (`continuations`).
+    ReentrantRtd = 11,
+    /// A closed VM helper: call a before-thunk, then go on entering.
+    EnterWind = 12,
 }
-const SPECIALS: usize = 11;
+const SPECIALS: usize = 13;
 
 /// Whether compiled code runs small functions inline (`TECHNE_JIT_INLINE=0`
 /// turns it off).
@@ -964,7 +1053,11 @@ pub struct Vm {
     /// `globals()` and their `_mut` versions lend them as slices.
     pub(crate) regs: Slots,
     frames: Vec<Frame>,
-    handlers: Vec<Handler>,
+    handlers: Vec<Installed>,
+    /// The innermost segment `call/cc` copied of the running stack, or #f.
+    captured: Value,
+    /// The dispatch levels running, the outermost first.
+    levels: Vec<continuations::Level>,
     pub(crate) globals: Slots,
     /// How often `regs` and `globals` moved (`Slots`).
     pub(crate) moves: Moves,
@@ -1243,13 +1336,14 @@ struct VmRoots<'a> {
     specials: &'a mut [Value],
     roots: &'a mut Vec<Weak<crate::api::RootCell>>,
     tasks: &'a mut [crate::tasks::Task],
+    captured: &'a mut Value,
     scopes: &'a mut [Option<scopes::Scope>],
 }
 
 impl Stack {
     /// The codes its frames and handlers run in.
     fn codes(&self) -> impl Iterator<Item = *const Code> + '_ {
-        self.frames.iter().map(|f| f.code).chain(self.handlers.iter().filter_map(Handler::code))
+        self.frames.iter().map(|f| f.code).chain(self.handlers.iter().filter_map(|h| h.code()))
     }
 }
 
@@ -1257,7 +1351,7 @@ impl Handler {
     fn code(&self) -> Option<*const Code> {
         match self {
             Handler::Guard { code, .. } | Handler::Escape { code, .. } => Some(*code),
-            Handler::Proc { .. } | Handler::Wind { .. } | Handler::Mask { .. } | Handler::Unwind { .. } => None,
+            Handler::Proc { .. } | Handler::Wind { .. } | Handler::Mask { .. } | Handler::Unwind { .. } | Handler::Enter { .. } => None,
         }
     }
 }
@@ -1267,6 +1361,7 @@ impl Handler {
 enum RootSlot {
     TaskHandle(usize),
     TaskReg(usize, usize),
+    Captured,
     Scope(usize),
     Reg(usize),
     Global(usize),
@@ -1281,6 +1376,7 @@ impl std::fmt::Display for RootSlot {
         match *self {
             RootSlot::TaskHandle(t) => write!(f, "the object of task {t}"),
             RootSlot::TaskReg(t, i) => write!(f, "register {i} of task {t}'s stack"),
+            RootSlot::Captured => write!(f, "the frames a continuation copied"),
             RootSlot::Scope(s) => write!(f, "a value of scope {s}"),
             RootSlot::Reg(i) => write!(f, "register {i} of the running stack"),
             RootSlot::Global(g) => write!(f, "global {g}"),
@@ -1302,7 +1398,9 @@ impl VmRoots<'_> {
             f(RootSlot::TaskHandle(i), &mut t.handle);
             let top = t.stack.stack_top.min(t.stack.regs.len());
             t.stack.regs[..top].iter_mut().enumerate().for_each(|(r, v)| f(RootSlot::TaskReg(i, r), v));
+            f(RootSlot::Captured, &mut t.stack.captured);
         }
+        f(RootSlot::Captured, self.captured);
         for (i, s) in self.scopes.iter_mut().enumerate() {
             if let Some(s) = s {
                 s.visit(&mut |v| f(RootSlot::Scope(i), v));
@@ -1405,6 +1503,7 @@ impl Roots for VmRoots<'_> {
             let imported = self.modules[i as usize].imports.values().flat_map(|b| match b {
                 GlobalBinding::Var(g) => vec![global_module[*g as usize]],
                 GlobalBinding::Macro(mac) => std::iter::once(mac.module).chain(mac.modules.iter().copied()).collect(),
+                GlobalBinding::Syntax(_) => Vec::new(),
             });
             imported.chain(defined.get(&i).into_iter().flatten().copied()).collect()
         };
@@ -1593,6 +1692,11 @@ impl Vm {
         vm.new_module("user", None);
         vm.specials[SpecialObj::ErrorRtd as usize] = vm.make_rtd("error", &["message", "irritants", "kind"]);
         vm.specials[SpecialObj::ContinuationRtd as usize] = vm.make_rtd("continuation", &["id"]);
+        let opaque = vm.make_rtd("continuation", &[]);
+        // No list of names, not even an empty one: its fields are the stack,
+        // which nothing shows (`builtins::children`, `record-fields`).
+        unsafe { set_field(opaque.as_ptr(), 1, Value::FALSE) };
+        vm.specials[SpecialObj::ReentrantRtd as usize] = opaque;
         vm.specials[SpecialObj::ValuesRtd as usize] = vm.make_rtd("values", &[]);
         vm.specials[SpecialObj::TaskRtd as usize] = vm.make_rtd("task", crate::tasks::TASK_FIELDS);
         vm.specials[SpecialObj::ChannelRtd as usize] = vm.make_rtd("channel", &["slot", "generation"]);
@@ -1627,6 +1731,8 @@ impl Vm {
             regs: Slots::filled_in(Value::VOID, INITIAL_REGS, budget.clone()).expect("initial registers for the world"),
             frames: Vec::with_capacity(1024),
             handlers: Vec::new(),
+            captured: Value::FALSE,
+            levels: Vec::new(),
             globals: Slots::new_in(budget),
             moves: Moves::default(),
             global_rooted: Vec::with_capacity(1280),
@@ -1872,6 +1978,19 @@ impl Vm {
             .cloned()
     }
 
+    /// The own name of the syntax `sym` is in `module`, whatever an import
+    /// calls it; the name itself if nothing defines it, and none if a
+    /// variable or a macro does.
+    pub(crate) fn keyword(&self, module: u32, sym: u32) -> Option<u32> {
+        match self.lookup_global(module, sym) {
+            Some(GlobalBinding::Syntax(own)) => Some(own),
+            None => Some(sym),
+            // Only referred to so far.
+            Some(GlobalBinding::Var(g)) if !self.user_defined[g as usize] && self.globals[g as usize] == Value::UNDEFINED => Some(sym),
+            Some(GlobalBinding::Var(_) | GlobalBinding::Macro(_)) => None,
+        }
+    }
+
     fn new_global(&mut self, module: u32, sym: u32) -> u32 {
         let rooted = self.modules[module as usize].is_live();
         let g = match self.free_globals.pop() {
@@ -2047,6 +2166,11 @@ impl Vm {
         n.doc = Some(doc);
     }
 
+    /// The name of `g` if it is of the root module.
+    pub(crate) fn root_name(&self, g: u32) -> Option<u32> {
+        (self.global_module[g as usize] == ROOT_MODULE).then(|| self.global_names[g as usize])
+    }
+
     /// True if calls to global `g` may compile to an inline instruction.
     pub fn inlinable(&self, g: u32) -> bool {
         !self.user_defined[g as usize] && self.global_module[g as usize] == ROOT_MODULE
@@ -2073,7 +2197,7 @@ impl Vm {
         let _world = self.cage_entry();
         match self.lookup_global(module, reader::intern(name))? {
             GlobalBinding::Var(g) => Some(self.globals[g as usize]).filter(|v| *v != Value::UNDEFINED),
-            GlobalBinding::Macro(_) => None,
+            GlobalBinding::Macro(_) | GlobalBinding::Syntax(_) => None,
         }
     }
 
@@ -2673,6 +2797,31 @@ impl Vm {
         base.join(spec).canonicalize().map_err(|e| Error::new(e.to_string()))
     }
 
+    /// The special form `form` is, by whatever name an import gave it, if
+    /// source preparation handles it.
+    fn preparation(&self, module: u32, form: &Sexp) -> Option<&'static str> {
+        let head = form.list()?.first()?.sym()?;
+        let name = reader::special_form(self.keyword(module, reader::strip(head))?)?;
+        matches!(name, "begin" | "cond-expand" | "include" | "include-ci" | "define-library" | "import" | "require").then_some(name)
+    }
+
+    /// The top-level forms, each with its file, that `form` stands for in its
+    /// place: those of a `begin`, a `cond-expand` or an included file.
+    fn splice(&mut self, module: u32, form: &Sexp, file: u32) -> Result<Option<Vec<(Sexp, u32)>>, Error> {
+        let Some(head) = self.preparation(module, form) else { return Ok(None) };
+        let specs = &form.list().expect("a preparation form")[1..];
+        let dir = self.form_source_dir(file);
+        Ok(Some(match head {
+            "begin" => specs.iter().cloned().map(|f| (f, file)).collect(),
+            "cond-expand" => self.cond_expand_for(module, Some(file), specs, &dir)?.into_iter().map(|f| (f, file)).collect(),
+            "include" | "include-ci" => {
+                let read = self.include(specs, &dir, head == "include-ci")?;
+                read.into_iter().flat_map(|(fs, file)| fs.into_iter().map(move |f| (f, file))).collect()
+            }
+            _ => return Ok(None),
+        }))
+    }
+
     /// Prepare the next top-level form for the Scheme forms loop. Source
     /// splices join the queue; required modules and library declarations
     /// return another queue to evaluate first. Only after dependencies ran
@@ -2682,38 +2831,31 @@ impl Vm {
     pub(crate) fn next_required(&mut self, forms: &Forms) -> Result<Option<Forms>, Error> {
         // Splicing top-level source is distinct from lexical include:
         // these forms must compile only after the preceding forms ran.
-        let (head, req_file, specs) = loop {
+        let (req_file, specs) = loop {
+            self.settle_forms(forms);
             let (form, file, head) = {
                 let queue = forms.forms.borrow();
                 let Some((form, file)) = queue.front() else { return Ok(None) };
-                let Some([Sexp::Sym(head), ..]) = form.list() else { return Ok(None) };
-                // Source preparation recognizes only literal special forms.
-                // Inspect the fixed syntax id before copying a large body or
-                // consulting bindings for an ordinary definition/call.
-                let Some(name @ ("begin" | "cond-expand" | "include" | "include-ci" | "define-library" | "import" | "require")) =
-                    reader::special_form(*head)
-                else {
-                    return Ok(None);
-                };
-                if self.lookup_global(forms.module, *head).is_some() {
-                    return Ok(None);
-                }
-                (form.clone(), *file, name)
+                let Some(head) = self.preparation(forms.module, form) else { return Ok(None) };
+                (form.clone(), *file, head)
             };
-            let specs = &form.list().expect("a preparation form")[1..];
-            let dir = self.form_source_dir(file);
-            let spliced = match head {
-                "begin" => Some(specs.iter().cloned().map(|f| (f, file)).collect::<Vec<_>>()),
-                "cond-expand" => {
-                    Some(self.cond_expand_for(forms.module, Some(file), specs, &dir)?.into_iter().map(|f| (f, file)).collect())
+            if let Some(spliced) = self.pinning(|vm| {
+                let spliced = vm.splice(forms.module, &form, file)?;
+                vm.hold_form_files(forms, spliced.as_deref().unwrap_or(&[]));
+                Ok::<_, Error>(spliced)
+            })? {
+                self.note_spliced(forms, &spliced);
+                let mut queue = forms.forms.borrow_mut();
+                queue.pop_front();
+                for item in spliced.into_iter().rev() {
+                    queue.push_front(item);
                 }
-                "include" | "include-ci" => Some(self.pinning(|vm| {
-                    let read = vm.include(specs, &dir, &*head == "include-ci")?;
-                    let read: Vec<_> = read.into_iter().flat_map(|(fs, file)| fs.into_iter().map(move |f| (f, file))).collect();
-                    vm.hold_form_files(forms, &read);
-                    Ok::<_, Error>(read)
-                })?),
+                continue;
+            }
+            let specs = &form.list().expect("a preparation form")[1..];
+            match head {
                 "define-library" => {
+                    let dir = self.form_source_dir(file);
                     let library = self.pinning(|vm| vm.library_forms(form.list().unwrap(), forms.module, file, &dir))?;
                     forms.forms.borrow_mut().pop_front();
                     return Ok(Some(library));
@@ -2722,21 +2864,9 @@ impl Vm {
                     let dir = self.import_dir(file);
                     return self.pinning(|vm| vm.next_imported(forms.module, Some(file), specs, &dir));
                 }
-                "require" => break (head, file, specs.to_vec()),
-                _ => return Ok(None),
-            };
-            if let Some(spliced) = spliced {
-                for (form, _) in &spliced {
-                    predeclare(self, forms.module, form);
-                }
-                let mut queue = forms.forms.borrow_mut();
-                queue.pop_front();
-                for item in spliced.into_iter().rev() {
-                    queue.push_front(item);
-                }
+                _ => break (file, specs.to_vec()),
             }
         };
-        debug_assert_eq!(head, "require");
         if self.check_loading().is_err() {
             return Ok(None);
         }
@@ -2939,12 +3069,11 @@ impl Vm {
         *self.held_files.entry(file).or_default() += 1;
         *self.held_modules.entry(module).or_default() += 1;
         let hold = Hold { file, module, unheld: self.unheld_files.clone() };
-        let forms = Forms { module, forms: RefCell::new(VecDeque::new()), library, holds: RefCell::new(vec![hold]) };
+        let forms =
+            Forms { module, forms: RefCell::new(VecDeque::new()), library, leading: RefCell::default(), holds: RefCell::new(vec![hold]) };
         self.hold_form_files(&forms, &read);
-        for (form, _) in &read {
-            predeclare(self, module, form);
-        }
         *forms.forms.borrow_mut() = read.into();
+        self.settle_forms(&forms);
         forms
     }
 
@@ -3281,6 +3410,10 @@ impl Vm {
     /// reads the forward reference: evaluated again, it sees the import.
     pub(crate) fn add_imports(&mut self, module: u32, bindings: impl IntoIterator<Item = (u32, GlobalBinding)>) {
         for (name, binding) in bindings {
+            // Syntax is visible by its own name without an import.
+            if matches!(binding, GlobalBinding::Syntax(own) if own == name) {
+                continue;
+            }
             if let Some(&GlobalBinding::Var(g)) = self.bindings.get(&(module, name))
                 && !self.user_defined[g as usize]
                 && self.globals[g as usize] == Value::UNDEFINED
@@ -3301,7 +3434,7 @@ impl Vm {
             .into_iter()
             .map(|(inside, outside)| {
                 // Its own definitions, or what it imported (re-exports).
-                let binding = self.lookup_global(m, inside);
+                let binding = self.lookup_global(m, inside).or_else(|| compiler::syntax_binding(inside));
                 binding.map(|b| (outside, b)).ok_or_else(|| Error::new(format!("{what} provides undefined {}", symbol_name(inside))))
             })
             .collect()
@@ -3324,6 +3457,7 @@ impl Vm {
             .iter()
             .filter_map(Op::global)
             .map(|g| self.global_module[g as usize])
+            .chain(code.evaluated_in)
             .filter(|&m| m > USER_MODULE && (m as usize) < self.modules.len())
             .collect();
         uses.sort_unstable();
@@ -3831,6 +3965,8 @@ impl Vm {
         let started = std::time::Instant::now();
         let _charged = self.account.enter();
         let _cage = crate::alloc::enter_cage(self.heap.cage(), &self.symbols);
+        // Copies of frames that returned are not kept by the stack.
+        self.trim_captured();
         let cycles = self.heap.stats.full;
         // What forms collected before let go of is no root now: their
         // modules (a package generation's, say) may go in this collection.
@@ -3874,10 +4010,12 @@ impl Vm {
             roots,
             stack_top,
             tasks,
+            captured,
             scopes,
             ..
         } = self;
         let mut r = VmRoots {
+            captured,
             regs: &mut regs[..*stack_top],
             globals,
             global_rooted,
@@ -3947,7 +4085,7 @@ impl Vm {
     /// The codes running or about to: frames and handlers of every stack,
     /// suspended tasks, native frames handed over, compilations.
     fn running_codes(&self) -> Vec<*const Code> {
-        let main = self.frames.iter().map(|f| f.code).chain(self.handlers.iter().filter_map(Handler::code));
+        let main = self.frames.iter().map(|f| f.code).chain(self.handlers.iter().filter_map(|h| h.code()));
         let tasks = self.tasks.iter().flat_map(|t| t.stack.codes().chain(t.resume.as_ref().map(|s| s.code)));
         let compiling = self.compiling.iter().map(|&i| self.code(i) as *const Code);
         main.chain(tasks).chain(self.jit_unwind.iter().map(|f| f.code)).chain(compiling).filter(|c| !c.is_null()).collect()
@@ -4161,7 +4299,7 @@ impl Vm {
         self.scratch.truncate(mark);
         let rtd = self.special(SpecialObj::ErrorRtd);
         let kind = match kind {
-            ErrorKind::General | ErrorKind::Exit(_) | ErrorKind::Killed | ErrorKind::Poisoned => Value::FALSE,
+            ErrorKind::General | ErrorKind::Exit(_) | ErrorKind::EmergencyExit(_) | ErrorKind::Killed | ErrorKind::Poisoned => Value::FALSE,
             ErrorKind::File => Value::symbol(reader::intern("file")),
             ErrorKind::Read => Value::symbol(reader::intern("read")),
             ErrorKind::Violation => Value::symbol(reader::intern("violation")),
@@ -4378,11 +4516,24 @@ impl Vm {
         });
         let forms = forms.map_err(|e| meter.error(self).unwrap_or(e))?;
         // Definitions anywhere in the file shadow imports/root for the whole file.
-        for f in &forms {
-            predeclare(self, module, f);
-        }
+        // Once the imports it starts with are made, that is: they may rename
+        // `define`.
+        let mut forms: VecDeque<(Sexp, u32)> = forms.into_iter().map(|f| (f, file)).collect();
+        let mut leading = Leading::default();
         let mut last = Value::VOID;
-        for form in &forms {
+        loop {
+            if !leading.over && !self.leads(module, forms.iter().map(|(f, _)| f), &mut leading.defined) {
+                leading.over = true;
+                forms.iter().for_each(|(f, _)| predeclare(self, module, f));
+            }
+            let Some((form, file)) = forms.pop_front() else { break };
+            if !leading.over
+                && let Some(spliced) = self.splice(module, &form, file)?
+            {
+                self.note_leading(module, &spliced, &mut leading.defined);
+                spliced.into_iter().rev().for_each(|f| forms.push_front(f));
+                continue;
+            }
             // Codes go only in a full collection, which forms that allocate
             // nothing never come to (`code_trigger`): between forms, which
             // may collect as they run, nothing is held but what is rooted.
@@ -4390,7 +4541,7 @@ impl Vm {
                 self.collect_raw();
             }
             let compiling = self.compiling.len();
-            let result = Compiler::new(self, module, file).compile_toplevel(form).and_then(|code| {
+            let result = Compiler::new(self, module, file).compile_toplevel(&form).and_then(|code| {
                 if dump_code() {
                     self.dump_from(code);
                 }
@@ -4509,7 +4660,13 @@ impl Vm {
         })?;
         *self.held_modules.entry(module).or_default() += 1;
         let hold = Hold { file, module, unheld: self.unheld_files.clone() };
-        let forms = Forms { module, forms: RefCell::new(VecDeque::new()), library: false, holds: RefCell::new(vec![hold]) };
+        let forms = Forms {
+            module,
+            forms: RefCell::new(VecDeque::new()),
+            library: false,
+            leading: RefCell::default(),
+            holds: RefCell::new(vec![hold]),
+        };
         let meter = meter::Meter::new(self);
         let read = reader::read_metered(source, false, &meter).map_err(|e| match e.pos {
             Some(pos) => {
@@ -4519,10 +4676,8 @@ impl Vm {
             None => Error::new(format!("{name}: {}", e.message)),
         });
         let read = read.map_err(|e| meter.error(self).unwrap_or(e))?;
-        for f in &read {
-            predeclare(self, module, f);
-        }
         *forms.forms.borrow_mut() = read.into_iter().map(|f| (f, file)).collect();
+        self.settle_forms(&forms);
         Ok(forms)
     }
 
@@ -4562,11 +4717,98 @@ impl Vm {
         if self.codes_due {
             self.collect_raw();
         }
+        self.settle_forms(forms);
         let Some((form, file)) = forms.forms.borrow_mut().pop_front() else {
             self.finish_forms(forms);
             return Ok(None);
         };
         self.compile_thunk(forms.module, file, &form).map(Some)
+    }
+
+    /// The module `f`, a top-level form's closure, is evaluated in; the
+    /// closure keeps it.
+    pub(crate) fn evaluated_in(&self, f: Value) -> Option<u32> {
+        unsafe { (*self.closure_code(f)).evaluated_in }
+    }
+
+    /// A closure of `code`, which captures nothing: it keeps its code.
+    fn closure_of(&mut self, code: u32) -> Value {
+        let p = self.alloc(2);
+        unsafe {
+            *p = header(Kind::Closure, 1, 0);
+            set_field(p, 0, Value::int_unchecked(code as i64));
+        }
+        Value::ptr(p)
+    }
+
+    /// Whether a text of these `forms` may go on with its imports after the
+    /// first: it is one, or a library they may import, or stands for others,
+    /// and the text does not define what it is headed by. That is told up to
+    /// the next import, which may change what `define` is.
+    fn leads<'a>(&self, module: u32, mut forms: impl Iterator<Item = &'a Sexp>, defined: &mut Option<rustc_hash::FxHashSet<u32>>) -> bool {
+        let Some(form) = forms.next() else { return false };
+        match self.preparation(module, form) {
+            None | Some("require") => return false,
+            Some(_) if self.imports(module, form) => {
+                *defined = None;
+                return true;
+            }
+            Some(_) => {}
+        }
+        let defined = defined.get_or_insert_with(|| {
+            let mut names = Default::default();
+            let before = std::iter::once(form).chain(forms).take_while(|f| !self.imports(module, f));
+            before.for_each(|f| defined_by(self, module, f, &mut |name| _ = rustc_hash::FxHashSet::insert(&mut names, name)));
+            names
+        });
+        form.list().and_then(|l| l[0].sym()).is_none_or(|head| !defined.contains(&reader::strip(head)))
+    }
+
+    /// Whether `form` is an import, or its text holds one it may stand for.
+    fn imports(&self, module: u32, form: &Sexp) -> bool {
+        let any = |forms: &[Sexp]| crate::nested(|| forms.iter().any(|f| self.imports(module, f)));
+        let rest = || &form.list().expect("a preparation form")[1..];
+        match self.preparation(module, form) {
+            Some("import") => true,
+            Some("begin") => any(rest()),
+            Some("cond-expand") => rest().iter().filter_map(Sexp::list).any(any),
+            _ => false,
+        }
+    }
+
+    /// Take note of forms that replace the first of a text still leading:
+    /// what they define, it does.
+    fn note_leading(&self, module: u32, spliced: &[(Sexp, u32)], defined: &mut Option<rustc_hash::FxHashSet<u32>>) {
+        if spliced.iter().any(|(f, _)| self.imports(module, f)) {
+            *defined = None;
+        } else if let Some(names) = defined {
+            spliced.iter().for_each(|(f, _)| defined_by(self, module, f, &mut |name| _ = names.insert(name)));
+        }
+    }
+
+    /// Declare what forms that replace the first of `forms` define, unless
+    /// that waits for imports: those the text starts with, or they do, as a
+    /// text of their own.
+    fn note_spliced(&mut self, forms: &Forms, spliced: &[(Sexp, u32)]) {
+        let module = forms.module;
+        let mut leading = forms.leading.borrow_mut();
+        if !leading.over {
+            self.note_leading(module, spliced, &mut leading.defined);
+        } else if spliced.iter().any(|(f, _)| self.imports(module, f)) && self.leads(module, spliced.iter().map(|(f, _)| f), &mut None) {
+            *leading = Leading::default();
+        } else {
+            spliced.iter().for_each(|(f, _)| predeclare(self, module, f));
+        }
+    }
+
+    /// Past what a text starts with, declare what it defines.
+    fn settle_forms(&mut self, forms: &Forms) {
+        let mut leading = forms.leading.borrow_mut();
+        let queue = forms.forms.borrow();
+        if !leading.over && !self.leads(forms.module, queue.iter().map(|(f, _)| f), &mut leading.defined) {
+            *leading = Leading { over: true, defined: None };
+            queue.iter().for_each(|(f, _)| predeclare(self, forms.module, f));
+        }
     }
 
     /// `form`, compiled in `module`, as a procedure of no arguments.
@@ -4581,14 +4823,8 @@ impl Vm {
                 // first closure entry, preserving the old direct evaluator's
                 // zero initial hotness; loop back-edges still warm normally.
                 vm.code(code).jit.hot.set(u32::MAX);
-                // A closure of a top-level code, which captures nothing; it
-                // keeps its code, and the code its file.
-                let p = vm.alloc(2);
-                unsafe {
-                    *p = header(Kind::Closure, 1, 0);
-                    set_field(p, 0, Value::int_unchecked(code as i64));
-                }
-                Ok(Value::ptr(p))
+                // It keeps its code, and the code its file.
+                Ok(vm.closure_of(code))
             })
         })
     }
@@ -4629,7 +4865,9 @@ impl Vm {
         let bp = self.stack_top + 1;
         let size = unsafe { (*code).frame_size } as usize;
         self.ensure_regs(bp + size)?;
-        self.regs[bp - 1] = Value::VOID;
+        // As any frame does, it has its closure below it: a continuation
+        // finds its code there.
+        self.regs[bp - 1] = self.closure_of(entry);
         self.regs[bp..bp + size].fill(Value::VOID);
         let result = unsafe { self.dispatch(code, bp) };
         self.stack_top = saved_top;
@@ -4672,14 +4910,60 @@ impl Vm {
         std::mem::swap(&mut self.locals, &mut other.locals);
         std::mem::swap(&mut self.current_module, &mut other.module);
         std::mem::swap(&mut self.saved_modules, &mut other.saved_modules);
+        std::mem::swap(&mut self.captured, &mut other.captured);
     }
 
-    pub(crate) fn push_wind(&mut self, after: Root) {
-        self.handlers.push(Handler::Wind { after });
+    /// Enter a `dynamic-wind` with `thunks`, a vector of its before and
+    /// after thunks.
+    pub(crate) fn push_wind(&mut self, thunks: Value, reg: usize) {
+        let thunks = self.root(thunks);
+        self.install(Handler::Wind { thunks, frames_len: self.frames.len(), reg });
     }
 
-    pub(crate) fn push_proc_handler(&mut self, handler: Root) {
-        self.handlers.push(Handler::Proc { handler });
+    /// The body of the innermost wind returned: its cleanup is called next,
+    /// which no continuation enters again.
+    pub(crate) fn begin_cleanup(&mut self) {
+        self.pop_handler();
+        self.install(Handler::Unwind { pending: Rc::new(RefCell::new(None)) });
+    }
+
+    /// Have `f` run as interpreted frames of its own, never compiled nor
+    /// inlined: it looks at the frames it is called in.
+    pub(crate) fn keep_frame(&mut self, f: Value) {
+        if is_kind(f, Kind::Closure) {
+            let code = unsafe { &*self.closure_code(f) };
+            code.jit.failed.set(true);
+            let _ = code.inline.set(None);
+        }
+    }
+
+    /// In a tail call of what `eval` evaluates in another module, make
+    /// `module` the one it is in instead: `%leave-module` goes back to the
+    /// one before both. `before` enters it for a continuation.
+    pub(crate) fn switch_module(&mut self, module: u32, before: Value) -> bool {
+        let Some(Handler::Wind { thunks, frames_len, reg }) = self.handlers.last().map(|h| &h.handler) else { return false };
+        let after = unsafe { field(thunks.get().as_ptr(), 1) };
+        let leaves = after.is_native() && &*self.natives[after.as_native()].name == "%leave-module";
+        if !leaves || self.frames.len() != frames_len + 1 {
+            return false;
+        }
+        let (frames_len, reg) = (*frames_len, *reg);
+        let thunks = self.make_vector_raw(&[before, after]);
+        let thunks = self.root(thunks);
+        self.handlers.pop();
+        self.install(Handler::Wind { thunks, frames_len, reg });
+        self.current_module = module;
+        true
+    }
+
+    /// Put `handler` on top of the handler stack.
+    fn install(&mut self, handler: Handler) {
+        let id = self.fresh_id();
+        self.handlers.push(Installed { id, handler });
+    }
+
+    pub(crate) fn push_proc_handler(&mut self, handler: Root, guard: Option<usize>) {
+        self.install(Handler::Proc { handler, guard });
     }
 
     /// Pop the innermost handler entry (end of a dynamic-wind body or a
@@ -4697,25 +4981,49 @@ impl Vm {
     /// Pop the innermost wind above this dispatch's boundary, and the
     /// entries already left above it. Outer handlers stay active while its
     /// after-thunk runs. A wind is removed before it can run, never twice.
-    fn next_wind(&mut self, keep: usize, pending: &mut Error, base_frames: usize) -> Option<Root> {
-        let i = self.handlers.get(keep..)?.iter().rposition(|h| matches!(h, Handler::Wind { .. }))? + keep;
+    fn next_wind(&mut self, keep: usize, pending: &mut Error, base_frames: usize) -> Option<After> {
+        let i = self.handlers.get(keep..)?.iter().rposition(|h| matches!(**h, Handler::Wind { .. }))? + keep;
         // A reraising handler's mask carries the original frame limit.
         // Save the trace before truncation drops that mask, on every path.
         self.trace_transfer(pending, base_frames);
         self.handlers.truncate(i + 1);
         match self.handlers.pop() {
-            Some(Handler::Wind { after }) => Some(after),
+            Some(Installed { handler: Handler::Wind { thunks, reg, .. }, .. }) => {
+                let thunk = self.root(unsafe { field(thunks.get().as_ptr(), 1) });
+                Some(After { thunk, reg })
+            }
             _ => unreachable!(),
         }
     }
 
+    /// Leave the frames above the one register `reg` is of, a call's argument
+    /// there: what an unwinding calls runs on that frame, where there is room
+    /// however deep it was raised. `at` is the frame running (code, pc, base);
+    /// the result is that frame's, where it made a call since.
+    ///
+    /// Frames called later from that one start at `reg` or above: they are
+    /// called from the scope `reg` was allocated in, or from one inside it.
+    fn unwound(&mut self, reg: usize, at: (*const Code, usize, usize), base_frames: usize) -> (*const Code, usize, usize) {
+        let below = self.frames[base_frames.min(self.frames.len())..].partition_point(|f| (f.bp as usize) < reg);
+        if at.2 < reg || below == 0 {
+            return at;
+        }
+        let i = base_frames + below - 1;
+        let f = self.frames[i];
+        self.stack_top = f.window(self.stack_top);
+        self.frames.truncate(i);
+        (f.code, f.pc as usize, f.bp as usize)
+    }
+
     pub(crate) fn resume_unwind(&mut self) -> Error {
-        let Some(i) = self.handlers.iter().rposition(|h| matches!(h, Handler::Unwind { .. })) else {
+        let Some(i) = self.handlers.iter().rposition(|h| matches!(**h, Handler::Unwind { .. })) else {
             return Error::new("no unwind to resume");
         };
         self.handlers.truncate(i + 1);
         match self.handlers.pop() {
-            Some(Handler::Unwind { pending }) => pending.borrow_mut().take().unwrap_or_else(|| Error::new("unwind already resumed")),
+            Some(Installed { handler: Handler::Unwind { pending }, .. }) => {
+                pending.borrow_mut().take().unwrap_or_else(|| Error::new("unwind already resumed"))
+            }
             _ => unreachable!(),
         }
     }
@@ -4757,7 +5065,8 @@ impl Vm {
             Some(Err(mut e)) => {
                 e.trace.extend(self.locations(code, pc.saturating_sub(1), false));
                 (code, pc, bp) = match unsafe { self.handle_error(e, code, pc, bp, 1, 0, self.task_handler_base()) } {
-                    Ok(next) => next,
+                    Ok(Next::Run(code, pc, bp)) => (code, pc, bp),
+                    Ok(Next::Done(v)) => return Ok(Exit::Done(v)),
                     Err(mut e) => {
                         e.unwinding = false;
                         return Err(e);
@@ -4870,6 +5179,7 @@ impl Vm {
             || is_kind(v, Kind::Closure)
             || Vm::applicable_proc(v).is_some()
             || (is_kind(v, Kind::Record) && unsafe { field(v.as_ptr(), 0) } == self.special(SpecialObj::ContinuationRtd))
+            || self.is_reentrant(v)
     }
 
     pub(crate) fn applicable_proc(f: Value) -> Option<Value> {
@@ -4892,10 +5202,10 @@ impl Vm {
 
     fn continuation_escape(&mut self, f: Value, base: usize, n: usize) -> Option<Error> {
         let rtd = self.special(SpecialObj::ContinuationRtd);
-        if !(is_kind(f, Kind::Record) && unsafe { field(f.as_ptr(), 0) } == rtd) {
+        let reentrant = self.is_reentrant(f);
+        if !reentrant && !(is_kind(f, Kind::Record) && unsafe { field(f.as_ptr(), 0) } == rtd) {
             return None;
         }
-        let id = unsafe { field(f.as_ptr(), 1) }.as_int();
         let value = if n == 1 {
             self.regs[base + 1]
         } else {
@@ -4903,10 +5213,16 @@ impl Vm {
             let vrtd = self.special(SpecialObj::ValuesRtd);
             self.make_record(vrtd, &args)
         };
+        // Read after what may have moved it.
+        let f = self.regs[base];
+        if reentrant {
+            return Some(self.transfer(f, value));
+        }
+        let id = unsafe { field(f.as_ptr(), 1) }.as_int();
         let mut e = Error::new("continuation invoked outside its dynamic extent");
         // Outside its extent nothing would catch the escape: an ordinary error.
-        if self.handlers.iter().any(|h| matches!(h, Handler::Escape { id: i, .. } if *i == id)) {
-            e.escape = Some((id, self.root(value)));
+        if self.handlers.iter().any(|h| matches!(**h, Handler::Escape { point, .. } if point == id)) {
+            e.escape = Some((Target::Point(id), self.root(value)));
         }
         Some(e)
     }
@@ -4962,9 +5278,9 @@ impl Vm {
             && p.get() == raised.payload.get()
         {
             if !e.unwinding {
-                e.trace = raised.origin.clone();
+                e.trace = raised.at.origin.clone();
             }
-            raised_in = Some(raised.frames_len);
+            raised_in = Some(raised.at.frames_len);
         }
         let searched = e.searched.filter(|&(w, _)| w == self.world).map(|(_, i)| i as usize);
         let mut idx = searched.unwrap_or(usize::MAX).min(self.handlers.len());
@@ -4973,15 +5289,17 @@ impl Vm {
                 idx -= 1;
                 continue;
             }
-            let h = self.handlers[idx - 1].clone();
+            let h = self.handlers[idx - 1].handler.clone();
             match h {
                 Handler::Wind { .. } => {}
                 // Nested dispatch levels start above their caller's registers, so
                 // a landing below this level's base frame belongs to an outer level.
                 Handler::Escape { bp, .. } | Handler::Guard { bp, .. } if bp < base_bp => break,
-                Handler::Escape { id, frames_len, code, bp, target, dst } => {
-                    if let Some((eid, value)) = &e.escape
-                        && *eid == id
+                // So does one unwound to where it was installed.
+                Handler::Proc { guard: Some(reg), .. } if e.exhausted && reg < base_bp => break,
+                Handler::Escape { point, frames_len, code, bp, target, dst } => {
+                    if let Some((Target::Point(eid), value)) = &e.escape
+                        && *eid == point
                     {
                         let value = value.clone();
                         e.searched = Some((self.world, idx as u32));
@@ -5001,23 +5319,31 @@ impl Vm {
                     self.handlers.truncate(idx - 1);
                     return Ok(Caught::Land(Landing { frames_len, code, bp, target, dst }, condition.get()));
                 }
-                Handler::Proc { handler } if e.escape.is_none() && !e.reaches_host() => {
+                Handler::Proc { handler, guard } if e.escape.is_none() && !e.reaches_host() => {
                     // Run at the raise point; raises inside go to outer handlers.
                     let condition = self.condition_of(&mut e);
                     let frames_len = raised_in.unwrap_or(self.frames.len()).min(self.frames.len());
-                    let trace: Vec<String> = e
-                        .trace
-                        .iter()
-                        .cloned()
-                        .chain(self.frames[..frames_len].iter().rev().flat_map(|f| self.frame_locations(f)))
-                        .take(33)
-                        .collect();
-                    let raised = Rc::new(Raised { payload: condition.clone(), origin: e.trace.clone(), trace, frames_len });
+                    let trace: Vec<String> = if e.unwinding {
+                        e.trace.clone()
+                    } else {
+                        let frames = self.frames[..frames_len].iter().rev().flat_map(|f| self.frame_locations(f));
+                        e.trace.iter().cloned().chain(frames).take(33).collect()
+                    };
+                    let unwind_to = guard.filter(|_| e.exhausted);
+                    let at = Rc::new(RaisedAt { origin: e.trace.clone(), trace, frames_len, unwound: unwind_to.is_some() });
+                    if unwind_to.is_some() {
+                        e.searched = Some((self.world, idx as u32));
+                        if let Some(after) = self.next_wind(idx, &mut e, base_frames) {
+                            return Ok(Caught::After { after, pending: e });
+                        }
+                        self.handlers.truncate(idx);
+                    }
+                    let raised = Rc::new(Raised { payload: condition.clone(), at });
                     // With or without the prelude, the raising frame
                     // calls it, so a handler in a task can wait.
-                    return Ok(Caught::Handle(HandlerCall { handler, index: idx - 1, raised }));
+                    return Ok(Caught::Handle(HandlerCall { handler, index: idx - 1, raised, unwind_to }));
                 }
-                Handler::Guard { .. } | Handler::Proc { .. } | Handler::Mask { .. } | Handler::Unwind { .. } => {}
+                Handler::Guard { .. } | Handler::Proc { .. } | Handler::Mask { .. } | Handler::Unwind { .. } | Handler::Enter { .. } => {}
             }
             idx -= 1;
         }
@@ -5032,22 +5358,47 @@ impl Vm {
     unsafe fn handle_error(
         &mut self,
         mut e: Error,
-        code: *const Code,
-        pc: usize,
-        bp: usize,
+        mut code: *const Code,
+        mut pc: usize,
+        mut bp: usize,
         base_bp: usize,
         base_frames: usize,
         base_handlers: usize,
-    ) -> Result<(*const Code, usize, usize), Error> {
+    ) -> Result<Next, Error> {
         loop {
+            // A continuation of this level: entered here. One of a level
+            // outside leaves this one as an error no handler sees.
+            if let Some((Target::Reentrant(k), value)) = &e.escape
+                && self.of_this_level(k.get())
+                && self.poisoned().is_none()
+                && !self.killing()
+            {
+                let (k, value) = (k.clone(), value.clone());
+                let next = match self.enter_continuation(&k, &mut e, base_frames) {
+                    Ok(Entering::After(after)) => {
+                        (code, pc, bp) = self.unwound(after.reg, (code, pc, bp), base_frames);
+                        unsafe { self.call_after(code, pc, bp, after.thunk, e) }.map(|(callee, bp)| Next::Run(callee, 0, bp))
+                    }
+                    Ok(Entering::Before(before)) => unsafe { self.call_before(&k, before, value) },
+                    Ok(Entering::Entered) => return Ok(self.give(&k, value, base_frames)),
+                    Err(failed) => Err(failed),
+                };
+                match next {
+                    Ok(next) => return Ok(next),
+                    Err(failed) => {
+                        e = failed;
+                        continue;
+                    }
+                }
+            }
             let caught = match self.catch(e, base_bp, base_frames) {
                 Ok(caught) => caught,
                 Err(mut pending) => {
                     // Uncaught errors still leave winds through the VM, before
                     // task completion or host propagation. Kill/poison runs no
-                    // Lisp at all; an exit, unlike a kill, still runs winds.
+                    // Lisp at all, nor does `emergency-exit`; an `exit` runs winds.
                     if !pending.is_kill()
-                        && pending.kind != ErrorKind::Poisoned
+                        && !matches!(pending.kind, ErrorKind::Poisoned | ErrorKind::EmergencyExit(_))
                         && self.poisoned().is_none()
                         && let Some(after) = self.next_wind(base_handlers, &mut pending, base_frames)
                     {
@@ -5066,12 +5417,15 @@ impl Vm {
                     }
                     self.frames.truncate(frames_len);
                     self.regs[bp + dst as usize] = condition;
-                    return Ok((code, target as usize, bp));
+                    return Ok(Next::Run(code, target as usize, bp));
                 }
                 Caught::Handle(call) => {
                     let index = call.index;
+                    if let Some(reg) = call.unwind_to {
+                        (code, pc, bp) = self.unwound(reg, (code, pc, bp), base_frames);
+                    }
                     match unsafe { self.call_handler(code, pc, bp, call) } {
-                        Ok((callee, new_bp)) => return Ok((callee, 0, new_bp)),
+                        Ok((callee, new_bp)) => return Ok(Next::Run(callee, 0, new_bp)),
                         Err(mut failed) => {
                             failed.searched = Some((self.world, index as u32));
                             e = failed;
@@ -5079,8 +5433,9 @@ impl Vm {
                     }
                 }
                 Caught::After { after, pending } => {
-                    match unsafe { self.call_after(code, pc, bp, after, pending) } {
-                        Ok((callee, new_bp)) => return Ok((callee, 0, new_bp)),
+                    (code, pc, bp) = self.unwound(after.reg, (code, pc, bp), base_frames);
+                    match unsafe { self.call_after(code, pc, bp, after.thunk, pending) } {
+                        Ok((callee, new_bp)) => return Ok(Next::Run(callee, 0, new_bp)),
                         // Failure to enter an after-thunk is a new failure,
                         // just as an error in one is, not silently swallowed.
                         Err(failed) => e = failed,
@@ -5090,13 +5445,52 @@ impl Vm {
         }
     }
 
+    /// Return `value` from the `call/cc` whose continuation `k` the stack is.
+    fn give(&mut self, k: &Root, value: Root, base_frames: usize) -> Next {
+        self.regs[Vm::result_register(k.get())] = value.get();
+        if self.frames.len() == base_frames {
+            return Next::Done(value.get());
+        }
+        let fr = self.frames.pop().expect("a frame of this level");
+        self.stack_top = fr.window(self.stack_top);
+        Next::Run(fr.code, fr.pc as usize, fr.bp as usize)
+    }
+
+    /// The registers `call_before` takes, with the helper it calls compiled.
+    fn enter_wind_room(&mut self) -> Result<usize, Error> {
+        let helper = SpecialObj::EnterWind;
+        if !is_kind(self.special(helper), Kind::Closure) {
+            self.compile_vm_helper(helper, "(lambda (before) (before) (%wind-entered))")?;
+        }
+        Ok(unsafe { (*self.closure_code(self.special(helper))).frame_size } as usize + 1)
+    }
+
+    /// Call the before thunk of a wind of `k`, in the place of the `call/cc`
+    /// whose continuation the stack is; then go on entering it.
+    unsafe fn call_before(&mut self, k: &Root, before: Root, value: Root) -> Result<Next, Error> {
+        let helper = SpecialObj::EnterWind;
+        unsafe {
+            let callee = self.closure_code(self.special(helper));
+            let base = Vm::result_register(k.get());
+            let new_bp = base + 1;
+            self.ensure_regs(new_bp + (*callee).frame_size as usize + 1)?;
+            self.regs[base] = self.special(helper);
+            self.regs[new_bp] = before.get();
+            self.stack_top = self.stack_top.max(new_bp + 1);
+            self.enter(callee, new_bp, 1)?;
+            self.stack_top = self.stack_top.max(new_bp + (*callee).frame_size as usize);
+            self.install(Handler::Enter { k: k.clone(), value, frames_len: self.frames.len() });
+            Ok(Next::Run(callee, 0, new_bp))
+        }
+    }
+
     /// Preserve the original raise stack before dropping masks or entering
     /// cleanup frames. Re-raising a handler's condition keeps its first
     /// raise point, not the handler/trampoline frames above it.
     fn trace_transfer(&self, pending: &mut Error, base_frames: usize) {
         if !pending.unwinding && pending.escape.is_none() {
             let end = match (&pending.payload, self.innermost_raise()) {
-                (Some(p), Some(raised)) if p.get() == raised.payload.get() => raised.frames_len,
+                (Some(p), Some(raised)) if p.get() == raised.payload.get() => raised.at.frames_len,
                 _ => self.frames.len(),
             }
             .min(self.frames.len());
@@ -5131,8 +5525,8 @@ impl Vm {
             self.stack_top = self.stack_top.max(new_bp + 1);
             self.enter(callee, new_bp, 1)?;
             self.stack_top = self.stack_top.max(new_bp + (*callee).frame_size as usize);
-            self.handlers.push(Handler::Unwind { pending: Rc::new(RefCell::new(Some(pending))) });
-            self.frames.push(Frame { code, pc: pc as u32, bp: bp as u32, top, trace_call: false });
+            self.install(Handler::Unwind { pending: Rc::new(RefCell::new(Some(pending))) });
+            self.frames.push(Frame { code, pc: pc as u32, bp: bp as u32, top, trace_call: false, sealed: false });
             Ok((callee, new_bp))
         }
     }
@@ -5163,8 +5557,8 @@ impl Vm {
             self.stack_top = self.stack_top.max(new_bp + 3);
             self.enter(callee, new_bp, 3)?;
             self.stack_top = self.stack_top.max(new_bp + (*callee).frame_size as usize);
-            self.handlers.push(Handler::Mask { lo: call.index, raised: Some(call.raised) });
-            self.frames.push(Frame { code, pc: pc as u32, bp: bp as u32, top, trace_call: false });
+            self.install(Handler::Mask { lo: call.index, raised: Some(call.raised) });
+            self.frames.push(Frame { code, pc: pc as u32, bp: bp as u32, top, trace_call: false, sealed: false });
             Ok((callee, new_bp))
         }
     }
@@ -5194,20 +5588,16 @@ impl Vm {
             let form = reader::read(source).map_err(Error::new)?.remove(0);
             let compiling = vm.compiling.len();
             let code = Compiler::new(vm, ROOT_MODULE, file).compile_closed_lambda(&form)?;
-            if matches!(special, SpecialObj::InputForms) {
-                // This replaces a Rust source-driving loop. Compiling its
-                // bookkeeping at startup costs more than its short calls
+            if matches!(special, SpecialObj::InputForms | SpecialObj::EnterWind) {
+                // The first replaces a Rust source-driving loop. Compiling
+                // its bookkeeping at startup costs more than its short calls
                 // save; user procedures retain their normal JIT policy.
+                // `wind_entered` looks for the frame of the second.
                 for &code in &vm.compiling[compiling..] {
                     vm.code(code).jit.failed.set(true);
                 }
             }
-            let p = vm.alloc(2);
-            unsafe {
-                *p = header(Kind::Closure, 1, 0);
-                set_field(p, 0, Value::int_unchecked(code as i64));
-            }
-            vm.specials[special as usize] = Value::ptr(p);
+            vm.specials[special as usize] = vm.closure_of(code);
             Ok(special)
         })
     }
@@ -5215,13 +5605,13 @@ impl Vm {
     /// Whether handler entry `index` is hidden: a handler procedure for it,
     /// or for one below it, is running.
     fn masked(&self, index: usize) -> bool {
-        self.handlers[index + 1..].iter().any(|h| matches!(h, Handler::Mask { lo, .. } if *lo <= index))
+        self.handlers[index + 1..].iter().any(|h| matches!(**h, Handler::Mask { lo, .. } if lo <= index))
     }
 
     /// The index of the handler procedure `raise-continuable` calls: the
     /// innermost visible one, unless a `guard` is inside it.
     pub(crate) fn continuable_handler(&self) -> Option<usize> {
-        (0..self.handlers.len()).rev().filter(|&i| !self.masked(i)).find_map(|i| match &self.handlers[i] {
+        (0..self.handlers.len()).rev().filter(|&i| !self.masked(i)).find_map(|i| match &*self.handlers[i] {
             Handler::Proc { .. } => Some(Some(i)),
             Handler::Guard { .. } => Some(None),
             _ => None,
@@ -5230,8 +5620,8 @@ impl Vm {
 
     /// The handler procedure at `index` of the handler stack.
     pub(crate) fn handler_at(&self, index: usize) -> Option<Value> {
-        match self.handlers.get(index) {
-            Some(Handler::Proc { handler }) => Some(handler.get()),
+        match self.handlers.get(index).map(|h| &h.handler) {
+            Some(Handler::Proc { handler, .. }) => Some(handler.get()),
             _ => None,
         }
     }
@@ -5242,7 +5632,7 @@ impl Vm {
         if self.handler_at(lo).is_none() {
             return Err(Error::new("%push-mask: no handler procedure there"));
         }
-        self.handlers.push(Handler::Mask { lo, raised: None });
+        self.install(Handler::Mask { lo, raised: None });
         Ok(())
     }
 
@@ -5293,7 +5683,10 @@ impl Vm {
         let base_frames = self.frames.len();
         let base_handlers = self.handlers.len();
         let slice = self.slice_start.take();
-        let result = match unsafe { self.dispatch_loop(code, 0, bp, base_frames, base_handlers, false) } {
+        self.enter_level(false, base_handlers);
+        let result = unsafe { self.dispatch_loop(code, 0, bp, base_frames, base_handlers, false) };
+        self.leave_level();
+        let result = match result {
             Ok(Exit::Done(v)) => Ok(v),
             Ok(Exit::Suspend(_)) => unreachable!("non-suspendable dispatch suspended"),
             Err(e) => Err(e),
@@ -5327,7 +5720,9 @@ impl Vm {
             if suspendable {
                 // A task's slice, started or resumed.
                 let outer = self.slice_start.replace(Instant::now());
+                self.enter_level(true, base_handlers);
                 let exit = self.dispatch_loop_impl::<true>(code, pc, bp, base_frames, 1, base_handlers);
+                self.leave_level();
                 self.slice_start = outer;
                 exit
             } else {
@@ -5485,7 +5880,14 @@ impl Vm {
                     if $tail {
                         std::ptr::copy(r.add(base), r.sub(1), n + 1);
                     } else {
-                        self.frames.push(Frame { code, pc: pc as u32, bp: bp as u32, top: self.stack_top as u32, trace_call: true });
+                        self.frames.push(Frame {
+                            code,
+                            pc: pc as u32,
+                            bp: bp as u32,
+                            top: self.stack_top as u32,
+                            trace_call: true,
+                            sealed: false,
+                        });
                     }
                     if exact {
                         // Zero bits encode the float 0.0: a safe non-pointer for the GC.
@@ -5500,7 +5902,14 @@ impl Vm {
                             fail!(e);
                         }
                         if !$tail {
-                            self.frames.push(Frame { code, pc: pc as u32, bp: bp as u32, top: self.stack_top as u32, trace_call: true });
+                            self.frames.push(Frame {
+                                code,
+                                pc: pc as u32,
+                                bp: bp as u32,
+                                top: self.stack_top as u32,
+                                trace_call: true,
+                                sealed: false,
+                            });
                         }
                     }
                     code = callee;
@@ -5613,10 +6022,17 @@ impl Vm {
                             reg!(dst) = Value::ptr(p);
                         }
                         Op::PushHandler { dst, t } => {
-                            self.handlers.push(Handler::Guard { frames_len: self.frames.len(), code, bp, target: t, dst });
+                            self.install(Handler::Guard { frames_len: self.frames.len(), code, bp, target: t, dst });
                         }
                         Op::PopHandler => {
                             self.handlers.pop();
+                        }
+                        Op::Capture { dst, try_ } => {
+                            let k = match collecting!(self.capture(bp)) {
+                                Err(e) if try_ && e.exhausted => Value::FALSE,
+                                k => tryv!(k),
+                            };
+                            reg!(dst) = k;
                         }
                         Op::PushEscape { k, dst, t } => {
                             sync_top!();
@@ -5624,7 +6040,7 @@ impl Vm {
                             let rtd = self.special(SpecialObj::ContinuationRtd);
                             let v = collecting!(self.make_record(rtd, &[Value::int_unchecked(id)]));
                             reg!(k) = v;
-                            self.handlers.push(Handler::Escape { id, frames_len: self.frames.len(), code, bp, target: t, dst });
+                            self.install(Handler::Escape { point: id, frames_len: self.frames.len(), code, bp, target: t, dst });
                         }
 
                         Op::Jmp { t } => pc = t as usize,
@@ -5945,7 +6361,8 @@ impl Vm {
                 }
                 sync_top!();
                 match self.handle_error(e, code, pc, bp, base_bp, base_frames, base_handlers) {
-                    Ok((c, p, b)) => {
+                    Ok(Next::Done(v)) => return Ok(Exit::Done(v)),
+                    Ok(Next::Run(c, p, b)) => {
                         code = c;
                         ops = (*code).ops.as_ptr();
                         pc = p;
@@ -5973,11 +6390,12 @@ impl Vm {
     #[cold]
     fn grow_regs(&mut self, needed: usize) -> Result<(), Error> {
         if needed > MAX_REGS {
-            return Err(Error::violation("stack overflow: recursion too deep"));
+            return Err(Error::violation("stack overflow: recursion too deep").exhausting());
         }
         let len = (self.regs.len() * 2).min(MAX_REGS).max(needed);
         self.admit_without_collecting((len - self.regs.len()) * std::mem::size_of::<Value>())?;
-        self.regs.try_resize(len, Value::VOID, &mut self.moves).map_err(|_| Error::new("out of memory: cannot grow registers"))
+        let grown = self.regs.try_resize(len, Value::VOID, &mut self.moves);
+        grown.map_err(|_| Error::new("out of memory: cannot grow registers").exhausting())
     }
 
     /// Bound minor collection pauses by allocating at most `bytes` between
@@ -6035,7 +6453,7 @@ impl Vm {
     /// A frame of compiled code that handed over to the interpreter, its
     /// window set as the interpreter takes it (`take_jit_frames`).
     pub(crate) fn jit_push_frame(&mut self, code: *const Code, pc: u32, bp: u32) {
-        self.jit_unwind.push(Frame { code, pc, bp, top: 0, trace_call: true });
+        self.jit_unwind.push(Frame { code, pc, bp, top: 0, trace_call: true, sealed: false });
     }
 
     /// Make the frames of compiled code that handed over to the
@@ -6958,7 +7376,7 @@ impl Vm {
     /// REPL debugger). It sees every condition no `guard` catches.
     pub(crate) fn push_handler_raw(&mut self, handler: Value) {
         let handler = self.root(handler);
-        self.handlers.push(Handler::Proc { handler });
+        self.install(Handler::Proc { handler, guard: None });
     }
 
     /// The error used to `raise` the object `v`.
@@ -6996,6 +7414,7 @@ impl Vm {
     pub(crate) fn binding_kind_raw(&self, module: u32, sym: u32) -> &'static str {
         match self.lookup_global(module, sym) {
             Some(GlobalBinding::Macro(_)) => "macro",
+            Some(GlobalBinding::Syntax(_)) => "special form",
             None if crate::compiler::special_form_doc(&symbol_name(sym)).is_some() => "special form",
             None => "unbound",
             Some(GlobalBinding::Var(g)) => {
@@ -7064,7 +7483,7 @@ impl Vm {
     }
 
     pub(crate) fn describe_name_raw(&self, module: u32, sym: u32) -> Description {
-        let name = symbol_name(sym);
+        let name = symbol_name(self.keyword(module, sym).unwrap_or(sym));
         let unbound =
             Description { name: name.clone(), kind: "unbound", params: None, arity: None, doc: None, file: None, line: 0, column: 0 };
         match self.lookup_global(module, sym) {
@@ -7072,7 +7491,7 @@ impl Vm {
                 let (line, column) = if m.pos == NO_POS { (0, 0) } else { m.file.line_col(m.pos) };
                 Description { kind: "macro", doc: m.doc.clone(), file: Some(m.file.name.clone()), line, column, ..unbound }
             }
-            None => match crate::compiler::special_form_doc(&name) {
+            None | Some(GlobalBinding::Syntax(_)) => match crate::compiler::special_form_doc(&name) {
                 Some((syntax, doc)) => {
                     Description { kind: "special form", params: Some(vec![syntax.into()]), doc: Some(doc.into()), ..unbound }
                 }
@@ -7149,13 +7568,13 @@ impl Vm {
     /// the frames where the condition was raised, innermost first, as
     /// "name (file:line:col)". Empty elsewhere.
     pub fn raise_backtrace(&self) -> &[String] {
-        self.innermost_raise().map_or(&[], |r| &r.trace)
+        self.innermost_raise().map_or(&[], |r| &r.at.trace)
     }
 
     /// The raise the innermost running handler procedure was called for
     /// (not counting those `raise-continuable` calls).
     fn innermost_raise(&self) -> Option<&Raised> {
-        self.handlers.iter().rev().find_map(|h| match h {
+        self.handlers.iter().rev().find_map(|h| match &**h {
             Handler::Mask { raised: Some(raised), .. } => Some(&**raised),
             _ => None,
         })
@@ -7288,20 +7707,27 @@ impl Vm {
 /// Declare the top-level definitions of a form so references anywhere in the
 /// file resolve to them rather than to imports or builtins.
 pub(crate) fn predeclare(vm: &mut Vm, module: u32, form: &Sexp) {
-    let Some(items) = form.list() else { return };
-    match items.first() {
-        Some(h) if h.is_sym("define") => match items.get(1) {
-            Some(Sexp::Sym(name)) => {
-                vm.define_var(module, *name);
-            }
-            Some(Sexp::List(sig, _, _)) => {
-                if let Some(Sexp::Sym(name)) = sig.first() {
-                    vm.define_var(module, *name);
-                }
-            }
-            _ => {}
-        },
-        Some(h) if h.is_sym("begin") => items[1..].iter().for_each(|f| predeclare(vm, module, f)),
+    let mut names = Vec::new();
+    defined_by(vm, module, form, &mut |name| names.push(name));
+    for name in names {
+        vm.define_var(module, name);
+    }
+}
+
+/// Calls `found` with each name `form` defines at top level, as far as its
+/// text says.
+fn defined_by(vm: &Vm, module: u32, form: &Sexp, found: &mut dyn FnMut(u32)) {
+    let items = form.list().unwrap_or(&[]);
+    let head = items.first().and_then(Sexp::sym).and_then(|h| vm.keyword(module, reader::strip(h)));
+    match head.and_then(reader::special_form) {
+        Some("define") => {
+            let name = match items.get(1) {
+                Some(Sexp::List(sig, _, _)) => sig.first(),
+                name => name,
+            };
+            name.and_then(Sexp::sym).into_iter().for_each(found);
+        }
+        Some("begin") => crate::nested(|| items[1..].iter().for_each(|f| defined_by(vm, module, f, found))),
         _ => {}
     }
 }

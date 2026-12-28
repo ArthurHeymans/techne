@@ -1220,8 +1220,11 @@ fn handlers_called_by_the_raising_frame() {
                    (define (attempts n) (let loop ((i 0)) (when (< i n) (attempt) (loop (+ i 1)))))";
         vm.eval_source(src).unwrap();
         vm.eval_source("(attempts 1000)").unwrap();
+        // Collected first: roots dropped since a collection are held too.
+        vm.full_collect();
         let before = vm.held().other;
         vm.eval_source("(attempts 100000)").unwrap();
+        vm.full_collect();
         let grown = vm.held().other.saturating_sub(before);
         assert!(grown < 1 << 20, "{jit:?}: grew {grown} bytes");
         let src = "(define (bad) (car 1))

@@ -943,7 +943,7 @@ STDERR and DETACH-TTY are as `process-spawn` takes them."
                           #:directory directory #:environment environment
                           #:stdin stdin #:stdout stdout #:stderr stderr
                           #:detach-tty detach-tty)))
-    (dynamic-wind (lambda () #f) (lambda () (f p)) (lambda () (process-kill p) (scope-disown! p)))))
+    (unwind-protect (lambda () (f p)) (lambda () (process-kill p) (scope-disown! p)))))
 
 (define (process-read-all p stream)
   "Return everything STREAM, `stdout` or `stderr`, of P outputs, as text.

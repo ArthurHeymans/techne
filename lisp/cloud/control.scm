@@ -58,8 +58,7 @@ directory that is there."
 ;; Call THUNK when no other deploy or rollback of C runs, as its turn.
 (define (in-turn c thunk)
   (channel-recv (control-turn c))
-  (dynamic-wind
-    (lambda () #f)
+  (unwind-protect
     thunk
     (lambda () (channel-send (control-turn c) #t))))
 

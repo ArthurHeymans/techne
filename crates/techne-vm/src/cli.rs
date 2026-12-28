@@ -238,7 +238,9 @@ pub fn main_test_worker_with_options(
 
         let load_res = pkg_res.and_then(|()| vm.eval_file(Path::new(&path)));
         let load_error = match load_res {
-            Err(e) if e.exit_code() != Some(0) => vm.make_string(&e.to_string())?,
+            // The tests would go on in a world `emergency-exit` left as it
+            // was, no cleanup run: that is an error too.
+            Err(e) if e.kind != crate::vm::ErrorKind::Exit(0) => vm.make_string(&e.to_string())?,
             _ => crate::api::Value::FALSE,
         };
         vm.call(&set_load_error, &[load_error])?;

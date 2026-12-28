@@ -396,8 +396,7 @@ DATUM has the form (recipe (owner pkg) source)."
                      (else
                       (sleep 5)
                       (loop)))))))
-    (dynamic-wind
-      (lambda () #f)
+    (unwind-protect
       thunk
       (lambda () (file-unlock lock)))))
 

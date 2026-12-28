@@ -108,8 +108,7 @@ When #f, calls the registered remote node command hook.")
                          (slot (list done box node-cmd procs)))
                     (hash-table-delete! %endpoints key)
                     (hash-table-set! %endpoint-inflight key slot)
-                    (dynamic-wind
-                      (lambda () #f)
+                    (unwind-protect
                       (lambda ()
                         (let ((outcome
                                (guard (e ((task-cancelled-condition? e)

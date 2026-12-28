@@ -209,7 +209,7 @@ pub fn dangling_label(s: &Sexp) -> Option<u32> {
 }
 
 /// Whether `s` holds an alias anywhere, in one pass over the table.
-fn contains_alias(s: &Sexp) -> bool {
+pub fn contains_alias(s: &Sexp) -> bool {
     fn walk(s: &Sexp, aliases: &FxHashMap<u32, Alias>) -> bool {
         match s {
             Sexp::Sym(id) => aliases.contains_key(id),
@@ -551,14 +551,16 @@ fn read_all<D: Build>(source: &str, fold_case: bool, meter: Option<&Meter>) -> R
 }
 
 /// The next datum of `source` and the bytes read, or `None` at its end.
-/// `#!fold-case` holds until the end of this datum.
 pub fn read_next(source: &str) -> Result<Option<(Sexp, usize)>, String> {
-    read_next_metered(source, None)
+    read_next_metered(source, &mut false, None)
 }
 
-/// `read_next`, metered for a world (`read_metered`).
-pub(crate) fn read_next_metered(source: &str, meter: Option<&Meter>) -> Result<Option<(Sexp, usize)>, String> {
+/// `read_next`, metered for a world (`read_metered`). `fold_case` is
+/// whether `#!fold-case` holds where `source` starts, and, when a datum or
+/// the end was read, where it is read to.
+pub(crate) fn read_next_metered(source: &str, fold_case: &mut bool, meter: Option<&Meter>) -> Result<Option<(Sexp, usize)>, String> {
     let mut r = Reader::<Sexp>::new(source, 0);
+    r.fold_case = *fold_case;
     r.meter = meter;
     let datum = r.top().map_err(|e| e.message)?;
     // One last look: a datum of many just-under-threshold parts still
@@ -567,6 +569,7 @@ pub(crate) fn read_next_metered(source: &str, meter: Option<&Meter>) -> Result<O
     if let Some(m) = meter {
         m.look()?;
     }
+    *fold_case = r.fold_case;
     Ok(datum.map(|d| (d, r.pos)))
 }
 
@@ -863,7 +866,7 @@ impl<'a, D: Build> Reader<'a, D> {
                     }
                     self.pos += k;
                 }
-                Some(b';') => self.pos += rest.find('\n').unwrap_or(rest.len()),
+                Some(b';') => self.pos += memchr::memchr2(b'\n', b'\r', rest.as_bytes()).unwrap_or(rest.len()),
                 Some(b'#') if rest.starts_with("#|") => self.block_comment()?,
                 Some(b'#') if rest.starts_with("#;") => {
                     self.pos += 2;
@@ -1017,7 +1020,7 @@ impl<'a, D: Build> Reader<'a, D> {
             // (titlecase letters like \u{1c5} lowercase without being
             // uppercase, so those fold as they always did).
             Parsed::No if self.fold_case && (!text.is_ascii() || text.bytes().any(|b| b.is_ascii_uppercase())) => {
-                Ok(Sexp::Sym(self.intern(&text.to_lowercase())))
+                Ok(Sexp::Sym(self.intern(&crate::builtins::fold_string(text))))
             }
             Parsed::No => Ok(Sexp::Sym(self.intern(text))),
         }
@@ -1146,7 +1149,7 @@ impl<'a, D: Build> Reader<'a, D> {
                             let rest = &self.src[at + 1..];
                             let spaces = |s: &str| s.find(|c| c != ' ' && c != '\t').unwrap_or(s.len());
                             let mut i = spaces(rest);
-                            match rest[i..].strip_prefix("\r\n").or_else(|| rest[i..].strip_prefix('\n')) {
+                            match rest[i..].strip_prefix("\r\n").or_else(|| rest[i..].strip_prefix(['\n', '\r'])) {
                                 Some(after) => i = rest.len() - after.len(),
                                 None => return self.err("\\ followed by spaces but no newline", at),
                             }
@@ -1414,7 +1417,9 @@ pub fn symbol_is_bare(name: &str) -> bool {
             name.as_bytes(),
             [b'+' | b'-', b'0'..=b'9', ..] | [b'+' | b'-' | b'.', b'.', b'0'..=b'9', ..] | [b'.', b'0'..=b'9', ..]
         );
-    !name.is_empty()
+    // R7RS writes other characters between bars, as readers may lack them.
+    name.is_ascii()
+        && !name.is_empty()
         && name != "."
         && !name.starts_with('#')
         && !numeric_start
@@ -1509,7 +1514,7 @@ mod tests {
         assert_eq!(display_sexp(&one("(a . b #;c)")), "(a . b)");
         assert_eq!(display_sexp(&one("#!fold-case (ABC #\\SPACE \"X\")")), "(abc #\\space \"X\")");
         // A titlecase letter lowercases without being uppercase.
-        assert_eq!(display_sexp(&one("#!fold-case \u{1c5}")), "\u{1c6}");
+        assert_eq!(display_sexp(&one("#!fold-case \u{1c5}")), "|\u{1c6}|");
         assert_eq!(display_sexp(&one("#0=(1 . #0#)")), "#0=(1 . #0#)");
         assert!(read("(#1# #1=a)").is_err());
         // A label's scope is the rest of its outermost datum, outside comments.

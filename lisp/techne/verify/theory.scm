@@ -598,8 +598,7 @@ Without them, samples would rarely reach a branch on a large constant."
   (define expired #f)
   (let* ((task (spawn thunk))
          (watch (spawn (lambda () (sleep milliseconds) (set! expired #t) (task-kill task)))))
-    (dynamic-wind
-      (lambda () #f)
+    (unwind-protect
       (lambda () (guard (e (expired #f)) (task-join task)))
       (lambda () (task-kill watch) (task-kill task)))))
 

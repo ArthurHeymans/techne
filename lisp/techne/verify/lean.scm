@@ -12,8 +12,7 @@
              (watch (spawn (lambda () (sleep 60000) (set! expired #t) (process-kill p))))
              (stdout (spawn (lambda () (process-read-all p 'stdout))))
              (stderr (spawn (lambda () (process-read-all p 'stderr)))))
-        (dynamic-wind
-          (lambda () #f)
+        (unwind-protect
           (lambda ()
             (process-write p text)
             (process-close-input p)

@@ -672,7 +672,7 @@ retain bounded encrypted-record buffers, flushed before this returns."
 (define (call-with-socket socket f)
   "Call F with SOCKET, closed when F returns, fails or is cancelled.
 SOCKET is a connection or a listener; return what F returns."
-  (dynamic-wind (lambda () #f) (lambda () (f socket)) (lambda () (tcp-close socket))))
+  (unwind-protect (lambda () (f socket)) (lambda () (tcp-close socket))))
 
 (define (call-with-tcp-connection host port f)
   "Call F with a connection to PORT on HOST, closed when F is done.

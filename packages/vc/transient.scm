@@ -220,8 +220,7 @@ ARGUMENT ends in =, as \"--author=\"."
         (action (cadddr e)))
     (close! s state)
     (sset! s 'vc-transient-args args)
-    (dynamic-wind
-      (lambda () #f)
+    (unwind-protect
       (lambda () (if (procedure? action) (apply action s args more) (run-command s action 1)))
       (lambda () (sset! s 'vc-transient-args #f)))))
 

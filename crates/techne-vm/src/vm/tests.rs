@@ -402,8 +402,8 @@ fn native_task_entry_unwinds_on_its_task_stack_and_keeps_the_raise_trace() {
         crate::natives! { vm;
             "(%delegate procedure)" => |vm: &mut Vm, a, _| Err(vm.native_tail_call(vm.regs[a], &[]));
             "(%unwind-origin)" => |vm: &mut Vm, _, _| {
-                let trace = vm.handlers.iter().rev().find_map(|h| match h {
-                    Handler::Unwind { pending } => pending.borrow().as_ref().map(|e| e.trace.clone()),
+                let trace = vm.handlers.iter().rev().find_map(|h| match &**h {
+                    Handler::Unwind { pending, .. } => pending.borrow().as_ref().map(|e| e.trace.clone()),
                     _ => None,
                 }).expect("the after-thunk has a pending transfer");
                 let bad = trace.iter().filter(|f| f.starts_with("bad ")).count();

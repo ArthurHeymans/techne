@@ -500,8 +500,7 @@ automatically retried; check the server's Sent mail before sending again."
                                (spawn
                                 (lambda ()
                                    (let ((token (uuid-v4)) (claimed? #f) (data-started? #f) (accepted? #f))
-                                     (dynamic-wind
-                                       (lambda () #f)
+                                     (unwind-protect
                                        (lambda ()
                                          (guard (e ((not (task-cancelled-condition? e))
                                                     (let* ((state (mail-store-draft-state db id))

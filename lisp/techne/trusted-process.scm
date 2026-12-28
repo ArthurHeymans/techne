@@ -258,8 +258,7 @@ missing or cannot be read."
                                      (cons 'ok (thunk)))))
                           (guard (e (#t #f)) (channel-send ch res))))
                       #:child #t)))
-        (dynamic-wind
-          (lambda () #f)
+        (unwind-protect
           (lambda ()
             (select
               (recv ch (res)
@@ -302,8 +301,7 @@ is true. Returns `(ok STATUS STDOUT STDERR-HEAD)`, `(timeout)`,
                                (drain-stream-keeping p 'stderr max-stderr)))
                            #:child #t))
                 (done #f))
-            (dynamic-wind
-              (lambda () #f)
+            (unwind-protect
               (lambda ()
                 (let ((out-res (read-stream-bounded-tagged p 'stdout max-stdout)))
                   (if (eq? (car out-res) 'output-limit)
@@ -333,8 +331,7 @@ is true. Returns `(ok STATUS STDOUT STDERR-HEAD)`, `(timeout)`,
                                      (run-once))))
                           (guard (e (#t #f)) (channel-send ch res))))
                       #:child #t)))
-        (dynamic-wind
-          (lambda () #f)
+        (unwind-protect
           (lambda ()
             (select
               (recv ch (res)
@@ -384,8 +381,7 @@ is true. Returns `(ok STATUS STDOUT STDERR-HEAD)`, `(timeout)`,
                 (and stdin-data
                      (spawn
                       (lambda ()
-                        (dynamic-wind
-                          (lambda () #f)
+                        (unwind-protect
                           (lambda ()
                             (guard (e ((task-cancelled-condition? e) (raise e))
                                       (#t (cons 'err e)))
@@ -404,8 +400,7 @@ is true. Returns `(ok STATUS STDOUT STDERR-HEAD)`, `(timeout)`,
                               (drain-stream-keeping p 'stderr max-stderr)))
                           #:child #t))
                (done #f))
-           (dynamic-wind
-             (lambda () #f)
+           (unwind-protect
              (lambda ()
                (let* ((out (read-bytes-bounded p 'stdout max-stdout label))
                       (write-res (if write-task

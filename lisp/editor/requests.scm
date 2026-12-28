@@ -93,8 +93,7 @@ given. The task belongs to the current scope."
     (set! task
           (spawn (lambda ()
                    (let ((finished #f))
-                     (dynamic-wind
-                      (lambda () #f)
+                     (unwind-protect
                       (lambda ()
                         (guard (e ((and op (not (cancelled? e))) (operation-failed! op e) (raise e)))
                           (let ((outcome (guard (e ((not (cancelled? e)) (cons 'failed e))) (cons 'done (produce)))))
@@ -121,8 +120,7 @@ shutting, cancels it. Without a current operation, it holds none."
     (set! task
           (spawn (lambda ()
                    (let ((finished #f))
-                     (dynamic-wind
-                      (lambda () #f)
+                     (unwind-protect
                       (lambda ()
                         (guard (e ((and op (not (cancelled? e))) (operation-failed! op e) (raise e)))
                           (thunk)

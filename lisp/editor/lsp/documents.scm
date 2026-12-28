@@ -379,8 +379,7 @@ RAW the diagnostic as the server said it."
                 (any (lambda (w) (and (= (car w) now) (<= (cadr w) from) (>= (caddr w) to))) (tracked-hints t)))
       (set-tracked-asking! t (cons here (tracked-asking t)))
       (spawn (lambda ()
-               (dynamic-wind
-                 (lambda () #f)
+               (unwind-protect
                  (lambda ()
                    (sleep lsp-inlay-hint-delay)
                    (when (= (document-revision d) now)

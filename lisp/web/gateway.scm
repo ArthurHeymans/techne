@@ -298,7 +298,7 @@ secret, exactly."
 (define (within c ms thunk)
   "Call THUNK; close C if it has not returned within MS milliseconds."
   (let ((watchdog (spawn (lambda () (sleep ms) (tcp-close c)))))
-    (dynamic-wind (lambda () #f) thunk (lambda () (task-cancel watchdog)))))
+    (unwind-protect thunk (lambda () (task-cancel watchdog)))))
 
 (define (serve-connection g c)
   (let* ((r (make-http-reader (lambda () (tcp-read-bytes c))))
@@ -318,8 +318,7 @@ secret, exactly."
           ((>= (gateway-clients g) max-clients) (within c send-timeout (lambda () (answer c 503))))
           (else
            (gateway-clients-set! g (+ (gateway-clients g) 1))
-           (dynamic-wind
-            (lambda () #f)
+           (unwind-protect
             (lambda ()
               (within c send-timeout
                       (lambda ()
@@ -350,8 +349,7 @@ secret, exactly."
                   (send! 1 bytes)))
             (send! 1 (string->utf8 text)))))
     (define (error! message) (send-json! (dict "type" "error" "message" message)))
-    (dynamic-wind
-     (lambda () #f)
+    (unwind-protect
      (lambda ()
        (with-scope scope
          (let ((writer
@@ -447,8 +445,7 @@ then serve until the process ends."
       (channel-send slots #t)
       (let ((c (tcp-accept listener)))
         (spawn (lambda ()
-                 (dynamic-wind
-                  (lambda () #f)
+                 (unwind-protect
                   (lambda () (call-with-socket c (lambda (c) (guard (e (#t #f)) (serve-connection g c)))))
                   (lambda () (channel-recv slots)))))
         (loop)))))

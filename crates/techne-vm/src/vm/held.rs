@@ -297,7 +297,7 @@ impl Vm {
 
     /// The condition an execution refused for memory sees.
     pub(crate) fn out_of_memory(&self) -> Error {
-        Error::new(format!("out of memory: past {} ({})", self.bound(), self.held()))
+        Error::new(format!("out of memory: past {} ({})", self.bound(), self.held())).exhausting()
     }
 
     /// What bounds the world now, for messages.
@@ -354,7 +354,7 @@ impl Vm {
             1024..0x100000 => format!("{} KB", bytes >> 10),
             _ => format!("{} MB", bytes >> 20),
         };
-        Error::new(format!("out of memory: {size} more would pass {} ({})", self.bound(), self.held()))
+        Error::new(format!("out of memory: {size} more would pass {} ({})", self.bound(), self.held())).exhausting()
     }
 
     /// What the value `value` reads prints as (`builtins::print_within`),
@@ -405,7 +405,7 @@ impl Vm {
                 return Err(Error::new(format!("{path}: {}", std::io::Error::from(std::io::ErrorKind::NotFound))));
             }
         }
-        let failed = |e: std::io::Error| Error::new(format!("{path}: {e}"));
+        let failed = |e: std::io::Error| Error::new(format!("{path}: {e}")).with_kind(crate::vm::ErrorKind::File);
         if !self.may_read(std::path::Path::new(path)) {
             return Err(failed(std::io::ErrorKind::NotFound.into()));
         }

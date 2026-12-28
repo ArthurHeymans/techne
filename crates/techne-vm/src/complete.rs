@@ -61,6 +61,7 @@ impl Vm {
                 } else {
                     match self.lookup_global(module, reader::intern(&name)) {
                         Some(GlobalBinding::Macro(_)) => Kind::Macro,
+                        Some(GlobalBinding::Syntax(_)) => Kind::Syntax,
                         Some(GlobalBinding::Var(g)) if self.is_procedure_raw(self.globals[g as usize]) => Kind::Procedure,
                         _ => Kind::Variable,
                     }

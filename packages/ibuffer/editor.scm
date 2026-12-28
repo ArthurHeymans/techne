@@ -194,8 +194,7 @@ Their files' unsaved edits stay in their journals."
           (message! s (summary-message)))
         (begin
           (set! in-loop? #t)
-          (dynamic-wind
-           (lambda () #f)
+          (unwind-protect
            (lambda ()
              (for-each
               (lambda (x)

@@ -405,8 +405,7 @@
                                  '())
                              (list (spec-path spec))))
                (tmp (make-short-temp-dir "tr")))
-          (dynamic-wind
-            (lambda () #f)
+          (unwind-protect
             (lambda ()
               (let* ((xdg-cfg (path-join tmp "cfg"))
                      (xdg-data (path-join tmp "data"))

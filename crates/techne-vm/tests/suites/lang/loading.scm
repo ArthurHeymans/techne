@@ -104,4 +104,70 @@
 (test 'waited (eval 'package-waited (package-module (find-package 'loading-package))))
 (unload-package 'loading-package)
 
+;; `load` evaluates a file's forms in an environment, each time.
+(define loaded-file (string-append base ".loaded.scm"))
+(call-with-output-file loaded-file
+  (lambda (p) (write '(define loaded-count (+ 1 before)) p) (write '(* 2 loaded-count) p)))
+(define before 1)
+(test 4 (load loaded-file))
+(set! before 10)
+(test '(22 11) (let ((v (load loaded-file))) (list v loaded-count)))
+(define load-env (environment '(scheme base) '(scheme load)))
+(eval '(define before 100) load-env)
+(test '(202 101 11) (let ((v (load loaded-file load-env))) (list v (eval 'loaded-count load-env) loaded-count)))
+;; Left and entered again, it goes on with the forms not evaluated yet.
+(define (write-forms . forms) (call-with-output-file loaded-file (lambda (p) (for-each (lambda (f) (write f p)) forms))))
+(define leave #f) (define back #f) (define steps '())
+(write-forms '(set! steps '(one)) '(call/cc (lambda (k) (set! back k) (leave 'left))) '(set! steps (cons 'two steps)))
+(test '((two one)) (let ((v (call/cc (lambda (k) (set! leave k) (load loaded-file) 'loaded)))) (if (eq? v 'left) (back #f) (list steps))))
+(write-forms '(define included 7) '(define (twice-included) (* 2 included)))
+(test '(7 14) (eval `(let () (include ,loaded-file) (list included (twice-included)))))
+;; A program's definitions may come after their use, by any name of `define`.
+(write-forms '(import (prefix (scheme base) b:) (scheme base)) '(b:define (f) (abs -1)) '(b:define (abs x) 42) '(f))
+(test 42 (load loaded-file (environment '(only (scheme base)))))
+(write-forms '(import (rename (techne) (import bring))) '(bring (rename (scheme base) (define def))) '(def (f) (length '(a b))) '(def (length l) 99) '(f))
+(test 99 (load loaded-file (environment '(only (scheme base)))))
+;; Also by a name an import in a `begin` gave, or one after forms that stand
+;; for nothing; and what is no definition by then declares nothing.
+(define renaming '(import (rename (scheme base) (define def))))
+(for-each
+ (lambda (lead)
+   (apply write-forms (append lead '((def (f) (length '(a b))) (def (length l) 99) (f))))
+   (test 99 (load loaded-file (environment '(only (scheme base))))))
+ `(((begin ,renaming)) ((begin) ,renaming) ((cond-expand (no-such-feature)) ,renaming) ((define-library (leading lib) (export)) ,renaming)))
+(write-forms `(begin ,renaming) '(def (define x) (length x)) '(define (list 1 2)))
+(test 2 (load loaded-file (environment '(only (scheme base)))))
+;; What a text defines is not the syntax of that name, before it too.
+(write-forms '(begin (set! steps '(called))) '(define (begin x) x))
+(test 'refused (guard (e ((error-object? e) 'refused)) (load loaded-file (environment '(only (scheme base)))) 'evaluated))
+;; Unless an import in between leaves no definition of it, only a call.
+(for-each
+ (lambda (lead)
+   (write-forms lead '(def (define x) (+ x 1)) '(def (import) 41) '(def (begin) 41) '(def (cond-expand) 41)
+                '(list (define (import)) (define (begin)) (define (cond-expand))))
+   (test '(42 42 42) (load loaded-file (environment '(only (scheme base))))))
+ `(,renaming (begin ,renaming) (cond-expand (r7rs ,renaming))))
+;; However many forms lead, each is looked at once for what it defines: this
+;; many squared would take minutes.
+(call-with-output-file loaded-file
+  (lambda (p)
+    (do ((i 0 (+ i 1))) ((= i 20000)) (write '(begin) p))
+    (do ((i 0 (+ i 1))) ((= i 20000)) (write '(define last 'done) p))
+    (write 'last p)))
+(test 'done (load loaded-file (environment '(only (scheme base)))))
+;; A renamed import loads its library as `import` does: it can wait.
+(write-forms '(import (rename (techne) (define-library deflib) (import bring)))
+             '(deflib (renamed waits) (export waited) (import (techne)) (begin (define waited (begin (sleep 1) 'waited))))
+             '(bring (renamed waits)) 'waited)
+(test 'waited (task-join (spawn (lambda () (load loaded-file (environment '(only (scheme base))))))))
+;; So may those of a file it includes.
+(define included-file (string-append base ".included.scm"))
+(call-with-output-file included-file
+  (lambda (p) (for-each (lambda (f) (write f p)) '((import (rename (scheme base) (define def))) (def (f) (length '(a b))) (def (length l) 99)))))
+(write-forms `(include ,included-file) '(f))
+(test 99 (load loaded-file (environment '(only (scheme base)))))
+(delete-file included-file)
+(delete-file loaded-file)
+(test #t (guard (e ((file-error? e) #t)) (load loaded-file)))
+
 (test-end)

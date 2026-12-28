@@ -1,14 +1,14 @@
 # techne-vm and R7RS
 
-techne-vm implements R7RS-small, with the one deviation below.
-Conformance is measured by chibi-scheme's R7RS suite, its tests for
+techne-vm implements R7RS-small, but for the liberties under Smaller
+choices, below. Conformance is measured by chibi-scheme's R7RS suite, its tests for
 SRFI 1, 69, 117 and 133, and the reference implementation tests for
 SRFI 113, 115, 128, 130, 132, 133 and 151, against the shipped libraries.
-Chibi's SRFI 158 implementation and tests are also loaded unchanged,
-with the continuation failures documented below. These and the
-r7rs-benchmarks programs are run by `crates/techne-vm/tests/suites.rs`
-in every execution mode, except benchmarks and the large sorting tests
-in GC stress. Every failure they still show is listed in
+Chibi's SRFI 158 implementation and tests are also loaded unchanged.
+These and the r7rs-benchmarks programs are run by
+`crates/techne-vm/tests/suites.rs` in every execution mode, except
+benchmarks and the large sorting tests in GC stress. Every failure they
+still show is listed in
 `tests/suites/expected-failures.txt` under the tag of its
 deviation, and a test checks that each tag there is documented here.
 
@@ -24,6 +24,7 @@ Techne is installed, else `lisp/` in the source tree. The R7RS
 libraries are views of the root module: `(scheme base)`, `(scheme char)`,
 `(scheme complex)`, `(scheme cxr)`, `(scheme case-lambda)`,
 `(scheme eval)`, `(scheme file)`, `(scheme inexact)`, `(scheme lazy)`,
+`(scheme load)`,
 `(scheme process-context)`, `(scheme read)`, `(scheme repl)`,
 `(scheme time)`, `(scheme write)` and `(scheme r5rs)`, and so is
 `(srfi 69)` (hash tables); `(techne)` is the whole root module.
@@ -40,7 +41,8 @@ import example are in [lisp/srfi/README.md](../lisp/srfi/README.md).
 names, which differ, only where it is imported. Importing another
 `(scheme ...)` library is an error, and `cond-expand` knows it is
 missing. Syntax (`define`, `lambda`, `if` and the other special forms) is
-visible everywhere. `environment` gives a fresh module seeing only
+visible everywhere by its own name, also where an import set leaves it
+out; import sets and exports can give it other names. `environment` gives a fresh module seeing only
 its imports; `scheme-report-environment` imports `(scheme r5rs)` and
 `null-environment` nothing. Ordinary modules (files, the REPL's) see the
 whole root module as well as their imports.
@@ -75,24 +77,42 @@ else meanwhile: within these bounds every operation ends within about
 100 ms (a square root's), where a reduction of two million-bit numbers
 took seconds, and powers and parsing far more.
 
+## Continuations
+
+`call/cc` gives a continuation that can be entered again, any number of
+times, also once `call/cc` has returned; `dynamic-wind` thunks run on the
+way out and in. `call/ec` gives one that only escapes from the call, and is
+cheaper. The stack is copied to the heap a segment at a time, sharing what
+an earlier continuation copied (`crates/techne-vm/src/vm/continuations.rs`).
+What this means beyond R7RS:
+
+- A continuation keeps what it refers to alive, as a closure does: one taken
+  in a package keeps that generation of it once it is unloaded.
+- It is entered in the task it was taken in, or in a later input if it was
+  taken in one (at the REPL). In another task it is an error: what a task
+  owns and the parameters it started with are its own.
+- One taken in a procedure that Rust called is entered during that call
+  only, and one taken in an after thunk that unwinding runs, during that
+  thunk only; later is an error the program can catch.
+- `(unwind-protect thunk cleanup)` runs CLEANUP once, however THUNK is left
+  but by a kill or `emergency-exit`, and neither can be entered again after: for a lock, a
+  counter or a file that is let go. Loading a module or a package is one, and
+  so is a `for` loop of `(techne sequence)`, which closes what it iterates.
+- Entering one does not undo effects: a message received stays received, a
+  closed port closed. A `dynamic-wind` that releases a resource in its after
+  thunk must take it in its before thunk to be entered again.
+- A file's top-level forms are read and evaluated one at a time: entering a
+  continuation taken in one goes on with the forms not evaluated yet.
+
+A `guard` none of whose clauses match enters the raise again to raise the
+condition there, as R7RS has it: the `dynamic-wind`s in between are left,
+entered and maybe left again. Where that cannot be entered (an
+`unwind-protect`) the guard raises the condition itself.
+
+
 ## Deviation
 
 This is a choice for the language, not work left.
-
-### `escape-continuations`: continuations only escape
-
-`call/cc` (also spelled `call/ec`, which says what it is) captures an
-escape-only continuation: calling it inside the extent of its `call/cc`
-unwinds to it, through `dynamic-wind` exits. Calling it after that extent
-has ended is an error the program can catch. Generators and coroutines use
-tasks and channels in Techne code; portable libraries built on re-entered
-continuations (SRFI 158's reference generators, for one) do not run
-unchanged.
-
-Re-entering a continuation would mean resuming across Rust frames of
-natives and async tasks, keeping whole stacks (and with them retired
-package generations) alive, and running again code that already committed
-a channel `select` or released a scope's resources.
 
 ### `regexp-engine`: regular expressions without look-around
 
@@ -139,8 +159,15 @@ but six of them still expect the positions those searches give in
   literals, cannot be changed.
 - The standard input and output ports are textual; binary I/O goes
   through bytevector and file ports.
-- `#!fold-case` and `#!no-fold-case` hold until the end of the datum
-  `read` returns, not for the rest of the port.
+- `current-second` counts from the Unix epoch in UTC, as files and
+  protocols do, not in TAI: they are 37 seconds apart.
+- Modules but libraries and environments see the root module's names too. A
+  program whose own macro defines one of them, not imported, after a use of
+  it gets the root's in that use: define it with `define`, or before.
+- Where the stack ran out there is no room to call a handler procedure
+  (`with-exception-handler`): the handlers outside it hear of the overflow.
+  A `guard` takes one with any clause, evaluated once unwound to it, and the
+  cleanups on the way run.
 - The exponent markers `s`, `f`, `d` and `l` of R5RS read as `e`.
 - `write` writes data (numbers, strings, characters, symbols, booleans,
   lists, vectors, bytevectors) as text `read` gives back; other objects (procedures,
@@ -150,14 +177,14 @@ but six of them still expect the positions those searches give in
   numbers by other readers (`|1+|`, `|+inf.0x|`) are written between bars.
 - Floats print with the shortest digits that read back exactly, with an
   exponent outside 1e-6 to 1e21 (`1.0e+21`, `5.0e-324`).
-- `char-foldcase` and `string-foldcase` use Unicode simple case folding
-  (plus `ß` to `ss`); `digit-value` knows every Unicode decimal digit.
+- `string-foldcase` uses Unicode full case folding (`ß` to `ss`) and
+  `char-foldcase` its simple one; `digit-value` knows every Unicode decimal digit.
 - `features` is `r7rs exact-closed exact-complex ratios complex
   full-unicode`, the operating system and architecture, `techne`,
   `srfi-27`, `srfi-69`, and `regexp-non-greedy` and `regexp-unicode` of
   SRFI 115.
 - `exit` and `emergency-exit` ask the host to end the program: the request
-  unwinds past every handler (running `dynamic-wind` exits) to the host,
+  unwinds past every handler (`exit` running `dynamic-wind` exits) to the host,
   which decides what ending means; `techne-vm` exits with the status. They
   need the host-control capability, file procedures and `include` the
   files and loading capabilities, and `get-environment-variable(s)` the

@@ -904,8 +904,7 @@ a clean reload succeeds."
                             (else
                              (sleep 5)
                              (loop)))))))
-           (dynamic-wind
-            (lambda () #f)
+           (unwind-protect
             (lambda () (thunk lock leaf))
             (lambda () (file-unlock lock))))))))
 

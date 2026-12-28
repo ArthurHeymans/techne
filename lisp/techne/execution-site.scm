@@ -732,8 +732,7 @@ for the current scope; unloading the scope removes it."
                               (let ((worker
                                      (%spawn-in-root-scope
                                       (lambda ()
-                                        (dynamic-wind
-                                            (lambda () #f)
+                                        (unwind-protect
                                             (lambda ()
                                               (let ((outcome
                                                      (guard (e ((task-cancelled-condition? e)
@@ -1143,8 +1142,7 @@ the `.envrc` directory and returns the refreshed `env-snapshot`."
                  (record-bytes (string->utf8 (string-append target "\n")))
                  (allow-handle #f)
                  (deny-handle #f))
-            (dynamic-wind
-              (lambda () #f)
+            (unwind-protect
               (lambda ()
                 (set! deny-handle (open-pinned-dir deny-dir #f))
                 (when (and deny-handle (pinned-dir-read-bytes deny-handle deny-hash 65536))

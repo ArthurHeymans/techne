@@ -330,6 +330,18 @@ fn module_arg(vm: &mut Vm, v: Value, who: &str) -> Result<u32, Error> {
     vm.find_module_raw(&name)
 }
 
+/// The module of what is evaluated: of the forms of a file, of the procedure
+/// `eval` compiled (the very one, whatever its name means by now), or named.
+fn evaluated_module(vm: &mut Vm, v: Value, who: &str) -> Result<u32, Error> {
+    if vm.foreign_raw(v).is_some() {
+        return Ok(Vm::forms_module(&*forms_arg(vm, v, who)?));
+    }
+    if is_kind(v, Kind::Closure) {
+        return vm.evaluated_in(v).ok_or_else(|| Error::new(format!("{who}: not what eval compiled")));
+    }
+    module_arg(vm, v, who)
+}
+
 /// `value_to_sexp` for `eval`, metered: data shared many times converts
 /// to far more syntax than it holds.
 fn value_to_sexp_metered(v: Value, meter: &Meter) -> Result<reader::Sexp, Error> {
@@ -1021,8 +1033,28 @@ pub fn install(vm: &mut Vm) {
             let n = std::thread::available_parallelism().map_or(1, |n| n.get());
             Ok(Value::int_unchecked(n as i64))
         };
-        "(%push-handler handler)" => |vm: &mut Vm, a, _| { let h = vm.root(arg(vm, a, 0)); vm.push_proc_handler(h); Ok(Value::VOID) };
-        "(%push-wind after)" => |vm: &mut Vm, a, _| { let after = vm.root(arg(vm, a, 0)); vm.push_wind(after); Ok(Value::VOID) };
+        "(%push-handler handler)" => |vm: &mut Vm, a, _| { let h = vm.root(arg(vm, a, 0)); vm.push_proc_handler(h, None); Ok(Value::VOID) };
+        "(%push-guard handler)" => |vm: &mut Vm, a, _| { let h = vm.root(arg(vm, a, 0)); vm.push_proc_handler(h, Some(a)); Ok(Value::VOID) };
+        "(%push-wind before after)" => |vm: &mut Vm, a, _| {
+            let thunks = vm.make_vector_raw(&[arg(vm, a, 0), arg(vm, a, 1)]);
+            vm.push_wind(thunks, a);
+            Ok(Value::VOID) };
+        "(%begin-cleanup)" => |vm: &mut Vm, _, _| { vm.begin_cleanup(); Ok(Value::VOID) };
+        "(%keep-frame! proc)" => |vm: &mut Vm, a, _| { let f = arg(vm, a, 0); vm.keep_frame(f); Ok(Value::VOID) };
+        // Whether the module of the `eval` this is a tail call of is now MODULE.
+        "(%switch-module! module before)" => |vm: &mut Vm, a, _| {
+            let m = evaluated_module(vm, arg(vm, a, 0), "%switch-module!")?;
+            let before = arg(vm, a, 1);
+            Ok(Value::bool(vm.switch_module(m, before))) };
+        // Raise CONDITION where continuation K, of its handler, cannot be entered.
+        "(%raise-from k condition)" => |vm: &mut Vm, a, _| { let (k, c) = (arg(vm, a, 0), arg(vm, a, 1)); Err(vm.raise_from(k, c)) };
+        // Whether the raise a guard's handler runs for is unwound (`%at-raise`).
+        "(%raise-over?)" => |vm: &mut Vm, _, _| Ok(Value::bool(vm.raise_is_over()));
+        "(%raise-origin condition)" => |vm: &mut Vm, a, _| { let c = arg(vm, a, 0); Ok(vm.raise_origin(c)) };
+        // Whether calling continuation K would enter it (`%raise-again`).
+        "(%enterable? k)" => |vm: &mut Vm, a, _| { let k = arg(vm, a, 0); Ok(Value::bool(vm.enterable(k).is_ok())) };
+        // Entering a continuation, after the before thunk of one of its winds.
+        "(%wind-entered)" => |vm: &mut Vm, _, _| Err(vm.wind_entered());
         "(%resume-unwind)" => |vm: &mut Vm, _, _| Err(vm.resume_unwind());
         "(%pop-handler)" => |vm: &mut Vm, _, _| { vm.pop_handler(); Ok(Value::VOID) };
         // Handler procedures called as frames (prelude: `%handle-raise`,
@@ -1072,12 +1104,7 @@ pub fn install(vm: &mut Vm) {
                 // While what `eval` and `eval-source` compiled runs, its module is
         // current (#f: the current one stays), and the one before after.
                 "(%enter-module module)" => |vm: &mut Vm, a, _| {
-            let m = match arg(vm, a, 0) {
-                                m if m == Value::FALSE => vm.current_module(),
-                // The module of forms being evaluated (`%load-forms`).
-                m if vm.foreign_raw(m).is_some() => crate::vm::Vm::forms_module(&*forms_arg(vm, m, "%enter-module")?),
-                m => module_arg(vm, m, "eval")?,
-            };
+            let m = evaluated_module(vm, arg(vm, a, 0), "%enter-module")?;
             vm.enter_module(m);
             Ok(Value::VOID) };
                 "(%leave-module)" => |vm: &mut Vm, _, _| { vm.leave_module(); Ok(Value::VOID) };

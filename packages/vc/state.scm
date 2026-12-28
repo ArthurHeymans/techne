@@ -22,7 +22,7 @@
 (define (call-with-vc-write-lease repo thunk)
   "Run THUNK while this runtime holds the private lease for REPO."
   (let ((db (sqlite-open (string-append (recovery-path repo) ".lease.sqlite") #:private? #t)))
-    (dynamic-wind (lambda () #f)
+    (unwind-protect
                   (lambda () (call-with-sqlite-lease db thunk))
                   (lambda () (sqlite-close db)))))
 

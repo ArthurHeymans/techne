@@ -23,6 +23,7 @@ use std::{
 
 pub use crate::bundle::PackagePrefix;
 use crate::{
+    compiler::{all_syntax, syntax_binding},
     reader::{self, Sexp, display_sexp, intern, strip, symbol_name},
     vm::{CallerPackage, Error, Forms, GlobalBinding, ROOT_MODULE, SourceProvenance, Vm, predeclare},
 };
@@ -62,8 +63,8 @@ pub const FEATURES: &[&str] = &[
 ];
 
 /// R7RS-small libraries and the identifiers they export (from chibi-scheme's
-/// lib/scheme). Identifiers Techne lacks (see runtime/R7RS.md) are skipped
-/// on import; syntax such as `define` and `lambda` is visible everywhere.
+/// lib/scheme). Syntax such as `define` and `lambda` is visible everywhere
+/// by its own name; an import set may give it another.
 const STANDARD: &[(&str, &str)] = &[
     ("case-lambda", "case-lambda"),
     ("complex", "angle imag-part magnitude make-polar make-rectangular real-part"),
@@ -120,6 +121,7 @@ const STANDARD: &[(&str, &str)] = &[
     ),
     ("inexact", "acos asin atan cos exp finite? infinite? log nan? sin sqrt tan"),
     ("lazy", "delay force delay-force make-promise promise?"),
+    ("load", "load"),
     ("process-context", "get-environment-variable get-environment-variables command-line exit emergency-exit"),
     ("read", "read"),
     ("repl", "interaction-environment"),
@@ -445,9 +447,12 @@ impl Vm {
                     Some(Builtin::Techne) => Ok(self.root_bindings()),
                     Some(Builtin::Standard(ids)) => Ok(ids
                         .split_whitespace()
+                        // Not in a world without the prelude, or not
+                        // granted what the identifier needs: skipped.
                         .filter_map(|id| {
                             let sym = intern(id);
-                            self.bindings.get(&(ROOT_MODULE, sym)).map(|b| (sym, b.clone()))
+                            let binding = self.bindings.get(&(ROOT_MODULE, sym)).cloned().or_else(|| syntax_binding(sym));
+                            binding.map(|b| (sym, b))
                         })
                         .collect()),
                     None => {
@@ -462,7 +467,8 @@ impl Vm {
     /// Every root binding, for an import set that selects from the root:
     /// natives as well as what the prelude defines.
     fn root_bindings(&self) -> Vec<(u32, GlobalBinding)> {
-        self.bindings.iter().filter(|((m, _), _)| *m == ROOT_MODULE).map(|(&(_, s), b)| (s, b.clone())).collect()
+        let bound = self.bindings.iter().filter(|((m, _), _)| *m == ROOT_MODULE).map(|(&(_, s), b)| (s, b.clone()));
+        bound.chain(all_syntax()).collect()
     }
 
     /// Verify that code with loader-issued `provenance` may define or claim library `parts`.
@@ -801,34 +807,51 @@ impl Vm {
         let caller = self.resolve_caller_package(module, file);
         for clause in clauses {
             let items = clause.list().filter(|l| !l.is_empty()).ok_or_else(|| Error::new("cond-expand: bad clause"))?;
-            if items[0].is_sym("else") || self.requirement(&items[0], caller.as_ref(), dir)? {
+            if items[0].sym().is_some_and(|s| self.requirement_name(module, s).as_deref() == Some("else"))
+                || self.requirement(module, &items[0], caller.as_ref(), dir)?
+            {
                 return Ok(items[1..].to_vec());
             }
         }
         Ok(Vec::new())
     }
 
-    fn requirement(&mut self, req: &Sexp, caller: Option<&CallerPackage>, dir: &Path) -> R<bool> {
-        crate::nested(|| self.requirement_step(req, caller, dir))
+    /// What `sym` means in a requirement in `module`: the name an import
+    /// renamed, else its own; nothing if `module` defines it.
+    fn requirement_name(&self, mut module: u32, mut sym: u32) -> Option<std::rc::Rc<str>> {
+        // One a macro wrote means what it does where the macro is defined.
+        while let Some(a) = self.symbols.borrow().alias(sym) {
+            (module, sym) = (a.module, a.orig);
+        }
+        // `not` is a procedure.
+        let root = match self.lookup_global(module, sym) {
+            Some(GlobalBinding::Var(g)) => self.root_name(g),
+            _ => None,
+        };
+        root.or_else(|| self.keyword(module, sym)).map(symbol_name)
     }
 
-    fn requirement_step(&mut self, req: &Sexp, caller: Option<&CallerPackage>, dir: &Path) -> R<bool> {
+    fn requirement(&mut self, module: u32, req: &Sexp, caller: Option<&CallerPackage>, dir: &Path) -> R<bool> {
+        crate::nested(|| self.requirement_step(module, req, caller, dir))
+    }
+
+    fn requirement_step(&mut self, module: u32, req: &Sexp, caller: Option<&CallerPackage>, dir: &Path) -> R<bool> {
         if let Some(s) = req.sym() {
             return Ok(FEATURES.contains(&&*symbol_name(strip(s))));
         }
         let items = req.list().filter(|l| !l.is_empty()).ok_or_else(|| Error::new("cond-expand: bad requirement"))?;
         let all = |vm: &mut Vm, and: bool| -> R<bool> {
             for r in &items[1..] {
-                if vm.requirement(r, caller, dir)? != and {
+                if vm.requirement(module, r, caller, dir)? != and {
                     return Ok(!and);
                 }
             }
             Ok(and)
         };
-        match &*items[0].sym().map(|s| symbol_name(strip(s))).unwrap_or_else(|| "".into()) {
+        match &*items[0].sym().and_then(|s| self.requirement_name(module, s)).unwrap_or_else(|| "".into()) {
             "and" => all(self, true),
             "or" => all(self, false),
-            "not" if items.len() == 2 => Ok(!self.requirement(&items[1], caller, dir)?),
+            "not" if items.len() == 2 => Ok(!self.requirement(module, &items[1], caller, dir)?),
             "library" if items.len() == 2 => {
                 let parts = name_parts(&items[1]).ok_or_else(|| Error::new("cond-expand: bad library name"))?;
                 // File discovery still establishes availability; a dead

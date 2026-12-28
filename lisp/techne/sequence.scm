@@ -407,8 +407,7 @@ between START and END."
         (has-err? #f))
     (let loop ((rest cursors))
       (when (pair? rest)
-        (dynamic-wind
-          (lambda () (void))
+        (unwind-protect
           (lambda ()
             (guard (e (#t (unless has-err?
                             (set! first-err e)
@@ -520,8 +519,7 @@ between START and END."
     ((_ ((a acc init) ...) (opens ...) (steps ...) body ...)
      (let ((opened '())
            (normal-exit? #f))
-       (dynamic-wind
-         (lambda () (void))
+       (unwind-protect
          (lambda ()
            (call-with-values
              (lambda ()

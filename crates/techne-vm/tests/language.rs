@@ -25,6 +25,15 @@ fn run(name: &str, src: &str, stress: Option<&str>) -> (String, String, bool) {
     run_file(&file, stress)
 }
 
+/// `check_env` without collecting at every allocation.
+fn check_one(name: &str, src: &str, env: &[(&str, &str)], expected: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(format!("{name}.scm"));
+    std::fs::write(&file, src).unwrap();
+    let (out, err, ok) = run_file_env(&file, None, env);
+    assert!(ok && out == expected, "{name} {env:?}: {out:?}\nstderr: {err}");
+}
+
 fn check(name: &str, src: &str, expected: &str) {
     check_env(name, src, &[], expected);
 }
@@ -37,6 +46,203 @@ fn check_env(name: &str, src: &str, env: &[(&str, &str)], expected: &str) {
     for stress in [None, Some("1"), Some("full")] {
         let (out, err, ok) = run_file_env(&file, stress, env);
         assert!(ok && out == expected, "{name} (stress={stress:?})\nexpected {expected:?}\ngot {out:?}\nstderr: {err}");
+    }
+}
+
+/// R7RS 3.5: what `call/cc`, `apply`, `call-with-values` and `eval` call is a
+/// tail call. Each loop would hold hundreds of MB if a frame stayed.
+#[test]
+fn control_procedures_make_tail_calls() {
+    let source = r#"
+        (define (by-call/cc n) (call/cc (lambda (k) (if (= n 0) 'done (by-call/cc (- n 1))))))
+        (define (by-apply n) (if (= n 0) 'done (apply by-apply (list (- n 1)))))
+        (define (by-values n) (call-with-values (lambda () (- n 1)) (lambda (n) (if (= n 0) 'done (by-values n)))))
+        (define (by-escaping n) (call/cc (lambda (k) (k (if (= n 0) 'done #f)))) (if (= n 0) 'done (by-escaping (- n 1))))
+        (define (entered-again n) (let ((k #f) (i 0)) (call/cc (lambda (c) (set! k c))) (set! i (+ i 1)) (if (< i n) (k #f) 'done)))
+        (define n 1000000)
+        (display (list (by-call/cc n) (by-apply n) (by-values n) (by-escaping n) (entered-again n)))
+    "#;
+    let dir = std::env::temp_dir().join(format!("techne-lang-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("tail-calls.scm");
+    std::fs::write(&file, source).unwrap();
+    for jit in ["0", "1"] {
+        let (out, err, ok) = run_file_env(&file, None, &[("TECHNE_JIT", jit), ("TECHNE_MEMORY_MB", "64")]);
+        assert!(ok && out == "(done done done done done)", "jit={jit}: {out}\n{err}");
+    }
+}
+
+/// A stack that ran out is a condition as any other to a `guard`, whatever
+/// its clauses are, and the cleanups on the way to it run, with room for
+/// guards and continuations of their own.
+#[test]
+fn a_stack_overflow_is_handled() {
+    let source = r#"
+        (define (deep n) (+ 1 (deep (+ n 1))))
+        (define (overflow) (deep 0))
+        (define (overflow? e) (and (error-object? e) (string-prefix? "stack overflow" (error-object-message e))))
+        (define seen '())
+        (define (note x) (set! seen (cons x seen)) #f)
+        (define (clause) (guard (e ((overflow? e) 'clause)) (overflow)))
+        (define (outer) (guard (e ((overflow? e) 'outer)) (guard (e ((note 'tested) 'inner)) (overflow))))
+        (define (cleaned)
+          (guard (e ((overflow? e) 'cleaned))
+            (dynamic-wind (lambda () #f)
+              (lambda () (unwind-protect overflow (lambda () (note (guard (e (#t 'guarded)) (error "in a cleanup"))))))
+              (lambda ()
+                (let ((live (list 'a 'b)))
+                  (note (call/cc (lambda (k) (k 'entered))))
+                  (collect-garbage 'full)
+                  (note live))))))
+        (define (once)
+          (set! seen '())
+          (let ((all (list (guard (e (else 'else)) (overflow)) (clause) (outer) (cleaned))))
+            (list all (reverse seen))))
+        (display (once)) (display (equal? (once) (once)))
+        (display (task-join (spawn clause)))
+    "#;
+    for jit in ["0", "1"] {
+        let env = [("TECHNE_JIT", jit), ("TECHNE_GC_VERIFY", "1")];
+        check_one("overflow", source, &env, "((else clause outer cleaned) (tested guarded entered (a b)))#tclause");
+    }
+}
+
+/// So is memory that ran out, by growing the stack too; one a program says
+/// so of itself is raised as any it raises.
+#[test]
+fn a_stack_out_of_memory_is_handled() {
+    let source = r#"
+        (define (deep n) (+ 1 (deep (+ n 1))))
+        (define (out? e) (and (error-object? e) (string-prefix? "out of memory" (error-object-message e))))
+        (define (once) (guard (e ((out? e) 'out)) (guard (e ((symbol? e) 'no)) (deep 0))))
+        (display (list (once) (once)))
+        (define own (guard (e (#t e)) (error "out of memory: not really")))
+        (display (with-exception-handler (lambda (e) 'went-on) (lambda () (guard (e ((symbol? e) 'no)) (raise-continuable own)))))
+    "#;
+    for jit in ["0", "1"] {
+        check_one("out-of-memory", source, &[("TECHNE_JIT", jit), ("TECHNE_MEMORY_MB", "160")], "(out out)went-on");
+    }
+}
+
+/// A `guard` takes a condition raised so deep that there is no memory to
+/// keep the stack, to raise it there again: whoever raised it.
+#[test]
+fn a_guard_needs_no_memory_for_the_stack() {
+    let source = r#"
+        (define held '())
+        (define (fill) (guard (e (else #f)) (let loop () (set! held (cons (make-vector 8192 0) held)) (loop))) (set! held (cdr held)))
+        (define (at-depth n thunk) (if (= n 0) (thunk) (+ 1 (at-depth (- n 1) thunk))))
+        (define (boom) (fill) (error "boom"))
+        (define (boom? e) (and (error-object? e) (equal? (error-object-message e) "boom")))
+        (define (caught thunk) (set! held '()) (guard (e (else 'lost)) (guard (e ((boom? e) 'caught)) (at-depth 100000 thunk))))
+        (display (list (caught boom)
+                       (caught (lambda () (guard (e ((symbol? e) 'no)) (boom))))
+                       (caught (lambda () (with-exception-handler (lambda (e) (raise e)) boom)))
+                       (caught (lambda () (task-join (spawn boom))))))
+    "#;
+    for jit in ["0", "1"] {
+        check_one("no-memory-for-the-stack", source, &[("TECHNE_JIT", jit), ("TECHNE_MEMORY_MB", "32")], "(caught caught caught caught)");
+    }
+}
+
+/// A condition that passed several guards still says where it was raised,
+/// also where the last could not enter that raise again.
+#[test]
+fn guards_keep_where_a_condition_was_raised() {
+    let source = r#"
+        (define (raiser) (error "boom"))
+        (define (from-raiser? thunk)
+          (define trace '())
+          (guard (e ((error-object? e) #t))
+            (with-exception-handler
+              (lambda (e) (set! trace (current-backtrace)) (raise e))
+              (lambda () (guard (e ((symbol? e) 'no)) (thunk)))))
+          (and (pair? trace) (string-prefix? "raiser" (car trace))))
+        (define (guarded) (guard (e ((symbol? e) 'no)) (+ 1 (raiser))))
+        (display (list (from-raiser? (lambda () (unwind-protect raiser void)))
+                       (from-raiser? (lambda () (unwind-protect guarded void)))
+                       (from-raiser? (lambda () (unwind-protect (lambda () (guard (e ((symbol? e) 'no)) (unwind-protect guarded void))) void)))))
+    "#;
+    for jit in ["0", "1"] {
+        check_env("where-raised", source, &[("TECHNE_JIT", jit)], "(#t #t #t)");
+    }
+}
+
+/// A `guard` outside a call Rust made is unwound to by that call, as for any
+/// error: what is wound outside it is left there, not in the call.
+#[test]
+fn an_overflow_leaves_a_call_from_rust() {
+    let source = r#"
+        (define (overflow? e) (and (error-object? e) (string-prefix? "stack overflow" (error-object-message e))))
+        (define left #f)
+        (define here (current-module))
+        (define (nested)
+          (eval '(define-library (over flow) (export x) (import (scheme base))
+                   (begin (define (deep n) (+ 1 (deep (+ n 1)))) (define x (dynamic-wind (lambda () #f) (lambda () (deep 0)) (lambda () #f)))))
+                here))
+        (define (go) (guard (e ((overflow? e) 'caught)) (dynamic-wind (lambda () #f) nested (lambda () (sleep 1) (set! left (current-module))))))
+        (display (list (go) (equal? left here)))
+        (set! left #f)
+        (display (list (task-join (spawn go)) (equal? left here)))
+    "#;
+    for jit in ["0", "1"] {
+        check_one("nested-overflow", source, &[("TECHNE_JIT", jit)], "(caught #t)(caught #t)");
+    }
+}
+
+/// `read-line` gives a line ended by a return as soon as that is there, and
+/// a linefeed that comes later is of the same end.
+#[test]
+fn a_return_ends_a_line_of_a_pipe() {
+    use std::io::{BufRead, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("lines.scm");
+    std::fs::write(&file, "(let loop ((l (read-line))) (write l) (newline) (flush-output-port) (if (string? l) (loop (read-line))))")
+        .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_techne-vm"))
+        .arg(&file)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let (send, lines) = std::sync::mpsc::channel();
+    let out = std::io::BufReader::new(child.stdout.take().unwrap());
+    std::thread::spawn(move || out.lines().for_each(|l| send.send(l.unwrap()).unwrap()));
+    for (sent, line) in [("one\r", "\"one\""), ("\ntwo\r\n", "\"two\""), ("\r", "\"\""), ("three\n", "\"three\"")] {
+        input.write_all(sent.as_bytes()).unwrap();
+        let got = lines.recv_timeout(std::time::Duration::from_secs(20));
+        assert_eq!(got.as_deref(), Ok(line), "after {sent:?}");
+    }
+    drop(input);
+    assert_eq!(lines.recv().unwrap(), "#<eof>");
+    assert!(child.wait().unwrap().success());
+}
+
+/// What `eval` evaluates is a tail call too, in the current module and, once entered, in
+/// another: an error after many shows none of the calls before it.
+#[test]
+fn eval_makes_tail_calls() {
+    let here = "(define here (interaction-environment))
+        (define (again n) (if (= n 0) (error \"the end\") (eval `(again ,(- n 1)) here)))
+        (again 100)";
+    let elsewhere = "(define there (environment '(scheme base) '(scheme eval)))
+        (eval '(define there #f) there)
+        (eval `(set! there ',there) there)
+        (eval '(define (again n) (if (= n 0) (error \"the end\") (eval `(again ,(- n 1)) there))) there)
+        (eval '(again 100) there)";
+    let between = "(define-library (own hook) (export hook) (import (scheme base)) (begin (define hook (vector #f))))
+        (import (own hook))
+        (define a (environment '(scheme base) '(own hook)))
+        (define b (environment '(scheme base) '(own hook)))
+        (define (again n) (if (= n 0) (error \"the end\") (eval `((vector-ref hook 0) ,(- n 1)) (if (even? n) a b))))
+        (vector-set! hook 0 again)
+        (again 100)";
+    for (name, source) in [("eval-here", here), ("eval-elsewhere", elsewhere), ("eval-between", between)] {
+        let (_, err, ok) = run(name, source, None);
+        assert!(!ok && err.contains("the end"), "{name}: {err}");
+        assert_eq!(err.lines().filter(|l| l.contains("in again")).count(), 1, "{name}: {err}");
+        assert!(err.lines().count() < 8, "{name}: {err}");
     }
 }
 

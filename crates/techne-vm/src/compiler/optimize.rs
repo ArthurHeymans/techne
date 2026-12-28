@@ -135,6 +135,27 @@ fn children_mut(e: &mut Expr, f: &mut impl FnMut(&mut Expr)) {
     }
 }
 
+/// The variables a function's `body` assigns, if it makes calls: a
+/// continuation taken in one of them copies the registers, and entered
+/// again must see what was assigned since. Asked of the optimized body,
+/// where the fields of a record may have become such variables.
+pub(super) fn resumed(body: &Expr) -> Vec<VarId> {
+    fn assigned(e: &Expr, out: &mut Vec<VarId>) {
+        crate::nested(|| {
+            if let Expr::SetLocal(v, _) = e {
+                out.push(*v);
+            }
+            children(e, &mut |e| assigned(e, out));
+        });
+    }
+    let mut out = Vec::new();
+    assigned(body, &mut out);
+    if !out.is_empty() && !any(body, &|e| matches!(e, Expr::Call(..) | Expr::Escape(..))) {
+        out.clear();
+    }
+    out
+}
+
 fn any(e: &Expr, test: &impl Fn(&Expr) -> bool) -> bool {
     crate::nested(|| {
         if test(e) {
@@ -326,7 +347,7 @@ impl Optimizer<'_, '_> {
     }
     fn var(&mut self) -> VarId {
         let v = self.c.vars.len();
-        self.c.vars.push(VarInfo { owner: self.owner, assigned: false, captured: false, captured_from: usize::MAX });
+        self.c.vars.push(VarInfo { owner: self.owner, assigned: false, captured: false, shared: false, captured_from: usize::MAX });
         v
     }
     fn walk(&mut self, e: &mut Expr) -> R<()> {
@@ -508,6 +529,7 @@ impl Optimizer<'_, '_> {
                         | Expr::Letrec(..)
                         | Expr::Guard { .. }
                         | Expr::Escape(..)
+                        | Expr::Capture(_)
                         | Expr::DefGlobal(..)
                 )
             {
@@ -671,6 +693,7 @@ impl Optimizer<'_, '_> {
                     let mut value = xs.pop().unwrap();
                     self.replace_fields(&mut value, v, fields, pair);
                     self.c.vars[fields[i]].assigned = true;
+                    self.c.assigns = true;
                     *e = Expr::SetLocal(fields[i], Box::new(value));
                 } else {
                     *e = Expr::Local(fields[i]);

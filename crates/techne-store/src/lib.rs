@@ -441,13 +441,13 @@ Raise if another user of this cache holds the lease. This is not an SQL
 transaction. The lease is released on return, failure or cancellation."
   (let ((lease (%sqlite-try-lease db)))
     (unless lease (error "Another task or runtime holds this database’s lease"))
-    (dynamic-wind (lambda () #f) proc (lambda () (%sqlite-release-lease lease)))))
+    (unwind-protect proc (lambda () (%sqlite-release-lease lease)))))
 
 (define (call-with-sqlite path proc)
   "Call PROC with an open database at PATH; return its result.
 Close the handle when PROC returns, fails or is cancelled."
   (let ((db (sqlite-open path)))
-    (dynamic-wind (lambda () #f) (lambda () (proc db)) (lambda () (sqlite-close db)))))
+    (unwind-protect (lambda () (proc db)) (lambda () (sqlite-close db)))))
 "#;
 
 /// Install SQLite natives and scope/lifetime wrappers on the shared runtime.

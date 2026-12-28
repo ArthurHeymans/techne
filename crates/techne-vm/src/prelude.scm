@@ -6,26 +6,50 @@
 ;; ----- control (no native callbacks, so tasks can suspend inside) -----
 
 (define (call/cc f)
-  "Call F with the current continuation, an escape-only one.
-Calling it returns its arguments from `call/cc` again, while that call
-has not returned; continuations cannot be re-entered."
-  (%with-escape f))
+  "Call F with the current continuation: what is done with the result.
+Calling that with values returns them from `call/cc`, also once it has
+returned, any number of times: it leaves and enters the extents of
+`dynamic-wind` in between. `call/ec` is cheaper for leaving only."
+  (f (%return-continuation)))
 (define call-with-current-continuation call/cc
   "Call F with the current continuation; the long name of `call/cc`.")
-(define call/ec call/cc
-  "Call F with an escape continuation, as `call/cc` does.")
+(define (call/ec f)
+  "Call F with a continuation that escapes from this call.
+Calling it returns its arguments from `call/ec`, while that call has not
+returned; after, it is an error."
+  (%with-escape f))
 
 (define (dynamic-wind before thunk after)
   "Call THUNK, calling BEFORE first and AFTER once it is left.
 AFTER runs however THUNK is left: by returning, an error or an escape,
 except when the execution is killed or its world poisoned. An error or
-escape from AFTER replaces the transfer that was leaving THUNK."
+escape from AFTER replaces the transfer that was leaving THUNK. A
+continuation of THUNK called once it is left (`call/cc`) enters it again:
+BEFORE runs first, and AFTER once it is left again."
   (before)
-  (%push-wind after)
+  (%push-wind before after)
   (let ((result (thunk)))
     (%pop-handler)
     (after)
     result))
+
+(define (unwind-protect thunk cleanup #:enter [enter #f])
+  "Call THUNK, then CLEANUP, once, however THUNK is left.
+Only a kill (`task-kill`) and `emergency-exit` leave without it. ENTER
+is called first, if given: what CLEANUP undoes, with nothing in between
+that could stop.
+For a resource that is let go: unlike the extent of a `dynamic-wind`,
+that of THUNK cannot be entered again once it is left, nor that of
+CLEANUP. A `guard` around it, none of whose clauses match, raises the
+condition from itself."
+  (if enter (enter))
+  (%push-wind #f cleanup)
+  (let ((result (thunk)))
+    (%begin-cleanup)
+    (cleanup)
+    (%pop-handler)
+    result))
+
 
 (define (with-exception-handler handler thunk)
   "Call THUNK with HANDLER handling what it raises.
@@ -57,16 +81,56 @@ it must not return."
             v))
         (raise obj))))
 
+;; `with-exception-handler` for a `guard`: HANDLER leaves THUNK. Where the
+;; stack or memory ran out it is called from here, THUNK left already.
+(define (%guarded handler thunk)
+  (%push-guard handler)
+  (let ((result (thunk)))
+    (%pop-handler)
+    result))
+
+;; Call F, what a `guard` does with CONDITION, with the continuation of
+;; its raise; or, if that was left already or there is no memory to keep it,
+;; with where it was, to say so if the guard raises the condition.
+(define (%at-raise condition f)
+  (f (or (if (%raise-over?) #f (%return-continuation #t)) (%raise-origin condition))))
+
+;; What a `guard` does when none of its clauses match: raise CONDITION
+;; again where it was raised, AGAIN, whose handlers may return to it. That
+;; may be over (an `unwind-protect`, a call from the host): then the guard
+;; raises it.
+(define (%raise-again again condition)
+  (if (%enterable? again)
+      (again (lambda () (raise-continuable condition)))
+      (%raise-from again condition)))
+
 ;; Evaluation compiles a form at a time and calls it from here, so what it
 ;; runs can wait in a task (no native calls back into Scheme). While it
 ;; runs, the module it is in is current (in the task).
+;; MODULE is named, or that of what `eval` compiled.
 (define (%in-module-while module thunk)
-  (dynamic-wind (lambda () (%enter-module module)) thunk %leave-module))
+  (let ((before (lambda () (%enter-module module))))
+    (before)
+    (%push-wind before %leave-module)
+    (let ((result (thunk)))
+      (%pop-handler)
+      (%leave-module)
+      result)))
+
 
 (define (eval expression [module #f])
   "Evaluate the datum EXPRESSION in MODULE, the current one by default.
 MODULE is named by a string: \"root\", \"user\" or a file's path."
-    (%in-module-while module (%compile-expression expression module)))
+  ;; The module current before is current after, whatever EXPRESSION does.
+  ;; Tail calls of `eval` in it share one frame that sees to that, as R7RS
+  ;; asks of a tail call.
+  (let ((run (%compile-expression expression module)))
+    (if (%switch-module! run (lambda () (%enter-module run)))
+        (run)
+        (%in-module-while run run))))
+(%keep-frame! %in-module-while)
+(%keep-frame! eval)
+
 
 ;; The forms read (`%read-forms`), run in the current module, which they
 ;; may change (`in-module`): the REPL's evaluation. A module a top-level
@@ -97,34 +161,43 @@ MODULE is named by a string: \"root\", \"user\" or a file's path."
 ;; first, whose unloading would take them from every other importer.
 (define (%load-forms forms)
   (define (load)
-    (dynamic-wind
-     (lambda () (%enter-module forms))
+    (unwind-protect
      (lambda ()
        (let ((value (%eval-forms forms)))
          ;; Only this successful path publishes a library. The wind's
          ;; cleanup also runs on failure, and unregisters it then.
          (%forms-evaluated forms)
          value))
-     (lambda () (%leave-module) (%module-loaded forms))))
+     (lambda () (%leave-module) (%module-loaded forms))
+     #:enter (lambda () (%enter-module forms))))
   (cond ((%forms-of-staging? forms)
          (let ((s (%staging-scope))) (if s (%call-in-scope s load) (load))))
         ((%forms-of-world? forms)
          (let ((tmp (%make-world-load-scope)) (key (%parameter-key current-scope)) (old (current-scope)) (ok #f))
-           (dynamic-wind
-            (lambda () (%task-local-set! key tmp))
+           (unwind-protect
             (lambda () (let ((v (load))) (set! ok #t) v))
-            (lambda () (%task-local-set! key old) (%finish-world-load-scope! tmp ok)))))
+            (lambda () (%task-local-set! key old) (%finish-world-load-scope! tmp ok))
+            #:enter (lambda () (%task-local-set! key tmp)))))
         (else (load))))
 
 (define (eval-source source module file)
   "Evaluate the forms of the string SOURCE in MODULE.
 Positions in errors and definitions refer to FILE."
-  (let ((forms (%read-forms source module file)))
-    ;; Forms an error left unevaluated go now, not in a collection's pause
-    ;; at some later key: a 100k-line text read takes 30 M to drop.
-    (dynamic-wind (lambda () #f)
-                  (lambda () (%in-module-while module (lambda () (%eval-forms forms))))
-                  (lambda () (%drop-forms forms)))))
+  (let ((forms (%read-forms source module file))
+        ;; Stands for the very module, and keeps it while a continuation may
+        ;; enter it again: FORMS let go of it once they are evaluated.
+        (in (%compile-expression #f module)))
+    ;; Not after an error or an escape: a continuation may come back for
+    ;; the forms left, and the collector takes them if none does.
+    (let ((value (%in-module-while in (lambda () (%eval-forms forms)))))
+      (%drop-forms forms)
+      value)))
+
+(define (load file [environment (interaction-environment)])
+  "Evaluate the forms of FILE in ENVIRONMENT; return the last one's value.
+ENVIRONMENT is the current module by default. Unlike `require`, it
+evaluates them each time, and defines what they define there."
+  (eval-source (file->string file) environment file))
 
 (define (load-module-from path text)
   "Load the module of the file at PATH from TEXT, unless it is loaded.
@@ -873,7 +946,7 @@ TYPE of ARG; without a type it is the default, for `t`."
 (restart-case expr (name formals body ...) ...): a handler invoking
 NAME unwinds to here and evaluates BODY with FORMALS bound."
     ((_ expr (name formals body ...) ...)
-     ((call/cc
+     ((call/ec
        (lambda (k)
          (let ((rs (list (%make-restart 'name
                                         (lambda args
@@ -1299,8 +1372,7 @@ STAGE calls its load thunk and checks the result before publication."
 ;; Returns (main-module-name generation).
 (define (%package-stage path)
   (let ((forms (%package-begin path)) (ok #f))
-    (dynamic-wind
-     (lambda () #f)
+    (unwind-protect
      (lambda () (%load-forms forms) (set! ok #t))
      (lambda () (unless ok (%package-end #f))))
     (%package-end #t)))

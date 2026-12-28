@@ -13,7 +13,7 @@
       "is_macro": false
     },
     "act-on!": {
-      "description": "(act-on! s t name #:minibuffer-context (mb-ctx #f))  procedure, @lisp@/editor/minibuffer.scm:846\n\nChoose an action on target T, named NAME, in session S.\nOptional MB-CTX enables batch/meta keys (E, S, A).",
+      "description": "(act-on! s t name #:minibuffer-context (mb-ctx #f))  procedure, @lisp@/editor/minibuffer.scm:844\n\nChoose an action on target T, named NAME, in session S.\nOptional MB-CTX enables batch/meta keys (E, S, A).",
       "is_macro": false
     },
     "action-default?": {
@@ -137,7 +137,7 @@
       "is_macro": false
     },
     "cancel-file-visit!": {
-      "description": "(cancel-file-visit! s)  procedure, @lisp@/editor/buffers.scm:327\n\nCancel any pending interactive asynchronous file visit in session S.",
+      "description": "(cancel-file-visit! s)  procedure, @lisp@/editor/buffers.scm:326\n\nCancel any pending interactive asynchronous file visit in session S.",
       "is_macro": false
     },
     "cancel-request!": {
@@ -169,7 +169,7 @@
       "is_macro": false
     },
     "changed-on-disk?": {
-      "description": "(changed-on-disk? e)  procedure, @lisp@/editor/files.scm:872\n\nReturn #t if E is the error of a save refused: the file changed since.",
+      "description": "(changed-on-disk? e)  procedure, @lisp@/editor/files.scm:871\n\nReturn #t if E is the error of a save refused: the file changed since.",
       "is_macro": false
     },
     "char-start": {
@@ -185,23 +185,23 @@
       "is_macro": false
     },
     "choice-arguments": {
-      "description": "(choice-arguments record)  procedure, @lisp@/editor/operations.scm:385\n\nReturn the `arguments` field of RECORD, a `recovery-choice` record.",
+      "description": "(choice-arguments record)  procedure, @lisp@/editor/operations.scm:387\n\nReturn the `arguments` field of RECORD, a `recovery-choice` record.",
       "is_macro": false
     },
     "choice-command": {
-      "description": "(choice-command record)  procedure, @lisp@/editor/operations.scm:383\n\nReturn the `command` field of RECORD, a `recovery-choice` record.",
+      "description": "(choice-command record)  procedure, @lisp@/editor/operations.scm:385\n\nReturn the `command` field of RECORD, a `recovery-choice` record.",
       "is_macro": false
     },
     "choice-doc": {
-      "description": "(choice-doc record)  procedure, @lisp@/editor/operations.scm:382\n\nReturn the `doc` field of RECORD, a `recovery-choice` record.",
+      "description": "(choice-doc record)  procedure, @lisp@/editor/operations.scm:384\n\nReturn the `doc` field of RECORD, a `recovery-choice` record.",
       "is_macro": false
     },
     "choice-label": {
-      "description": "(choice-label record)  procedure, @lisp@/editor/operations.scm:381\n\nReturn the `label` field of RECORD, a `recovery-choice` record.",
+      "description": "(choice-label record)  procedure, @lisp@/editor/operations.scm:383\n\nReturn the `label` field of RECORD, a `recovery-choice` record.",
       "is_macro": false
     },
     "choice-settles?": {
-      "description": "(choice-settles? record)  procedure, @lisp@/editor/operations.scm:386\n\nReturn the `settles` field of RECORD, a `recovery-choice` record.",
+      "description": "(choice-settles? record)  procedure, @lisp@/editor/operations.scm:388\n\nReturn the `settles` field of RECORD, a `recovery-choice` record.",
       "is_macro": false
     },
     "choose-recovery!": {
@@ -309,7 +309,7 @@
       "is_macro": false
     },
     "condition-choices": {
-      "description": "(condition-choices e)  procedure, @lisp@/editor/operations.scm:407\n\nReturn the recovery choices the condition E offers, a list.",
+      "description": "(condition-choices e)  procedure, @lisp@/editor/operations.scm:409\n\nReturn the recovery choices the condition E offers, a list.",
       "is_macro": false
     },
     "contract-effects": {
@@ -341,7 +341,7 @@
       "is_macro": false
     },
     "current-operation": {
-      "description": "(current-operation)  procedure, @source@/crates/techne-vm/src/prelude.scm:273\n\nReturn the operation the running code is part of, or #f: a parameter.",
+      "description": "(current-operation)  procedure, @source@/crates/techne-vm/src/prelude.scm:346\n\nReturn the operation the running code is part of, or #f: a parameter.",
       "is_macro": false
     },
     "current-prefix": {
@@ -393,7 +393,7 @@
       "is_macro": false
     },
     "default-directory": {
-      "description": "(default-directory s)  procedure, @lisp@/editor/buffers.scm:857\n\nReturn the directory of the focused pane's file in S, with a slash.\nWithout a file, it is the directory its buffer's mode says (a\ndirectory's listing is in that directory), else the working directory.",
+      "description": "(default-directory s)  procedure, @lisp@/editor/buffers.scm:856\n\nReturn the directory of the focused pane's file in S, with a slash.\nWithout a file, it is the directory its buffer's mode says (a\ndirectory's listing is in that directory), else the working directory.",
       "is_macro": false
     },
     "default-gpg-armor": {
@@ -433,7 +433,7 @@
       "is_macro": false
     },
     "default-trust-store-path": {
-      "description": "(default-trust-store-path)  procedure, @source@/crates/techne-vm/src/prelude.scm:273\n\nOptional file path for persisting approved project-setting digests.\nWhen `#f`, falls back to the editor trust-store hook (if registered), or\nkeeps trust decisions in memory in headless mode. Set to `'none` to keep\ndecisions in memory only.",
+      "description": "(default-trust-store-path)  procedure, @source@/crates/techne-vm/src/prelude.scm:346\n\nOptional file path for persisting approved project-setting digests.\nWhen `#f`, falls back to the editor trust-store hook (if registered), or\nkeeps trust decisions in memory in headless mode. Set to `'none` to keep\ndecisions in memory only.",
       "is_macro": false
     },
     "define-action": {
@@ -507,7 +507,7 @@
       "is_macro": false
     },
     "directory-entries": {
-      "description": "(directory-entries dir)  procedure, @lisp@/editor/files.scm:971\n\nReturn the entries of the directory DIR, sorted.\nA directory's has a slash after its name. DIR may be a location on\nanother machine.",
+      "description": "(directory-entries dir)  procedure, @lisp@/editor/files.scm:970\n\nReturn the entries of the directory DIR, sorted.\nA directory's has a slash after its name. DIR may be a location on\nanother machine.",
       "is_macro": false
     },
     "dismiss-decision!": {
@@ -515,7 +515,7 @@
       "is_macro": false
     },
     "display-buffer!": {
-      "description": "(display-buffer! s d #:select (select #f))  procedure, @lisp@/editor/buffers.scm:1009\n\nShow document D in session S, preserving the focused view by default.\nSELECT focuses D and permits replacing a focused output buffer with\nanother output buffer. File visits never join the popup cycle.",
+      "description": "(display-buffer! s d #:select (select #f))  procedure, @lisp@/editor/buffers.scm:1008\n\nShow document D in session S, preserving the focused view by default.\nSELECT focuses D and permits replacing a focused output buffer with\nanother output buffer. File visits never join the popup cycle.",
       "is_macro": false
     },
     "doc": {
@@ -683,7 +683,7 @@
       "is_macro": false
     },
     "drop-buffer!": {
-      "description": "(drop-buffer! s b)  procedure, @lisp@/editor/buffers.scm:940\n\nTake the buffer B off the buffer list, in session S.\nPanes showing it, in S and in every other attached session, show the\nnext buffer, also those \\[minibuffer-abort] in an open minibuffer\nwould bring back. A file's document stays open, with its unsaved edits.",
+      "description": "(drop-buffer! s b)  procedure, @lisp@/editor/buffers.scm:939\n\nTake the buffer B off the buffer list, in session S.\nPanes showing it, in S and in every other attached session, show the\nnext buffer, also those \\[minibuffer-abort] in an open minibuffer\nwould bring back. A file's document stays open, with its unsaved edits.",
       "is_macro": false
     },
     "edit!": {
@@ -703,7 +703,7 @@
       "is_macro": false
     },
     "error-with-choices": {
-      "description": "(error-with-choices choices message . irritants)  procedure, @lisp@/editor/operations.scm:416\n\nRaise an error of MESSAGE and IRRITANTS offering CHOICES.\nCHOICES are recovery choices (`make-choice`): the operation it fails\nkeeps them, for the user, or who it ran for, to choose from.",
+      "description": "(error-with-choices choices message . irritants)  procedure, @lisp@/editor/operations.scm:418\n\nRaise an error of MESSAGE and IRRITANTS offering CHOICES.\nCHOICES are recovery choices (`make-choice`): the operation it fails\nkeeps them, for the user, or who it ran for, to choose from.",
       "is_macro": false
     },
     "eval-region!": {
@@ -815,15 +815,15 @@
       "is_macro": false
     },
     "file-text": {
-      "description": "(file-text d)  procedure, @lisp@/editor/files.scm:948\n\nReturn the text of the file of the document D now, \"\" if it has none.\nA file on another machine is read through its endpoint; a codec-backed\ndocument's stored bytes are decoded through its codec.",
+      "description": "(file-text d)  procedure, @lisp@/editor/files.scm:947\n\nReturn the text of the file of the document D now, \"\" if it has none.\nA file on another machine is read through its endpoint; a codec-backed\ndocument's stored bytes are decoded through its codec.",
       "is_macro": false
     },
     "file-visit!": {
-      "description": "(file-visit! s path #:other-pane (other-pane? #f) #:line (line #f) #:column (column #f) #:async (force-async? #f) #:reload-clean (reload-clean? #f) #:journal-path (journal-path #f) #:alias (alias #f) #:pinned (pinned? #f) #:interactive (interactive? #t) #:on-pending (on-pending #f) #:on-shown (on-shown #f) #:on-ready (on-ready #f) #:on-fail (on-fail #f) #:on-cancel (on-cancel #f))  procedure, @lisp@/editor/buffers.scm:436\n\nOpen PATH in session S, running slow or remote opens asynchronously.\nAlready-open documents and fast local non-codec files open immediately.\nRemote files and codec-backed files (or when FORCE-ASYNC? is true) share a\ndeduplicated background decode task per path. When INTERACTIVE? is true (the\ndefault), opens supersede a prior interactive open in S and avoid hijacking\nfocus if S moved panes or opened a minibuffer while waiting; non-interactive\nopens (such as server `--wait` requests) run with independent waiters that are\nnot cancelled by interactive navigation or `C-g`.\nOTHER-PANE? displays the buffer in another pane; LINE and COLUMN move point\nonce opened; RELOAD-CLEAN? reloads an unmodified open document; JOURNAL-PATH\noverrides the journal file for a non-private local file; ALIAS records the\noriginal symlink pathname when PATH is already canonical; PINNED? suppresses\nre-canonicalization for a previously pinned local path; ON-PENDING, when an\nopen goes asynchronous, is called with a zero-argument cancellation thunk;\nON-SHOWN is called with (session document view) when displayed in S; ON-READY,\nON-FAIL, and ON-CANCEL override completion, failure, and cancellation handling.",
+      "description": "(file-visit! s path #:other-pane (other-pane? #f) #:line (line #f) #:column (column #f) #:async (force-async? #f) #:reload-clean (reload-clean? #f) #:journal-path (journal-path #f) #:alias (alias #f) #:pinned (pinned? #f) #:interactive (interactive? #t) #:on-pending (on-pending #f) #:on-shown (on-shown #f) #:on-ready (on-ready #f) #:on-fail (on-fail #f) #:on-cancel (on-cancel #f))  procedure, @lisp@/editor/buffers.scm:435\n\nOpen PATH in session S, running slow or remote opens asynchronously.\nAlready-open documents and fast local non-codec files open immediately.\nRemote files and codec-backed files (or when FORCE-ASYNC? is true) share a\ndeduplicated background decode task per path. When INTERACTIVE? is true (the\ndefault), opens supersede a prior interactive open in S and avoid hijacking\nfocus if S moved panes or opened a minibuffer while waiting; non-interactive\nopens (such as server `--wait` requests) run with independent waiters that are\nnot cancelled by interactive navigation or `C-g`.\nOTHER-PANE? displays the buffer in another pane; LINE and COLUMN move point\nonce opened; RELOAD-CLEAN? reloads an unmodified open document; JOURNAL-PATH\noverrides the journal file for a non-private local file; ALIAS records the\noriginal symlink pathname when PATH is already canonical; PINNED? suppresses\nre-canonicalization for a previously pinned local path; ON-PENDING, when an\nopen goes asynchronous, is called with a zero-argument cancellation thunk;\nON-SHOWN is called with (session document view) when displayed in S; ON-READY,\nON-FAIL, and ON-CANCEL override completion, failure, and cancellation handling.",
       "is_macro": false
     },
     "file-visit-pending?": {
-      "description": "(file-visit-pending? s)  procedure, @lisp@/editor/buffers.scm:322\n\nReturn #t if session S has an interactive async file visit in flight.",
+      "description": "(file-visit-pending? s)  procedure, @lisp@/editor/buffers.scm:321\n\nReturn #t if session S has an interactive async file visit in flight.",
       "is_macro": false
     },
     "find-codec": {
@@ -843,7 +843,7 @@
       "is_macro": false
     },
     "find-operation-record": {
-      "description": "(find-operation-record serial)  procedure, @lisp@/editor/operations.scm:729\n\nReturn the record of the operation SERIAL of this runtime, or #f.\n#f when it is forgotten: past the bounds of the logs, ended.",
+      "description": "(find-operation-record serial)  procedure, @lisp@/editor/operations.scm:731\n\nReturn the record of the operation SERIAL of this runtime, or #f.\n#f when it is forgotten: past the bounds of the logs, ended.",
       "is_macro": false
     },
     "find-option": {
@@ -851,7 +851,7 @@
       "is_macro": false
     },
     "forget-operation!": {
-      "description": "(forget-operation! r)  procedure, @lisp@/editor/operations.scm:720\n\nForget the operation of record R: its record leaves the logs.\nIts changes still name it, by number; asked for, it is forgotten.\nAny pending proposals it owns are rejected, without editing their\nsources. A pending operation is not forgotten: it is an error.",
+      "description": "(forget-operation! r)  procedure, @lisp@/editor/operations.scm:722\n\nForget the operation of record R: its record leaves the logs.\nIts changes still name it, by number; asked for, it is forgotten.\nAny pending proposals it owns are rejected, without editing their\nsources. A pending operation is not forgotten: it is an error.",
       "is_macro": false
     },
     "form-arguments": {
@@ -975,7 +975,7 @@
       "is_macro": false
     },
     "kept-operation-records": {
-      "description": "(kept-operation-records)  procedure, @lisp@/editor/operations.scm:685\n\nReturn the records of the operations kept, newest first.\nThey are those that made a change or failed, as far back as their\nbounds (`operations-kept-max`) let them be kept.",
+      "description": "(kept-operation-records)  procedure, @lisp@/editor/operations.scm:687\n\nReturn the records of the operations kept, newest first.\nThey are those that made a change or failed, as far back as their\nbounds (`operations-kept-max`) let them be kept.",
       "is_macro": false
     },
     "keymap-name": {
@@ -1011,7 +1011,7 @@
       "is_macro": false
     },
     "line-candidate": {
-      "description": "(line-candidate d pos #:annotation (annotation \"\"))  procedure, @lisp@/editor/buffers.scm:1052\n\nReturn a candidate for the line at POS of D.\nIts text is the line, its annotation ANNOTATION and the line's number,\nits target the line's location.",
+      "description": "(line-candidate d pos #:annotation (annotation \"\"))  procedure, @lisp@/editor/buffers.scm:1051\n\nReturn a candidate for the line at POS of D.\nIts text is the line, its annotation ANNOTATION and the line's number,\nits target the line's location.",
       "is_macro": false
     },
     "line-diff": {
@@ -1183,7 +1183,7 @@
       "is_macro": false
     },
     "make-choice": {
-      "description": "(make-choice label command arguments #:doc (doc \"\") #:settles (settles #t))  procedure, @lisp@/editor/operations.scm:388\n\nReturn a recovery choice, LABEL: invoking COMMAND with ARGUMENTS.\nARGUMENTS is a dict of data, as `invoke` takes them, which say what the\nchoice expects (a document as of a revision): invoked, they are checked\nagainst the state then, and refused if stale. DOC says what it does. A\nchoice that only shows something (comparing) does not settle the\nfailure: SETTLES #f.",
+      "description": "(make-choice label command arguments #:doc (doc \"\") #:settles (settles #t))  procedure, @lisp@/editor/operations.scm:390\n\nReturn a recovery choice, LABEL: invoking COMMAND with ARGUMENTS.\nARGUMENTS is a dict of data, as `invoke` takes them, which say what the\nchoice expects (a document as of a revision): invoked, they are checked\nagainst the state then, and refused if stale. DOC says what it does. A\nchoice that only shows something (comparing) does not settle the\nfailure: SETTLES #f.",
       "is_macro": false
     },
     "make-codec-result": {
@@ -1535,7 +1535,7 @@
       "is_macro": false
     },
     "operation-logs-bytes": {
-      "description": "(operation-logs-bytes)  procedure, @lisp@/editor/operations.scm:738\n\nReturn about how many bytes the logs' records hold: (trace kept).",
+      "description": "(operation-logs-bytes)  procedure, @lisp@/editor/operations.scm:740\n\nReturn about how many bytes the logs' records hold: (trace kept).",
       "is_macro": false
     },
     "operation-made-last-change?": {
@@ -1559,7 +1559,7 @@
       "is_macro": false
     },
     "operation-procedure": {
-      "description": "(operation-procedure proc #:fail (fail #t))  procedure, @lisp@/editor/operations.scm:356\n\nReturn PROC made to run in the operation current now.\nReturn PROC itself when there is none, or PROC is #f. FAIL is as\n`call-in-operation` takes it.",
+      "description": "(operation-procedure proc #:fail (fail #t))  procedure, @lisp@/editor/operations.scm:358\n\nReturn PROC made to run in the operation current now.\nReturn PROC itself when there is none, or PROC is #f. FAIL is as\n`call-in-operation` takes it.",
       "is_macro": false
     },
     "operation-proposals": {
@@ -1571,7 +1571,7 @@
       "is_macro": false
     },
     "operation-record?": {
-      "description": "(operation-record? obj)  procedure, @lisp@/editor/operations.scm:425\n\nReturn #t if OBJ is a `operation-record` record.",
+      "description": "(operation-record? obj)  procedure, @lisp@/editor/operations.scm:427\n\nReturn #t if OBJ is a `operation-record` record.",
       "is_macro": false
     },
     "operation-release!": {
@@ -1647,7 +1647,7 @@
       "is_macro": false
     },
     "path-exists?": {
-      "description": "(path-exists? path)  procedure, @lisp@/editor/files.scm:979\n\nReturn #t if something is at PATH, here or on another machine.",
+      "description": "(path-exists? path)  procedure, @lisp@/editor/files.scm:978\n\nReturn #t if something is at PATH, here or on another machine.",
       "is_macro": false
     },
     "path-language": {
@@ -1663,7 +1663,7 @@
       "is_macro": false
     },
     "pending-operation-records": {
-      "description": "(pending-operation-records)  procedure, @lisp@/editor/operations.scm:695\n\nReturn the records of the operations not ended, newest first.\nThey are listed from the work holding them, kept in the logs or not.",
+      "description": "(pending-operation-records)  procedure, @lisp@/editor/operations.scm:697\n\nReturn the records of the operations not ended, newest first.\nThey are listed from the work holding them, kept in the logs or not.",
       "is_macro": false
     },
     "point": {
@@ -1875,95 +1875,95 @@
       "is_macro": false
     },
     "read-directory-name": {
-      "description": "(read-directory-name s prompt initial accept)  procedure, @lisp@/editor/buffers.scm:867\n\nRead a directory's name in the minibuffer of S with PROMPT and INITIAL.\nIt is completed a directory at a time, as `read-file-name` completes:\nthe candidates are ./, the directory of the input itself, then ../ and\nthe subdirectories. Taking ./ calls (ACCEPT session directory) with its\nabsolute name, with a slash; taking another goes into it. The input\nnaming a directory that exists is selected first, so that RET takes\nit, whatever subdirectory was taken before and is listed first.\n\\[minibuffer-accept-input] takes the input as it is, also a directory\nthat does not exist yet.",
+      "description": "(read-directory-name s prompt initial accept)  procedure, @lisp@/editor/buffers.scm:866\n\nRead a directory's name in the minibuffer of S with PROMPT and INITIAL.\nIt is completed a directory at a time, as `read-file-name` completes:\nthe candidates are ./, the directory of the input itself, then ../ and\nthe subdirectories. Taking ./ calls (ACCEPT session directory) with its\nabsolute name, with a slash; taking another goes into it. The input\nnaming a directory that exists is selected first, so that RET takes\nit, whatever subdirectory was taken before and is listed first.\n\\[minibuffer-accept-input] takes the input as it is, also a directory\nthat does not exist yet.",
       "is_macro": false
     },
     "read-file-name": {
-      "description": "(read-file-name s prompt initial accept)  procedure, @lisp@/editor/buffers.scm:814\n\nRead a file name in the minibuffer of S with PROMPT and INITIAL.\nThe name is completed a directory at a time: the candidates are the\nentries of the input's directory. Taking a directory goes into it;\n(ACCEPT session path) gets a file's absolute path, also one that does\nnot exist yet. The input naming a directory that exists is selected\nfirst, as vertico selects it: taking it as it is gives ACCEPT the\ndirectory's path, with its slash.",
+      "description": "(read-file-name s prompt initial accept)  procedure, @lisp@/editor/buffers.scm:813\n\nRead a file name in the minibuffer of S with PROMPT and INITIAL.\nThe name is completed a directory at a time: the candidates are the\nentries of the input's directory. Taking a directory goes into it;\n(ACCEPT session path) gets a file's absolute path, also one that does\nnot exist yet. The input naming a directory that exists is selected\nfirst, as vertico selects it: taking it as it is gives ACCEPT the\ndirectory's path, with its slash.",
       "is_macro": false
     },
     "read-multiple-choice": {
-      "description": "(read-multiple-choice s prompt choices accept)  procedure, @lisp@/editor/minibuffer.scm:949\n\nAsk in session S for one of CHOICES with a single key.\nCHOICES are (key description value [face]). PROMPT is shown in the echo\narea and the choices below the panes, as which-key shows keys, each\ndescription in its FACE if it has one. A choice's key calls (ACCEPT\nsession value) in the operation of the command that asked. A key may\nbe a sequence, as \"k x\": its first key shows the choices under it;\nno key may be another's prefix. \\[keyboard-quit] quits, and another\nkey asks again. A prompt still open is quit first. Return at once.",
+      "description": "(read-multiple-choice s prompt choices accept)  procedure, @lisp@/editor/minibuffer.scm:947\n\nAsk in session S for one of CHOICES with a single key.\nCHOICES are (key description value [face]). PROMPT is shown in the echo\narea and the choices below the panes, as which-key shows keys, each\ndescription in its FACE if it has one. A choice's key calls (ACCEPT\nsession value) in the operation of the command that asked. A key may\nbe a sequence, as \"k x\": its first key shows the choices under it;\nno key may be another's prefix. \\[keyboard-quit] quits, and another\nkey asks again. A prompt still open is quit first. Return at once.",
       "is_macro": false
     },
     "record-arguments": {
-      "description": "(record-arguments record)  procedure, @lisp@/editor/operations.scm:452\n\nReturn the `arguments` field of RECORD, a `operation-record` record.",
+      "description": "(record-arguments record)  procedure, @lisp@/editor/operations.scm:454\n\nReturn the `arguments` field of RECORD, a `operation-record` record.",
       "is_macro": false
     },
     "record-choices": {
-      "description": "(record-choices record)  procedure, @lisp@/editor/operations.scm:462\n\nReturn the `choices` field of RECORD, a `operation-record` record.",
+      "description": "(record-choices record)  procedure, @lisp@/editor/operations.scm:464\n\nReturn the `choices` field of RECORD, a `operation-record` record.",
       "is_macro": false
     },
     "record-code": {
-      "description": "(record-code record)  procedure, @lisp@/editor/operations.scm:434\n\nReturn the `code` field of RECORD, a `operation-record` record.",
+      "description": "(record-code record)  procedure, @lisp@/editor/operations.scm:436\n\nReturn the `code` field of RECORD, a `operation-record` record.",
       "is_macro": false
     },
     "record-command": {
-      "description": "(record-command record)  procedure, @lisp@/editor/operations.scm:431\n\nReturn the `command` field of RECORD, a `operation-record` record.",
+      "description": "(record-command record)  procedure, @lisp@/editor/operations.scm:433\n\nReturn the `command` field of RECORD, a `operation-record` record.",
       "is_macro": false
     },
     "record-condition": {
-      "description": "(record-condition record)  procedure, @lisp@/editor/operations.scm:443\n\nReturn the `condition` field of RECORD, a `operation-record` record.",
+      "description": "(record-condition record)  procedure, @lisp@/editor/operations.scm:445\n\nReturn the `condition` field of RECORD, a `operation-record` record.",
       "is_macro": false
     },
     "record-contract": {
-      "description": "(record-contract record)  procedure, @lisp@/editor/operations.scm:455\n\nReturn the `contract` field of RECORD, a `operation-record` record.",
+      "description": "(record-contract record)  procedure, @lisp@/editor/operations.scm:457\n\nReturn the `contract` field of RECORD, a `operation-record` record.",
       "is_macro": false
     },
     "record-document": {
-      "description": "(record-document record)  procedure, @lisp@/editor/operations.scm:437\n\nReturn the `document` field of RECORD, a `operation-record` record.",
+      "description": "(record-document record)  procedure, @lisp@/editor/operations.scm:439\n\nReturn the `document` field of RECORD, a `operation-record` record.",
       "is_macro": false
     },
     "record-effects": {
-      "description": "(record-effects record)  procedure, @lisp@/editor/operations.scm:454\n\nReturn the `effects` field of RECORD, a `operation-record` record.",
+      "description": "(record-effects record)  procedure, @lisp@/editor/operations.scm:456\n\nReturn the `effects` field of RECORD, a `operation-record` record.",
       "is_macro": false
     },
     "record-operation": {
-      "description": "(record-operation record)  procedure, @lisp@/editor/operations.scm:429\n\nReturn the `op` field of RECORD, a `operation-record` record.",
+      "description": "(record-operation record)  procedure, @lisp@/editor/operations.scm:431\n\nReturn the `op` field of RECORD, a `operation-record` record.",
       "is_macro": false
     },
     "record-pending?": {
-      "description": "(record-pending? r)  procedure, @lisp@/editor/operations.scm:476\n\nReturn #t if the operation of record R has not ended.",
+      "description": "(record-pending? r)  procedure, @lisp@/editor/operations.scm:478\n\nReturn #t if the operation of record R has not ended.",
       "is_macro": false
     },
     "record-prefix": {
-      "description": "(record-prefix record)  procedure, @lisp@/editor/operations.scm:439\n\nReturn the `prefix` field of RECORD, a `operation-record` record.",
+      "description": "(record-prefix record)  procedure, @lisp@/editor/operations.scm:441\n\nReturn the `prefix` field of RECORD, a `operation-record` record.",
       "is_macro": false
     },
     "record-principal": {
-      "description": "(record-principal record)  procedure, @lisp@/editor/operations.scm:453\n\nReturn the `principal` field of RECORD, a `operation-record` record.",
+      "description": "(record-principal record)  procedure, @lisp@/editor/operations.scm:455\n\nReturn the `principal` field of RECORD, a `operation-record` record.",
       "is_macro": false
     },
     "record-revision": {
-      "description": "(record-revision record)  procedure, @lisp@/editor/operations.scm:438\n\nReturn the `revision` field of RECORD, a `operation-record` record.",
+      "description": "(record-revision record)  procedure, @lisp@/editor/operations.scm:440\n\nReturn the `revision` field of RECORD, a `operation-record` record.",
       "is_macro": false
     },
     "record-runs": {
-      "description": "(record-runs record)  procedure, @lisp@/editor/operations.scm:441\n\nReturn the `runs` field of RECORD, a `operation-record` record.",
+      "description": "(record-runs record)  procedure, @lisp@/editor/operations.scm:443\n\nReturn the `runs` field of RECORD, a `operation-record` record.",
       "is_macro": false
     },
     "record-settled": {
-      "description": "(record-settled record)  procedure, @lisp@/editor/operations.scm:463\n\nReturn the `settled` field of RECORD, a `operation-record` record.",
+      "description": "(record-settled record)  procedure, @lisp@/editor/operations.scm:465\n\nReturn the `settled` field of RECORD, a `operation-record` record.",
       "is_macro": false
     },
     "record-unavailable-arguments": {
-      "description": "(record-unavailable-arguments record)  procedure, @lisp@/editor/operations.scm:467\n\nReturn the `unavailable` field of RECORD, a `operation-record` record.",
+      "description": "(record-unavailable-arguments record)  procedure, @lisp@/editor/operations.scm:469\n\nReturn the `unavailable` field of RECORD, a `operation-record` record.",
       "is_macro": false
     },
     "record-violation": {
-      "description": "(record-violation record)  procedure, @lisp@/editor/operations.scm:457\n\nReturn the `violation` field of RECORD, a `operation-record` record.",
+      "description": "(record-violation record)  procedure, @lisp@/editor/operations.scm:459\n\nReturn the `violation` field of RECORD, a `operation-record` record.",
       "is_macro": false
     },
     "recording-start!": {
-      "description": "(recording-start! s directory #:frames (frames 100) #:interval (interval 100))  procedure, @lisp@/editor/capture.scm:138\n\nRecord S to a new private DIRECTORY: PNG frames and recording.scm.\nFRAMES is 1..300; INTERVAL is 50..10000 milliseconds between completions\nand requests. Stop at 256 MiB plus at most one frame. This is a timestamped\nframe sequence, not constant-rate video. A failed capture ends recording.",
+      "description": "(recording-start! s directory #:frames (frames 100) #:interval (interval 100))  procedure, @lisp@/editor/capture.scm:137\n\nRecord S to a new private DIRECTORY: PNG frames and recording.scm.\nFRAMES is 1..300; INTERVAL is 50..10000 milliseconds between completions\nand requests. Stop at 256 MiB plus at most one frame. This is a timestamped\nframe sequence, not constant-rate video. A failed capture ends recording.",
       "is_macro": false
     },
     "recording-stop!": {
-      "description": "(recording-stop! s)  procedure, @lisp@/editor/capture.scm:158\n\nStop S's recording. One already requested frame may still complete.",
+      "description": "(recording-stop! s)  procedure, @lisp@/editor/capture.scm:157\n\nStop S's recording. One already requested frame may still complete.",
       "is_macro": false
     },
     "recovery-choice?": {
-      "description": "(recovery-choice? obj)  procedure, @lisp@/editor/operations.scm:379\n\nReturn #t if OBJ is a `recovery-choice` record.",
+      "description": "(recovery-choice? obj)  procedure, @lisp@/editor/operations.scm:381\n\nReturn #t if OBJ is a `recovery-choice` record.",
       "is_macro": false
     },
     "region-text": {
@@ -2015,7 +2015,7 @@
       "is_macro": false
     },
     "reload-document!": {
-      "description": "(reload-document! d)  procedure, @lisp@/editor/files.scm:923\n\nRead the file of the document D again if it changed since it was read.\nIt is refused while D has unsaved edits. Return #t if the text changed.",
+      "description": "(reload-document! d)  procedure, @lisp@/editor/files.scm:922\n\nRead the file of the document D again if it changed since it was read.\nIt is refused while D has unsaved edits. Return #t if the text changed.",
       "is_macro": false
     },
     "relocation-cancel!": {
@@ -2071,7 +2071,7 @@
       "is_macro": false
     },
     "revert-document!": {
-      "description": "(revert-document! d)  procedure, @lisp@/editor/files.scm:935\n\nRead the file of the document D again, its unsaved edits replaced.\nThe text becomes the file's as one edit by the current principal, which\nundo takes back. Return #t if the text changed.",
+      "description": "(revert-document! d)  procedure, @lisp@/editor/files.scm:934\n\nRead the file of the document D again, its unsaved edits replaced.\nThe text becomes the file's as one edit by the current principal, which\nundo takes back. Return #t if the text changed.",
       "is_macro": false
     },
     "review-operation-proposals": {
@@ -2107,7 +2107,7 @@
       "is_macro": false
     },
     "rpc-close!": {
-      "description": "(rpc-close! conn)  procedure, @lisp@/editor/rpc.scm:133\n\nClose CONN: its process is killed and its waiters fail.",
+      "description": "(rpc-close! conn)  procedure, @lisp@/editor/rpc.scm:132\n\nClose CONN: its process is killed and its waiters fail.",
       "is_macro": false
     },
     "rpc-closed?": {
@@ -2115,7 +2115,7 @@
       "is_macro": false
     },
     "rpc-connect": {
-      "description": "(rpc-connect program args #:directory (directory #f) #:environment (environment (quote ())) #:node (node #f) #:on-note (on-note (lambda (m p) #f)) #:on-ask (on-ask (lambda (m p) rpc-unsupported)) #:on-dead (on-dead (lambda () #f)) #:on-event (on-event #f))  procedure, @lisp@/editor/rpc.scm:177\n\nStart PROGRAM with ARGS in DIRECTORY, speaking JSON-RPC on its pipes.\nReturn the connection. ENVIRONMENT is an optional list of\n`(NAME . VALUE-OR-#f)` entries and NODE an optional remote endpoint, as\n`process-spawn` takes them. A task reads it, in the scope calling:\nnotifications go to ON-NOTE (method params), requests of the peer's to\nON-ASK (method params), which answers with a JSON value or\n`rpc-unsupported`, and answers wake `rpc-request!`'s. The process's\nstderr is read as it comes, and given to ON-EVENT or thrown away: a\npeer whose log nobody reads blocks on a full pipe and then on nothing\nelse, ever. When the process ends — or speaks out of frame, which ends\nit from here — the waiters fail and ON-DEAD runs. The scope owns the\nprocess, as every process is: shutting it kills the peer. ON-EVENT, if\ngiven, is told (direction text) of each message as it is written\n(`out`) and read (`in`), the JSON as it went, and of what the peer\nwrites to stderr (`err`): a log's. It must not wait, and its failure is\nits own.",
+      "description": "(rpc-connect program args #:directory (directory #f) #:environment (environment (quote ())) #:node (node #f) #:on-note (on-note (lambda (m p) #f)) #:on-ask (on-ask (lambda (m p) rpc-unsupported)) #:on-dead (on-dead (lambda () #f)) #:on-event (on-event #f))  procedure, @lisp@/editor/rpc.scm:176\n\nStart PROGRAM with ARGS in DIRECTORY, speaking JSON-RPC on its pipes.\nReturn the connection. ENVIRONMENT is an optional list of\n`(NAME . VALUE-OR-#f)` entries and NODE an optional remote endpoint, as\n`process-spawn` takes them. A task reads it, in the scope calling:\nnotifications go to ON-NOTE (method params), requests of the peer's to\nON-ASK (method params), which answers with a JSON value or\n`rpc-unsupported`, and answers wake `rpc-request!`'s. The process's\nstderr is read as it comes, and given to ON-EVENT or thrown away: a\npeer whose log nobody reads blocks on a full pipe and then on nothing\nelse, ever. When the process ends — or speaks out of frame, which ends\nit from here — the waiters fail and ON-DEAD runs. The scope owns the\nprocess, as every process is: shutting it kills the peer. ON-EVENT, if\ngiven, is told (direction text) of each message as it is written\n(`out`) and read (`in`), the JSON as it went, and of what the peer\nwrites to stderr (`err`): a log's. It must not wait, and its failure is\nits own.",
       "is_macro": false
     },
     "rpc-framer-clear!": {
@@ -2159,7 +2159,7 @@
       "is_macro": false
     },
     "rpc-waiting": {
-      "description": "(rpc-waiting conn)  procedure, @lisp@/editor/rpc.scm:129\n\nReturn how many requests of CONN wait for their answers.",
+      "description": "(rpc-waiting conn)  procedure, @lisp@/editor/rpc.scm:128\n\nReturn how many requests of CONN wait for their answers.",
       "is_macro": false
     },
     "rpc?": {
@@ -2179,7 +2179,7 @@
       "is_macro": false
     },
     "save-document-in-session!": {
-      "description": "(save-document-in-session! s d who #:after (after #f) #:on-fail (on-fail #f) #:on-cancel (on-cancel #f) #:overwrite (overwrite #f) #:if-clean (if-clean (quote write)))  procedure, @lisp@/editor/buffers.scm:641\n\nSave document D for session S, running codec or remote writes async.\nWHO names the command for error reporting. AFTER, when given, runs once\nthe save succeeds; ON-FAIL runs with the error condition if the save\nfails; ON-CANCEL runs if an asynchronous save is cancelled. OVERWRITE\nbypasses the external-change check. When IF-CLEAN is `'skip`, an\nalready-saved unmodified document is not rewritten and AFTER runs\nimmediately.",
+      "description": "(save-document-in-session! s d who #:after (after #f) #:on-fail (on-fail #f) #:on-cancel (on-cancel #f) #:overwrite (overwrite #f) #:if-clean (if-clean (quote write)))  procedure, @lisp@/editor/buffers.scm:640\n\nSave document D for session S, running codec or remote writes async.\nWHO names the command for error reporting. AFTER, when given, runs once\nthe save succeeds; ON-FAIL runs with the error condition if the save\nfails; ON-CANCEL runs if an asynchronous save is cancelled. OVERWRITE\nbypasses the external-change check. When IF-CLEAN is `'skip`, an\nalready-saved unmodified document is not rewritten and AFTER runs\nimmediately.",
       "is_macro": false
     },
     "screenshot!": {
@@ -2327,7 +2327,7 @@
       "is_macro": false
     },
     "show-in-other-pane!": {
-      "description": "(show-in-other-pane! s d)  procedure, @lisp@/editor/buffers.scm:980\n\nShow the document D in a new pane of S below the focused one.\nThe new pane is focused.",
+      "description": "(show-in-other-pane! s d)  procedure, @lisp@/editor/buffers.scm:979\n\nShow the document D in a new pane of S below the focused one.\nThe new pane is focused.",
       "is_macro": false
     },
     "show-lens!": {
@@ -2447,7 +2447,7 @@
       "is_macro": false
     },
     "take-target": {
-      "description": "(take-target s c)  procedure, @lisp@/editor/minibuffer.scm:824\n\nDo the default action on the target of candidate C in session S.\nThis is how `completing-read` accepts by default.",
+      "description": "(take-target s c)  procedure, @lisp@/editor/minibuffer.scm:822\n\nDo the default action on the target of candidate C in session S.\nThis is how `completing-read` accepts by default.",
       "is_macro": false
     },
     "take-violations!": {
@@ -2575,7 +2575,7 @@
       "is_macro": false
     },
     "traced-operation-records": {
-      "description": "(traced-operation-records)  procedure, @lisp@/editor/operations.scm:691\n\nReturn the records of the operations in the trace, newest first.",
+      "description": "(traced-operation-records)  procedure, @lisp@/editor/operations.scm:693\n\nReturn the records of the operations in the trace, newest first.",
       "is_macro": false
     },
     "undo-operation!": {
@@ -2659,15 +2659,15 @@
       "is_macro": false
     },
     "visit!": {
-      "description": "(visit! s path line column)  procedure, @lisp@/editor/buffers.scm:615\n\nShow line LINE, column COLUMN, of the file PATH in S's focused pane.\nLines and columns count from 1. Where the pane was is remembered for\n\\[xref-go-back] once navigation succeeds.",
+      "description": "(visit! s path line column)  procedure, @lisp@/editor/buffers.scm:614\n\nShow line LINE, column COLUMN, of the file PATH in S's focused pane.\nLines and columns count from 1. Where the pane was is remembered for\n\\[xref-go-back] once navigation succeeds.",
       "is_macro": false
     },
     "with-choices": {
-      "description": "(with-choices e choices)  procedure, @lisp@/editor/operations.scm:411\n\nMake the condition E offer CHOICES, recovery choices; return E.",
+      "description": "(with-choices e choices)  procedure, @lisp@/editor/operations.scm:413\n\nMake the condition E offer CHOICES, recovery choices; return E.",
       "is_macro": false
     },
     "without-operation": {
-      "description": "(without-operation thunk)  procedure, @lisp@/editor/operations.scm:365\n\nCall THUNK in no operation: what it commits names none.\nFor the editor's own text (*Messages*), which no command changes.",
+      "description": "(without-operation thunk)  procedure, @lisp@/editor/operations.scm:367\n\nCall THUNK in no operation: what it commits names none.\nFor the editor's own text (*Messages*), which no command changes.",
       "is_macro": false
     },
     "word-end": {

@@ -117,10 +117,12 @@ pub const SPECIAL_FORMS: &[&str] = &[
     "cond-expand",
     "match",
     "%with-escape",
+    "%return-continuation",
     "%binding-identity",
     "%define-local",
     "%closed-code",
     "%live-code",
+    "syntax-error",
 ];
 
 /// How each special form, and `syntax-rules`, is written, and its
@@ -216,6 +218,11 @@ pub const SPECIAL_FORM_DOCS: &[(&str, &str, &str)] = &[
     ),
     ("%with-escape", "(%with-escape f)", "Call F with an escape-only continuation."),
     (
+        "%return-continuation",
+        "(%return-continuation [try])",
+        "Return the continuation of the procedure being run.\nIt is what the caller does with the procedure's value (`call/cc`).\nWith TRY, any syntax, return #f if there is no memory to keep it.",
+    ),
+    (
         "%binding-identity",
         "(%binding-identity name)",
         "Return (slot module name) for the module binding NAME resolves to.\nPrivate live metadata for binding accessors, not a persistent reference.\nKeep a getter referring to the binding alongside it to retain its module.",
@@ -235,6 +242,11 @@ pub const SPECIAL_FORM_DOCS: &[(&str, &str, &str)] = &[
         "(%live-code receiver (param ...) [doc] body ...)",
         "Define a global as what RECEIVER returns, given the code of a procedure.\nUse it as the value of a definition. RECEIVER gets the procedure, its\nresolved expression, the binding slots of its callees, the identity of the\nglobal and a procedure that returns its value. Calls stay live.\nThis is a private compiler interface.",
     ),
+    (
+        "syntax-error",
+        "(syntax-error message datum ...)",
+        "Refuse to compile, with the string MESSAGE and the DATUMs.\nA macro's rule expands to it for a use that is wrong.",
+    ),
     // Syntax only within other forms.
     (
         "syntax-rules",
@@ -250,6 +262,22 @@ pub fn special_form_doc(name: &str) -> Option<(&'static str, &'static str)> {
 
 pub fn is_special_form(name: &str) -> bool {
     SPECIAL_FORMS.contains(&name)
+}
+
+/// Syntax that means something only within other forms.
+const AUXILIARY: &[&str] = &["else", "=>", "_", "...", "syntax-rules"];
+
+/// What an import set or an export takes for `sym` when no module binds
+/// it: syntax, which is visible by its own name everywhere.
+pub(crate) fn syntax_binding(sym: u32) -> Option<GlobalBinding> {
+    let syntax = special_form(sym).is_some() || AUXILIARY.contains(&&*symbol_name(sym));
+    syntax.then_some(GlobalBinding::Syntax(sym))
+}
+
+/// All syntax, as an import of the root module's names has it.
+pub(crate) fn all_syntax() -> impl Iterator<Item = (u32, GlobalBinding)> {
+    let names = SPECIAL_FORMS.iter().filter(|n| !n.starts_with('%')).chain(AUXILIARY);
+    names.map(|n| intern(n)).map(|sym| (sym, GlobalBinding::Syntax(sym)))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -294,6 +322,9 @@ enum Expr {
     LoopCall(LoopId, Vec<Expr>),
     /// `(%with-escape f)`: call `f` with an escape-only continuation.
     Escape(Box<Expr>, Pos),
+    /// `(%return-continuation)`: that of the function it is in, which is
+    /// therefore never inlined; whether to try only.
+    Capture(bool),
     /// `guard`: run `body`; on a raise bind the condition to `var` and run `handler`.
     Guard {
         var: VarId,
@@ -307,6 +338,9 @@ struct VarInfo {
     owner: FnId,
     assigned: bool,
     captured: bool,
+    /// Assigned in its function, which makes calls: a continuation taken in
+    /// one must share the variable, not copy its register.
+    shared: bool,
     /// A function whose capture chain to the owner is already recorded
     /// (`use_var`): uses from it again need no walk.
     captured_from: FnId,
@@ -372,6 +406,8 @@ pub(crate) struct Compiler<'v> {
     inlining: usize,
     /// Keep direct calls intact until the receiver has their identities.
     reflecting: bool,
+    /// Whether it made an `Expr::SetLocal`.
+    assigns: bool,
     /// The symbol `lambda`, which arguments are checked for (`procedure_arg`).
     lambda_sym: u32,
     /// Meters macro expansion, compiling and constants (`Meter`).
@@ -411,6 +447,7 @@ impl<'v> Compiler<'v> {
             fn_stack: Vec::new(),
             inlining: 0,
             reflecting: false,
+            assigns: false,
             lambda_sym: intern("lambda"),
         }
     }
@@ -465,7 +502,7 @@ impl<'v> Compiler<'v> {
 
     fn new_var(&mut self) -> VarId {
         let owner = *self.fn_stack.last().unwrap();
-        self.vars.push(VarInfo { owner, assigned: false, captured: false, captured_from: usize::MAX });
+        self.vars.push(VarInfo { owner, assigned: false, captured: false, shared: false, captured_from: usize::MAX });
         self.vars.len() - 1
     }
 
@@ -497,6 +534,7 @@ impl<'v> Compiler<'v> {
             Resolved::Global { module, sym } => match self.vm.lookup_global(module, sym) {
                 Some(GlobalBinding::Macro(m)) => Head::Macro(m),
                 Some(GlobalBinding::Var(g)) => Head::Global(g),
+                Some(GlobalBinding::Syntax(own)) => special_form(own).map_or(Head::Other, Head::Special),
                 None => match special_form(sym) {
                     Some(name) => Head::Special(name),
                     None => Head::Global(self.vm.global_var(module, sym)),
@@ -512,9 +550,20 @@ impl<'v> Compiler<'v> {
         let b = self.resolve_in(literal, m.env_depth.min(self.scopes.len()), m.module);
         match (a, b) {
             (Resolved::Global { module: ma, sym: sa }, Resolved::Global { module: mb, sym: sb }) => {
-                sa == sb && (ma == mb || self.vm.lookup_global(ma, sa).is_none())
+                match (self.vm.keyword(ma, sa), self.vm.keyword(mb, sb)) {
+                    (Some(x), Some(y)) => x == y,
+                    // The same definition, whatever imports call it.
+                    (None, None) => match (self.vm.lookup_global(ma, sa), self.vm.lookup_global(mb, sb)) {
+                        (Some(GlobalBinding::Var(x)), Some(GlobalBinding::Var(y))) => x == y,
+                        (Some(GlobalBinding::Macro(x)), Some(GlobalBinding::Macro(y))) => Rc::ptr_eq(&x, &y),
+                        _ => false,
+                    },
+                    _ => false,
+                }
             }
             (Resolved::Local(Binding::Var(x)), Resolved::Local(Binding::Var(y))) => x == y,
+            (Resolved::Local(Binding::Loop(x)), Resolved::Local(Binding::Loop(y))) => x == y,
+            (Resolved::Local(Binding::Macro(x)), Resolved::Local(Binding::Macro(y))) => Rc::ptr_eq(&x, &y),
             _ => false,
         }
     }
@@ -757,11 +806,48 @@ impl<'v> Compiler<'v> {
 
     fn parse_macro(&self, items: &[Sexp], env_depth: usize) -> R<(u32, Macro)> {
         match items {
-            [_, Sexp::Sym(name), spec] => {
-                let m = Macro::parse(strip(*name), spec, env_depth, self.module, &self.vm.files[self.file as usize]).map_err(Error::new)?;
-                Ok((*name, m))
-            }
+            [_, Sexp::Sym(name), spec] => Ok((*name, self.transformer(strip(*name), spec, env_depth)?)),
             _ => err("define-syntax: expected (define-syntax name (syntax-rules ...))"),
+        }
+    }
+
+    /// The macro `spec` is, `(syntax-rules ...)`, for the keyword `name`.
+    fn transformer(&self, name: u32, spec: &Sexp, env_depth: usize) -> R<Macro> {
+        if spec.list().and_then(|l| l.first()).is_none_or(|h| !self.aux_in(h, "syntax-rules", env_depth)) {
+            return err("only syntax-rules transformers are supported");
+        }
+        // By their own names, unless those are defined as something else.
+        let own = |name: &str| Some(intern(name)).filter(|s| self.aux_in(&Sexp::Sym(*s), name, env_depth)).into_iter().collect();
+        let (mut ellipses, mut wildcards): (Vec<u32>, Vec<u32>) = (own("..."), own("_"));
+        let renamed = |b: &GlobalBinding| matches!(b, GlobalBinding::Syntax(s) if special_form(*s).is_none());
+        let renames = self.vm.modules[self.module as usize].imports.values().any(renamed);
+        // Most name them so, and hold no other name for them to look for.
+        if renames || reader::contains_alias(spec) {
+            self.auxiliaries(spec, env_depth, renames, &mut ellipses, &mut wildcards);
+        }
+        let file = &self.vm.files[self.file as usize];
+        Macro::parse(name, spec, env_depth, self.module, file, (ellipses, wildcards)).map_err(Error::new)
+    }
+
+    /// The identifiers in `s` that are `...` and `_` by another name: one an
+    /// import gave them (if this module `renames` any), or an alias a macro
+    /// that wrote `s` made.
+    fn auxiliaries(&self, s: &Sexp, env_depth: usize, renames: bool, ellipses: &mut Vec<u32>, wildcards: &mut Vec<u32>) {
+        match s {
+            Sexp::Sym(sym) if renames || strip(*sym) != *sym => {
+                for (own, names) in [("...", ellipses), ("_", wildcards)] {
+                    if !names.contains(sym) && self.aux_in(s, own, env_depth) {
+                        names.push(*sym);
+                    }
+                }
+            }
+            Sexp::List(items, tail, _) => crate::nested(|| {
+                items.iter().chain(tail.as_deref()).for_each(|i| self.auxiliaries(i, env_depth, renames, ellipses, wildcards));
+            }),
+            Sexp::Vector(items) => {
+                crate::nested(|| items.iter().for_each(|i| self.auxiliaries(i, env_depth, renames, ellipses, wildcards)))
+            }
+            _ => {}
         }
     }
 
@@ -780,49 +866,77 @@ impl<'v> Compiler<'v> {
             Def(u32, Definiens<'a>),
             Expr(Cow<'a, Sexp>),
         }
-        // Forms are borrowed from the source; only macro output is owned.
-        let mut queue: VecDeque<Cow<Sexp>> = forms.iter().map(Cow::Borrowed).collect();
-        let mut items = Vec::new();
-        while let Some(form) = queue.pop_front() {
-            let form = match form {
-                Cow::Borrowed(f) => self.expand_head(f)?,
-                Cow::Owned(f) => Cow::Owned(match self.expand_head(&f)? {
-                    Cow::Owned(e) => e,
-                    Cow::Borrowed(_) => f,
-                }),
-            };
+        // Forms are borrowed from the source; only what a macro or an include
+        // makes is owned. Each has the file it is from.
+        let mut queue: VecDeque<(Cow<Sexp>, u32)> = match forms {
+            // Most bodies: one expression.
+            [only] => {
+                let form = self.expand_head(only)?;
+                let defines = ["begin", "define", "define-syntax", "define-record-type", "include", "include-ci", "cond-expand"];
+                if !self.special_of(&form).is_some_and(|name| defines.contains(&name)) {
+                    return self.expr(&form);
+                }
+                [(form, self.file)].into()
+            }
+            forms => forms.iter().map(|f| (Cow::Borrowed(f), self.file)).collect(),
+        };
+        let mut items = Vec::with_capacity(forms.len());
+        while let Some((form, file)) = queue.pop_front() {
+            let form = self.in_file(file, |c| {
+                Ok::<_, Error>(match form {
+                    Cow::Borrowed(f) => c.expand_head(f)?,
+                    Cow::Owned(f) => Cow::Owned(match c.expand_head(&f)? {
+                        Cow::Owned(e) => e,
+                        Cow::Borrowed(_) => f,
+                    }),
+                })
+            })?;
             match (self.special_of(&form), form) {
                 (Some("begin"), Cow::Borrowed(f)) => {
-                    f.list().unwrap_or(&[])[1..].iter().rev().for_each(|x| queue.push_front(Cow::Borrowed(x)));
+                    f.list().unwrap_or(&[])[1..].iter().rev().for_each(|x| queue.push_front((Cow::Borrowed(x), file)));
                 }
                 (Some("begin"), Cow::Owned(f)) => {
-                    f.list().unwrap_or(&[])[1..].iter().rev().for_each(|x| queue.push_front(Cow::Owned(x.clone())));
+                    f.list().unwrap_or(&[])[1..].iter().rev().for_each(|x| queue.push_front((Cow::Owned(x.clone()), file)));
+                }
+                (Some(name @ ("include" | "include-ci" | "cond-expand")), form) => {
+                    let spliced = self.in_file(file, |c| c.spliced(name, form.list().unwrap_or(&[])))?;
+                    spliced.into_iter().rev().for_each(|(f, file)| queue.push_front((Cow::Owned(f), file)));
                 }
                 (Some("define"), Cow::Borrowed(f)) => {
                     let (name, value) = define_parts(f.list().unwrap_or(&[]))?;
-                    items.push(Item::Def(name, value));
+                    items.push((Item::Def(name, value), file));
                 }
                 (Some("define"), Cow::Owned(f)) => {
                     let (name, value) = define_parts(f.list().unwrap_or(&[]))?;
-                    items.push(Item::Def(name, value.into_owned()));
+                    items.push((Item::Def(name, value.into_owned()), file));
                 }
                 (Some("define-syntax"), form) => {
                     let depth = self.scopes.len();
-                    let (name, m) = self.parse_macro(form.list().unwrap_or(&[]), depth)?;
+                    let (name, m) = self.in_file(file, |c| c.parse_macro(form.list().unwrap_or(&[]), depth))?;
                     self.scopes.last_mut().unwrap().push((name, Binding::Macro(Rc::new(m))));
                 }
-                (Some("define-record-type"), form) => queue.push_front(Cow::Owned(define_record_type(form.list().unwrap_or(&[]))?)),
-                (_, form) => items.push(Item::Expr(form)),
+                (Some("define-record-type"), form) => {
+                    queue.push_front((Cow::Owned(define_record_type(form.list().unwrap_or(&[]))?), file));
+                }
+                (_, form) => items.push((Item::Expr(form), file)),
             }
         }
-        let last_def = items.iter().rposition(|i| matches!(i, Item::Def(..)));
+        let expr = |c: &mut Self, item: Item, file: u32| match item {
+            Item::Expr(e) => c.in_file(file, |c| c.expr(&e)),
+            Item::Def(..) => unreachable!("a definition after the last"),
+        };
+        let seq = |mut exprs: Vec<Expr>| match exprs.len() {
+            0 => Expr::Void,
+            1 => exprs.pop().unwrap(),
+            _ => Expr::Seq(exprs),
+        };
+        let last_def = items.iter().rposition(|(i, _)| matches!(i, Item::Def(..)));
         let Some(last_def) = last_def else {
-            let exprs: Vec<Cow<Sexp>> = items.into_iter().map(|i| if let Item::Expr(e) = i { e } else { unreachable!() }).collect();
-            return self.seq_of(&exprs);
+            return Ok(seq(items.into_iter().map(|(i, file)| expr(self, i, file)).collect::<R<_>>()?));
         };
         // Bind every defined name first (letrec* scope).
         let mut vars = Vec::new();
-        for item in &items[..=last_def] {
+        for (item, _) in &items[..=last_def] {
             let v = self.new_var();
             self.vars[v].assigned = true;
             if let Item::Def(name, _) = item {
@@ -832,24 +946,14 @@ impl<'v> Compiler<'v> {
         }
         let mut bindings = Vec::new();
         let mut rest = Vec::new();
-        for (i, item) in items.into_iter().enumerate() {
-            match (i <= last_def, item) {
-                (true, Item::Def(name, value)) => bindings.push((vars[i], self.definiens(name, value)?)),
-                (true, Item::Expr(e)) => bindings.push((vars[i], self.expr(&e)?)),
-                (false, Item::Expr(e)) => rest.push(e),
-                (false, Item::Def(..)) => unreachable!(),
+        for (i, (item, file)) in items.into_iter().enumerate() {
+            match item {
+                Item::Def(name, value) => bindings.push((vars[i], self.in_file(file, |c| c.definiens(name, value))?)),
+                e if i <= last_def => bindings.push((vars[i], expr(self, e, file)?)),
+                e => rest.push(expr(self, e, file)?),
             }
         }
-        let body = self.seq_of(&rest)?;
-        Ok(Expr::Letrec(bindings, Box::new(body)))
-    }
-
-    fn seq_of(&mut self, forms: &[Cow<Sexp>]) -> R<Expr> {
-        Ok(match forms {
-            [] => Expr::Void,
-            [one] => self.expr(one)?,
-            many => Expr::Seq(many.iter().map(|e| self.expr(e)).collect::<R<_>>()?),
-        })
+        Ok(Expr::Letrec(bindings, Box::new(seq(rest))))
     }
 
     /// What a definition of `name` binds.
@@ -915,7 +1019,7 @@ impl<'v> Compiler<'v> {
             Resolved::Local(Binding::Loop(_)) => err(format!("loop name {} used as a value", display_name(sym))),
             Resolved::Local(Binding::Macro(_)) => err(format!("syntax {} used as a value", display_name(sym))),
             Resolved::Global { module, sym } => match self.vm.lookup_global(module, sym) {
-                Some(GlobalBinding::Macro(_)) => err(format!("syntax {} used as a value", display_name(sym))),
+                Some(GlobalBinding::Macro(_) | GlobalBinding::Syntax(_)) => err(format!("syntax {} used as a value", display_name(sym))),
                 Some(GlobalBinding::Var(g)) => Ok(Expr::Global(g)),
                 None if special_form(sym).is_some() => err(format!("syntax {} used as a value", display_name(sym))),
                 None => Ok(Expr::Global(self.vm.global_var(module, sym))),
@@ -973,7 +1077,7 @@ impl<'v> Compiler<'v> {
         match name {
             "quote" => literal(arg(1)?),
             "quasiquote" => {
-                let expanded = quasi(arg(1)?, 1, &self.meter).map_err(|e| self.halted(e))?;
+                let expanded = quasi(arg(1)?, 1, &self.meter, &|s, name| self.aux(s, name)).map_err(|e| self.halted(e))?;
                 self.expr(&expanded)
             }
             "%closed-code" => self.closed_code(items, pos),
@@ -1028,12 +1132,13 @@ impl<'v> Compiler<'v> {
                 }
             }
             "set!" => {
-                let target = arg(1)?.sym().ok_or(Error::new("set!: target must be an identifier"))?;
+                let target = arg(1)?.sym().ok_or_else(|| Error::new("set!: target must be an identifier"))?;
                 let value = self.expr(arg(2)?)?;
                 match self.resolve(target) {
                     Resolved::Local(Binding::Var(v)) => {
                         self.use_var(v);
                         self.vars[v].assigned = true;
+                        self.assigns = true;
                         Ok(Expr::SetLocal(v, Box::new(value)))
                     }
                     Resolved::Local(_) => err(format!("set!: {} is not a variable", display_name(target))),
@@ -1070,7 +1175,7 @@ impl<'v> Compiler<'v> {
             "and" => self.and(&items[1..]),
             "or" => self.or(&items[1..]),
             "let-syntax" | "letrec-syntax" => {
-                let bindings = arg(1)?.list().ok_or(Error::new("let-syntax: bad bindings"))?;
+                let bindings = arg(1)?.list().ok_or_else(|| Error::new("let-syntax: bad bindings"))?;
                 self.scopes.push(Vec::new());
                 // letrec-syntax transformers see each other; let-syntax ones
                 // only the enclosing scope.
@@ -1078,8 +1183,7 @@ impl<'v> Compiler<'v> {
                 let result = (|| {
                     for b in bindings {
                         let Some([Sexp::Sym(n), spec]) = b.list() else { return err("let-syntax: bad binding") };
-                        let m =
-                            Macro::parse(strip(*n), spec, depth, self.module, &self.vm.files[self.file as usize]).map_err(Error::new)?;
+                        let m = self.transformer(strip(*n), spec, depth)?;
                         self.scopes.last_mut().unwrap().push((*n, Binding::Macro(Rc::new(m))));
                     }
                     self.body(&items[2..])
@@ -1092,6 +1196,7 @@ impl<'v> Compiler<'v> {
                 let f = self.expr(arg(1)?)?;
                 Ok(Expr::Escape(Box::new(f), pos))
             }
+            "%return-continuation" => Ok(Expr::Capture(items.len() > 1)),
             "match" => {
                 let expanded = self.match_form(items)?;
                 self.expr(&expanded)
@@ -1104,6 +1209,11 @@ impl<'v> Compiler<'v> {
                 let forms = self.spliced(name, items)?;
                 let mut exprs = forms.iter().map(|(f, file)| self.in_file(*file, |c| c.expr(f))).collect::<R<Vec<_>>>()?;
                 Ok(if exprs.len() == 1 { exprs.pop().unwrap() } else { Expr::Seq(exprs).or_void() })
+            }
+            "syntax-error" => {
+                let Sexp::Str(message) = arg(1)? else { return err("syntax-error: expected a message string") };
+                let irritants = items[2..].iter().map(|i| format!(" {}", reader::display_sexp(i))).collect::<String>();
+                err(format!("{message}{irritants}"))
             }
             _ => unreachable!("special form {name}"),
         }
@@ -1139,7 +1249,7 @@ impl<'v> Compiler<'v> {
         for p in &fixed {
             let v = self.new_var();
             self.funcs[f].params.push(v);
-            scope.push((p.sym().ok_or(Error::new("lambda: parameter must be an identifier"))?, Binding::Var(v)));
+            scope.push((p.sym().ok_or_else(|| Error::new("lambda: parameter must be an identifier"))?, Binding::Var(v)));
         }
         if let Some(r) = rest {
             let v = self.new_var();
@@ -1230,6 +1340,10 @@ impl<'v> Compiler<'v> {
     fn template(&self, code: &Code) -> Option<Rc<Inline>> {
         code.inline
             .get_or_init(|| {
+                // In its caller it would take the caller's continuation.
+                if code.ops.iter().any(|op| matches!(op, Op::Capture { .. })) {
+                    return None;
+                }
                 let text = &self.vm.files.get(code.file as usize)?.text;
                 let (form, _) = reader::read_next(text.get(code.definition? as usize..)?).ok()??;
                 Inline::of(&form).map(Rc::new)
@@ -1301,7 +1415,7 @@ impl<'v> Compiler<'v> {
 
     fn bindings<'s>(&self, b: &'s Sexp) -> R<Vec<(u32, &'s Sexp)>> {
         b.list()
-            .ok_or(Error::new("bad binding list"))?
+            .ok_or_else(|| Error::new("bad binding list"))?
             .iter()
             .map(|pair| match pair.list() {
                 Some([Sexp::Sym(name), value]) => Ok((*name, value)),
@@ -1391,10 +1505,19 @@ impl<'v> Compiler<'v> {
         Ok(Expr::Loop(l, inits, Box::new(body?)))
     }
 
-    /// Whether `s` is the auxiliary syntax `name` (`else`, `=>`): that
-    /// identifier, not shadowed by a local binding.
+    /// Whether `s` is the syntax `name` (`else`, `=>`, `unquote`): that
+    /// identifier, or what an import calls it, not shadowed by a local
+    /// binding.
     fn aux(&self, s: &Sexp, name: &str) -> bool {
-        s.is_sym(name) && s.sym().is_some_and(|sym| !matches!(self.resolve(sym), Resolved::Local(_)))
+        self.aux_in(s, name, self.scopes.len())
+    }
+
+    /// `aux` among the outermost `depth` scopes.
+    fn aux_in(&self, s: &Sexp, name: &str, depth: usize) -> bool {
+        s.sym().is_some_and(|sym| match self.resolve_in(sym, depth, self.module) {
+            Resolved::Global { module, sym } => self.vm.keyword(module, sym).is_some_and(|own| reader::symbol_is(own, name)),
+            Resolved::Local(_) => false,
+        })
     }
 
     fn cond(&mut self, clauses: &[Sexp]) -> R<Expr> {
@@ -1405,7 +1528,7 @@ impl<'v> Compiler<'v> {
         let Some((first, rest)) = clauses.split_first() else {
             return Ok(Expr::Void);
         };
-        let clause = first.list().filter(|c| !c.is_empty()).ok_or(Error::new("cond: bad clause"))?;
+        let clause = first.list().filter(|c| !c.is_empty()).ok_or_else(|| Error::new("cond: bad clause"))?;
         if self.aux(&clause[0], "else") {
             return self.seq(&clause[1..]);
         }
@@ -1418,7 +1541,7 @@ impl<'v> Compiler<'v> {
         if self.aux(&clause[1], "=>") {
             // (let ((t test)) (if t (f t) (cond rest...)))
             let test = self.expr(&clause[0])?;
-            let f = self.expr(clause.get(2).ok_or(Error::new("cond: => needs a receiver"))?)?;
+            let f = self.expr(clause.get(2).ok_or_else(|| Error::new("cond: => needs a receiver"))?)?;
             let rest = self.cond(rest)?;
             let v = self.new_var();
             let call = Expr::Call(Box::new(f), vec![Expr::Local(v)], self.at(first.pos()).into());
@@ -1431,11 +1554,11 @@ impl<'v> Compiler<'v> {
     }
 
     fn case(&mut self, items: &[Sexp]) -> R<Expr> {
-        let key = self.expr(items.get(1).ok_or(Error::new("case: missing key"))?)?;
+        let key = self.expr(items.get(1).ok_or_else(|| Error::new("case: missing key"))?)?;
         let v = self.new_var();
         let mut result = Expr::Void;
         for clause in items[2..].iter().rev() {
-            let clause = clause.list().filter(|c| !c.is_empty()).ok_or(Error::new("case: bad clause"))?;
+            let clause = clause.list().filter(|c| !c.is_empty()).ok_or_else(|| Error::new("case: bad clause"))?;
             let body = match &clause[1..] {
                 // (datums => f): f applied to the key.
                 [arrow, f] if self.aux(arrow, "=>") => Expr::Call(Box::new(self.expr(f)?), vec![Expr::Local(v)], NO_POS.into()),
@@ -1445,7 +1568,7 @@ impl<'v> Compiler<'v> {
                 result = body;
                 continue;
             }
-            let data = clause[0].list().ok_or(Error::new("case: datums must be a list"))?;
+            let data = clause[0].list().ok_or_else(|| Error::new("case: datums must be a list"))?;
             if let Some(n) = reader::dangling_label(&clause[0]) {
                 return err(format!("#{n}# refers to a datum label outside these case datums"));
             }
@@ -1492,10 +1615,21 @@ impl<'v> Compiler<'v> {
     }
 
     /// `(guard (var clause...) body...)`: clauses as in `cond`; without a
-    /// matching clause the condition is raised again.
+    /// matching clause the condition is raised again, where it was raised.
     fn guard(&mut self, spec: &Sexp, body: &[Sexp]) -> R<Expr> {
-        let spec = spec.list().filter(|s| !s.is_empty()).ok_or(Error::new("guard: expected (var clause ...)"))?;
-        let var_sym = spec[0].sym().ok_or(Error::new("guard: expected a variable"))?;
+        let spec = spec.list().filter(|s| !s.is_empty()).ok_or_else(|| Error::new("guard: expected (var clause ...)"))?;
+        let var_sym = spec[0].sym().ok_or_else(|| Error::new("guard: expected a variable"))?;
+        // The condition's variable is in scope in the clauses.
+        let catches_all = |c: &Sexp| match c.list().and_then(|c| c.first()) {
+            Some(Sexp::Bool(true)) => true,
+            Some(test) => test.sym() != Some(var_sym) && self.aux(test, "else"),
+            None => false,
+        };
+        let falls_through = !spec[1..].last().is_some_and(catches_all);
+        // Until the prelude defines what this expands to, `raise` will do.
+        if falls_through && self.vm.lookup_global(ROOT_MODULE, intern("%raise-again")).is_some() {
+            return self.expr(&guard_raising_again(var_sym, &spec[1..], body));
+        }
         let body = self.body(body)?;
         let var = self.new_var();
         self.scopes.push(vec![(var_sym, Binding::Var(var))]);
@@ -1512,11 +1646,11 @@ impl<'v> Compiler<'v> {
     /// `cond` over inline tests; bindings are accessor expressions on the
     /// subject, bound with `let*` once a clause's tests pass.
     fn match_form(&mut self, items: &[Sexp]) -> R<Sexp> {
-        let subject = items.get(1).ok_or(Error::new("match: missing subject"))?;
+        let subject = items.get(1).ok_or_else(|| Error::new("match: missing subject"))?;
         let v = Sexp::Sym(make_alias(intern("subject"), 0, ROOT_MODULE));
         let mut clauses = vec![core("cond")];
         for clause in &items[2..] {
-            let parts = clause.list().filter(|p| !p.is_empty()).ok_or(Error::new("match: clause must be [pattern body ...]"))?;
+            let parts = clause.list().filter(|p| !p.is_empty()).ok_or_else(|| Error::new("match: clause must be [pattern body ...]"))?;
             let (guard, body) = match &parts[1..] {
                 [Sexp::Keyword(k), g, body @ ..] if &*symbol_name(*k) == "when" => (Some(g.clone()), body),
                 body => (None, body),
@@ -1681,6 +1815,9 @@ impl<'v> Compiler<'v> {
 
     fn generate(&mut self, f: FnId) -> R<u32> {
         let body = self.funcs[f].body.take().expect("function body");
+        if self.assigns {
+            optimize::resumed(&body).into_iter().for_each(|v| self.vars[v].shared = true);
+        }
         let mut g = Gen::default();
         let info = &self.funcs[f];
         let (params, rest, free, name) = (info.params.clone(), info.rest, info.free.clone(), info.name.clone());
@@ -1730,6 +1867,7 @@ impl<'v> Compiler<'v> {
             doc,
             jit: Default::default(),
             generation: self.vm.modules[self.module as usize].generation,
+            evaluated_in: self.funcs[f].parent.is_none().then_some(self.module),
             definition,
             inline: Default::default(),
             uses: Box::default(),
@@ -1739,7 +1877,7 @@ impl<'v> Compiler<'v> {
     }
 
     fn boxed(&self, v: VarId) -> bool {
-        self.vars[v].assigned && self.vars[v].captured
+        self.vars[v].shared || self.vars[v].assigned && self.vars[v].captured
     }
 
     fn constant(&mut self, g: &mut Gen, s: &Sexp, dst: Reg) {
@@ -2061,6 +2199,11 @@ impl<'v> Compiler<'v> {
                 }
                 g.emit(Op::Loop { t: head });
             }
+            Expr::Capture(try_) => {
+                let k = g.alloc();
+                g.emit(Op::Capture { dst: k, try_: *try_ });
+                g.finish(k, dest);
+            }
             Expr::Escape(f, pos) => {
                 let saved = g.at(*pos);
                 let res = g.alloc();
@@ -2322,7 +2465,7 @@ fn drop_expr(e: &mut Expr) {
                 take(body);
                 take(handler);
             }
-            Expr::Const(_) | Expr::Object(_) | Expr::Local(_) | Expr::Global(_) | Expr::Lambda(_) | Expr::Void => {}
+            Expr::Const(_) | Expr::Object(_) | Expr::Local(_) | Expr::Global(_) | Expr::Lambda(_) | Expr::Capture(_) | Expr::Void => {}
         }
     }
     let mut stack = Vec::new();
@@ -2786,51 +2929,82 @@ fn literal(s: &Sexp) -> R<Expr> {
     }
 }
 
+/// `guard` whose clauses may all fail, as R7RS 7.3 has it: they are tried
+/// at the guard, and with none the condition is raised again where it was
+/// raised, entered again, for the handlers outside:
+///
+/// ((%with-escape (lambda (leave)
+///    (%guarded
+///      (lambda (condition)
+///        ((%at-raise condition (lambda (again)
+///           (leave (lambda ()
+///             (let ((var condition))
+///               (cond clause ... (else (%raise-again again condition))))))))))
+///      (lambda () (let ((value (let () body ...))) (lambda () value)))))))
+fn guard_raising_again(var: u32, clauses: &[Sexp], body: &[Sexp]) -> Sexp {
+    let fresh = |name: &str| Sexp::Sym(make_alias(intern(name), 0, ROOT_MODULE));
+    let lambda = |params: Vec<Sexp>, body: Sexp| list(vec![core("lambda"), list(params), body]);
+    let bind = |v: Sexp, value: Sexp, body: Sexp| list(vec![core("let"), list(vec![list(vec![v, value])]), body]);
+    let (leave, again, condition, value) = (fresh("leave"), fresh("again"), fresh("condition"), fresh("value"));
+    let none = list(vec![core("else"), list(vec![core("%raise-again"), again.clone(), condition.clone()])]);
+    let cond = list([vec![core("cond")], clauses.to_vec(), vec![none]].concat());
+    let tried = lambda(vec![], bind(Sexp::Sym(var), condition.clone(), cond));
+    let at_guard = lambda(vec![again], list(vec![leave.clone(), tried]));
+    let handler = lambda(vec![condition.clone()], list(vec![list(vec![core("%at-raise"), condition, at_guard])]));
+    let body = list([vec![core("let"), list(vec![])], body.to_vec()].concat());
+    let protected = lambda(vec![], bind(value.clone(), body, lambda(vec![], value)));
+    let handled = list(vec![core("%guarded"), handler, protected]);
+    list(vec![list(vec![core("%with-escape"), lambda(vec![leave], handled)])])
+}
+
 /// Quasiquote expansion into list construction with root-module procedures.
 /// The expansion of quasiquoted `s`, each part a metered step: a long
 /// quasiquoted list expands to a deep nest of conses.
-fn quasi(s: &Sexp, depth: usize, meter: &Meter) -> R<Sexp> {
+fn quasi(s: &Sexp, depth: usize, meter: &Meter, is: Keyword) -> R<Sexp> {
     meter.step().map_err(Error::new)?;
-    crate::nested(|| quasi_step(s, depth, meter))
+    crate::nested(|| quasi_step(s, depth, meter, is))
 }
 
-fn quasi_step(s: &Sexp, depth: usize, meter: &Meter) -> R<Sexp> {
+/// Whether an identifier is the syntax of a name (`Compiler::aux`).
+type Keyword<'a> = &'a dyn Fn(&Sexp, &str) -> bool;
+
+fn quasi_step(s: &Sexp, depth: usize, meter: &Meter, is: Keyword) -> R<Sexp> {
     let quote = |s: &Sexp| list(vec![core("quote"), s.clone()]);
     match s {
-        Sexp::List(items, None, _) if items.len() == 2 && items[0].is_sym("unquote") => {
+        Sexp::List(items, None, _) if items.len() == 2 && is(&items[0], "unquote") => {
             if depth == 1 {
                 Ok(items[1].clone())
             } else {
-                Ok(list(vec![core("list"), quote(&items[0]), quasi(&items[1], depth - 1, meter)?]))
+                Ok(list(vec![core("list"), quote(&items[0]), quasi(&items[1], depth - 1, meter, is)?]))
             }
         }
         // A splice inside a nested quasiquote: its operand one level less
         // deep, as an unquote's is. At depth 1 the list around it splices.
-        Sexp::List(items, None, _) if items.len() == 2 && items[0].is_sym("unquote-splicing") && depth > 1 => {
-            Ok(list(vec![core("list"), quote(&items[0]), quasi(&items[1], depth - 1, meter)?]))
+        Sexp::List(items, None, _) if items.len() == 2 && depth > 1 && is(&items[0], "unquote-splicing") => {
+            Ok(list(vec![core("list"), quote(&items[0]), quasi(&items[1], depth - 1, meter, is)?]))
         }
-        Sexp::List(items, None, _) if items.len() == 2 && items[0].is_sym("quasiquote") => {
-            Ok(list(vec![core("list"), quote(&items[0]), quasi(&items[1], depth + 1, meter)?]))
+        Sexp::List(items, None, _) if items.len() == 2 && is(&items[0], "quasiquote") => {
+            Ok(list(vec![core("list"), quote(&items[0]), quasi(&items[1], depth + 1, meter, is)?]))
         }
         Sexp::List(items, tail, _) => {
             // `(a . ,x)` reads as (a unquote x): its last two items are
             // the tail (unquote x), unquoted, not two items. A vector's
             // items are only items.
             let n = items.len();
-            if tail.is_none() && n >= 3 && depth == 1 && items[n - 2].is_sym("unquote-splicing") {
+            if tail.is_none() && n >= 3 && depth == 1 && is(&items[n - 2], "unquote-splicing") {
                 return err("unquote-splicing in the tail of a list: there is nothing to splice it into");
             }
             match tail {
-                None if n >= 3 && (items[n - 2].is_sym("unquote") || items[n - 2].is_sym("quasiquote")) => {
-                    quasi_items(&items[..n - 2], Some(&Sexp::list_of(items[n - 2..].to_vec())), depth, meter)
+                None if n >= 3 && (is(&items[n - 2], "unquote") || is(&items[n - 2], "quasiquote")) => {
+                    quasi_items(&items[..n - 2], Some(&Sexp::list_of(items[n - 2..].to_vec())), depth, meter, is)
                 }
-                _ => quasi_items(items, tail.as_deref(), depth, meter),
+                _ => quasi_items(items, tail.as_deref(), depth, meter, is),
             }
         }
-        Sexp::Vector(items) => Ok(list(vec![core("list->vector"), quasi_items(items, None, depth, meter)?])),
+        Sexp::Vector(items) => Ok(list(vec![core("list->vector"), quasi_items(items, None, depth, meter, is)?])),
         Sexp::Dict(items) | Sexp::Set(items) => {
             let make = core(if matches!(s, Sexp::Dict(_)) { "dict" } else { "set" });
-            Ok(list(vec![core("apply"), make, quasi_items(items, None, depth, meter)?]))
+            Ok(list(vec![core("apply"), make, quasi_items(items, None, depth, meter, is)?]))
         }
         other => Ok(quote(other)),
     }
@@ -2838,15 +3012,15 @@ fn quasi_step(s: &Sexp, depth: usize, meter: &Meter) -> R<Sexp> {
 
 /// The list of quasiquoted ITEMS, each expanded (spliced where it is
 /// `,@`), ending in quasiquoted TAIL or the empty list.
-fn quasi_items(items: &[Sexp], tail: Option<&Sexp>, depth: usize, meter: &Meter) -> R<Sexp> {
+fn quasi_items(items: &[Sexp], tail: Option<&Sexp>, depth: usize, meter: &Meter, is: Keyword) -> R<Sexp> {
     let mut acc = match tail {
-        Some(t) => quasi(t, depth, meter)?,
+        Some(t) => quasi(t, depth, meter, is)?,
         None => list(vec![core("quote"), Sexp::list_of(vec![])]),
     };
     for item in items.iter().rev() {
         acc = match item.list() {
-            Some([h, e]) if h.is_sym("unquote-splicing") && depth == 1 => list(vec![core("append"), e.clone(), acc]),
-            _ => list(vec![core("cons"), quasi(item, depth, meter)?, acc]),
+            Some([h, e]) if depth == 1 && is(h, "unquote-splicing") => list(vec![core("append"), e.clone(), acc]),
+            _ => list(vec![core("cons"), quasi(item, depth, meter, is)?, acc]),
         };
     }
     Ok(acc)

@@ -150,8 +150,7 @@ TIMEOUT-MS bounds the entire network submission, including TLS negotiation."
              (watch (spawn (lambda ()
                              (sleep timeout-ms)
                              (unless (task-done? work) (set! timed-out? #t) (task-cancel work))))))
-        (dynamic-wind
-          (lambda () #f)
+        (unwind-protect
           (lambda ()
             (guard (e ((and timed-out? (task-cancelled-condition? e)) (error "SMTP submission timed out")))
               (task-join work)))

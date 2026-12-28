@@ -140,8 +140,7 @@ The directory is removed when PROC returns, raises, or unwinds."
              (ok (guard (e (#t (set! err e) #f)) (create-directory dir #o700) #t)))
         (cond
           (ok
-           (dynamic-wind
-             (lambda () #f)
+           (unwind-protect
              (lambda () (proc dir))
              (lambda () (guard (e (#t #f)) (delete-path dir #t)))))
           ((and (> tries 1)

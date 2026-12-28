@@ -57,8 +57,7 @@ The frontend may draw a newer snapshot; completion identifies that frame."
 (define (save-capture! path png lease snapshot width height)
   (let ((tmp (string-append path ".capture-" (hex-encode (random-bytes 8)))))
     (create-directory tmp #o700)
-    (dynamic-wind
-      (lambda () #f)
+    (unwind-protect
       (lambda ()
         (let ((file (string-append tmp "/frame.png")))
           (call-with-port (open-binary-output-file file) (lambda (p) (write-bytevector png p)))

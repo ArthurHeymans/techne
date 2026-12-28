@@ -403,8 +403,7 @@
                                (ensure-push-destination repo destination)
                                (vc-recovery-begin! repo title before #:destination destination))))
           (hash-table-set! st 'write-running #t)
-          (dynamic-wind
-            (lambda () #f)
+          (unwind-protect
             (lambda ()
               (run (cadr repo) program args #:input input #:env env #:said said
                    #:exit (lambda (status)

@@ -44,8 +44,7 @@
     ;; it accepts a request it consumes the entire reply, even if the caller
     ;; has since been cancelled. Never queue another caller behind a dead reader.
     (define (serve p inbox)
-      (dynamic-wind
-        (lambda () #f)
+      (unwind-protect
         (lambda ()
           (let loop ()
             (let ((item (channel-recv inbox)))
@@ -70,8 +69,7 @@
       ;; read even the first state.
       (define (left) (max 1 (quotient (* 1000 (- end (current-jiffy))) (jiffies-per-second))))
       (let* ((reply (make-channel 1)) (item (cons message reply)))
-        (dynamic-wind
-          (lambda () #f)
+        (unwind-protect
           (lambda ()
             (let ((result (if end
                               (and (select (send (requests d) item #t) (timeout (left) #f))
@@ -148,7 +146,7 @@ Close with desktop-close!."
       "Call F with a private display of SIZE.
 Close it on return or error."
       (let ((d (desktop-open #:size size)))
-        (dynamic-wind (lambda () #f) (lambda () (f d)) (lambda () (desktop-close! d)))))
+        (unwind-protect (lambda () (f d)) (lambda () (desktop-close! d)))))
 
     (define (desktop-state d)
       "Inspect D without requesting a frame."

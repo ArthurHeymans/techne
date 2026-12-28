@@ -128,8 +128,7 @@
     (define (hit? goal) (and cache (file-exists? (receipt goal)) (string=? (file->string (receipt goal)) (key goal))))
     (define (publish goal)
       (let ((tmp (path-join cache (string-append ".stage-" (hex-encode (random-bytes 16))))))
-        (dynamic-wind
-          (lambda () #f)
+        (unwind-protect
           (lambda ()
             (call-with-output-file tmp (lambda (p) (display (key goal) p)))
             ;; Another checker may have published the same result first.

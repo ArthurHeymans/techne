@@ -88,6 +88,16 @@
 (trace continuable)
 (check "continuable handler returns"
        42 (with-exception-handler (lambda (c) 41) continuable))
+;; Traced or not, a call can be entered again.
+(define again #f)
+(define (enterable x) (call/cc (lambda (k) (set! again k) x)))
+(define (enter-thrice) (let ((n 0)) (let ((v (enterable 1))) (set! n (+ n 1)) (if (< n 3) (again (+ v 1)) (list v n)))))
+(check "untraced, entered again" '(3 3) (enter-thrice))
+(trace enterable)
+(define entered-log (make-trace-log #:port #f))
+(check "traced, entered again" '(3 3) (parameterize ((current-trace-log entered-log)) (enter-thrice)))
+(check "each return recorded" '(call return return return) (phases entered-log))
+(untrace enterable)
 (check "continuable returns, not unwinds" '(call condition return) (phases log))
 (clear-trace-log! log)
 (define (risky)

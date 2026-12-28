@@ -25,6 +25,29 @@
       (let ((t (spawn (lambda () (in-module "root") (waits (current-module))))))
         (list (task-join t) (current-module))))
 
+;; Also when what it evaluates changes it by way of another name.
+(define home (current-module))
+(define mover (vector in-module))
+(define (moved form) (eval form home) (let ((here (current-module))) (in-module home) (equal? here home)))
+(test '(#t #t #t) (list (moved '(in-module "root")) (moved '((vector-ref mover 0) "root")) (moved '(let ((go in-module)) (go "root")))))
+;; Entered again, what it evaluates is in the module it was in, not in
+;; the one current by then.
+(test (list home home)
+  (let ((k #f) (seen '()))
+    (define (look) (call/cc (lambda (c) (set! k c))) (set! seen (cons (current-module) seen)))
+    (set! mover look)
+    (eval '(mover))
+    (if (null? (cdr seen)) (begin (in-module "root") (k #f)))
+    (in-module home)
+    seen))
+;; A library `eval` defines runs in the host's call: a continuation in one
+;; of its forms is entered again in that form.
+(eval '(define-library (entered again) (export r) (import (scheme base))
+         (begin (define r (let ((k #f) (n 0)) (let ((v (+ 100 (call/cc (lambda (c) (set! k c) 0))))) (set! n (+ n 1)) (if (< n 3) (k n) (list v n)))))))
+      home)
+(import (entered again))
+(test '(102 3) r)
+
 ;; Errors name the file and position.
 (test "car: expected pair, got 1" (guard (e (#t (condition/report-string e))) (eval-source "(car 1)" "user" "e.scm")))
 (test "e.scm:1:5: unexpected end of input: expected ) to close the form opened at 1:1"
