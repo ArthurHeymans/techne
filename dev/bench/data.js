@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798460355342,
+  "lastUpdate": 1798460357702,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -89101,6 +89101,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor Lisp loaded",
             "value": 119204,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "982a06727ae2cad279a4a1f42754151cb3bbf7ea",
+          "message": "Merge pull request #546 from ArthurHeymans/vm/reentrant-continuations\n\ntechne-vm: enter continuations again, and close the R7RS gaps left",
+          "timestamp": "2026-12-28T12:57:22+01:00",
+          "tree_id": "13949c6e1c7652c36f35ee3df356f84f724a8041",
+          "url": "https://github.com/ArthurHeymans/techne/commit/982a06727ae2cad279a4a1f42754151cb3bbf7ea"
+        },
+        "date": 1798460357617,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 560014316,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 484062890,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 119321,
             "unit": "data"
           }
         ]
