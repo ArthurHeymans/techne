@@ -264,6 +264,8 @@ struct Done {
     generation: u64,
     rope: Rope,
     tree: Freed,
+    /// The work's: once set, its tree is not wanted, parsed or not.
+    cancelled: Arc<AtomicBool>,
 }
 
 /// A parse the worker has.
@@ -427,7 +429,10 @@ impl Syntax {
     /// Bring the document's entry to its revision: its changes since
     /// replayed onto the tree, which is then edited, not parsed. An entry
     /// of another language, or whose revision the history no longer
-    /// reaches, is dropped.
+    /// reaches, is dropped. So is one whose changes delete more text than a
+    /// snapshot parses, its worker's parse with it: editing the tree visits
+    /// every node deleted (some 200 M instructions for a line of a
+    /// megabyte), again for each time an undo brought the text back.
     fn follow(&mut self, d: &Document, language: &str) {
         let id = d.id();
         let Some(entry) = self.docs.get_mut(&id) else { return };
@@ -442,6 +447,14 @@ impl Syntax {
             self.docs.remove(&id);
             return;
         };
+        let deleted: usize = changes.iter().flat_map(edits::steps).map(|s| s.end - s.start).sum();
+        if deleted > FIRST_SYNC_MAX {
+            self.docs.remove(&id);
+            if let Some(p) = self.pending.remove(&id) {
+                p.cancelled.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
         for change in &changes {
             for step in edits::steps(change) {
                 let (start, old_end) = (point(&entry.rope, step.start), point(&entry.rope, step.end));
@@ -474,6 +487,10 @@ impl Syntax {
         let Some((_, done)) = &self.worker else { return };
         let landed: Vec<Done> = done.try_iter().collect();
         for done in landed {
+            // Not the answer to what is pending now.
+            if done.cancelled.load(Ordering::Relaxed) {
+                continue;
+            }
             let Some(pending) = self.pending.remove(&done.doc) else { continue };
             let Some(document) = pending.document.upgrade() else { continue };
             // The language as it is defined now, not one since replaced.
@@ -488,7 +505,7 @@ impl Syntax {
             }
             let generation = self.next_generation();
             let narrow = self.docs.get(&done.doc).is_some_and(|e| e.narrow);
-            self.docs.insert(
+            let before = self.docs.insert(
                 done.doc,
                 Entry {
                     document: pending.document,
@@ -504,6 +521,13 @@ impl Syntax {
                 },
             );
             self.follow(&document.borrow(), &language);
+            // Too much deleted since its parse began: the tree there was has
+            // followed the edits as they came, and colours until the next.
+            if let Some(before) = before
+                && !self.docs.contains_key(&done.doc)
+            {
+                self.docs.insert(done.doc, before);
+            }
         }
     }
 
@@ -868,6 +892,7 @@ fn worker(wake: Arc<Mutex<Option<mpsc::Sender<Msg>>>>) -> (mpsc::Sender<Work>, m
                     generation: work.generation,
                     rope: work.rope,
                     tree: Freed::new(tree),
+                    cancelled: work.cancelled,
                 };
                 if answer.send(done).is_err() {
                     return;
@@ -1392,6 +1417,70 @@ mod tests {
             done
         });
         assert!(commented, "the edit's tree landed");
+    }
+
+    /// Deleting most of a big document does not edit its tree node by node
+    /// on the keystroke: what is left is parsed afresh, and coloured.
+    #[test]
+    fn a_big_document_cut_short_is_parsed_afresh() {
+        let mut s = rust();
+        s.set_budget(Duration::from_secs(30));
+        let mut faces = Faces::empty();
+        let d = doc(&format!("// top\n{}", "fn f() { let s = \"x\"; }\n".repeat(20_000)));
+        let landed = (0..1000).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            !s.highlights(&d, "rust", 0, 4096, &mut faces).is_empty()
+        });
+        assert!(landed, "the worker's tree landed");
+        let len = d.borrow().len();
+        edit(&d, 7..len, "");
+        let ranges = s.highlights(&d, "rust", 0, 7, &mut faces);
+        assert!(s.docs.values().next().unwrap().parsed, "parsed, not edited");
+        assert!(ranges.iter().any(|r| faces.name_text(r.face) == "comment"), "{ranges:?}");
+    }
+
+    /// A tree landing after a big deletion and its undo is not taken
+    /// through both on the keystroke that finds it, though the text is as
+    /// long as it was.
+    #[test]
+    fn a_tree_landing_after_a_big_kill_undone_is_not_edited() {
+        let mut s = rust();
+        let mut faces = Faces::empty();
+        let source = "fn f() { let s = \"x\"; }\n".repeat(20_000);
+        let d = doc(&source);
+        let (wake, woken) = mpsc::channel();
+        s.set_wake(wake);
+        assert!(s.highlights(&d, "rust", 0, 4096, &mut faces).is_empty(), "the worker has it");
+        assert!(matches!(woken.recv_timeout(Duration::from_secs(10)), Ok(Msg::Wake)));
+        edit(&d, 0..source.len(), "");
+        edit(&d, 0..0, &source);
+        s.highlights(&d, "rust", 0, 4096, &mut faces);
+        assert!(s.docs.is_empty(), "the landed tree is dropped");
+        assert!(s.pending.contains_key(&d.borrow().id()), "and the text as it is asked for");
+    }
+
+    /// Small deletions adding up to a big one while the worker parses do
+    /// not cost the document the tree that followed each of them.
+    #[test]
+    fn a_tree_landing_too_late_leaves_the_edited_one() {
+        let mut s = rust();
+        s.set_budget(Duration::from_secs(30));
+        let mut faces = Faces::empty();
+        let d = doc(&"fn f() { let s = \"x\"; }\n".repeat(20_000));
+        let (wake, woken) = mpsc::channel();
+        s.set_wake(wake);
+        let landed = || assert!(matches!(woken.recv_timeout(Duration::from_secs(10)), Ok(Msg::Wake)));
+        s.highlights(&d, "rust", 0, 4096, &mut faces);
+        landed();
+        edit(&d, 0..0, "// top\n");
+        assert!(!s.highlights(&d, "rust", 0, 4096, &mut faces).is_empty(), "the edited tree colours");
+        landed();
+        // Lines go, a few at a time, before that second tree is taken.
+        for _ in 0..=FIRST_SYNC_MAX / 2400 {
+            edit(&d, 7..2407, "");
+            s.follow(&d.borrow(), "rust");
+        }
+        assert!(!s.highlights(&d, "rust", 0, 4096, &mut faces).is_empty(), "it still does");
     }
 
     /// A window whose captures do not fit the budget is not tried again
