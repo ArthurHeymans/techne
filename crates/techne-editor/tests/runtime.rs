@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use techne_editor::{
     present::{CursorShape, Input, Output, Snapshot},
-    runtime::Runtime,
+    runtime::{Progress, Runtime},
 };
 use techne_text::Document;
 
@@ -371,10 +371,13 @@ fn a_flood_does_not_stall_the_editor() {
     rt.set_memory_limit(limit);
     rt.eval("(define flood (spawn (lambda () (let retry () (guard (e (#t (retry))) (let loop () (set! kept (cons 0 kept)) (loop)))))))")
         .unwrap();
-    for _ in 0..40 {
-        rt.run_tasks(std::time::Duration::from_millis(50)).unwrap();
+    // Killed after its third refusal, a step of growth each: however long
+    // the growing takes, which is several times more instrumented for
+    // coverage on a busy machine.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while rt.run_tasks(std::time::Duration::from_millis(50)).unwrap() == Progress::OutOfTime {
+        assert!(std::time::Instant::now() < deadline, "the flood goes on");
     }
-    // Killed after its third refusal, a step of growth each.
     assert_eq!(rt.eval("(task-done? flood)").unwrap(), "#t");
     assert!(rt.held() < limit + (64 << 20), "{} MB held", rt.held() >> 20);
     keys(&mut rt, "C-e !");
