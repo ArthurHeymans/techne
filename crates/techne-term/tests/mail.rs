@@ -132,8 +132,9 @@ fn mail_cells_are_usable_wide_and_narrow_and_support_paging() {
         text.lines().position(|l| l.contains("Elias Hart <elias@example.org>")).unwrap() < 4,
         "side reader starts beside summaries: {text}"
     );
+    // The samples are from November 2026: another year's, which the list writes in full.
     let dates: Vec<usize> =
-        text.lines().filter_map(|l| l.split('│').next().unwrap().find("Nov ").map(|at| l[..at].chars().count())).collect();
+        text.lines().filter_map(|l| l.split('│').next().unwrap().find("2026-11-").map(|at| l[..at].chars().count())).collect();
     assert!(dates.len() == 7 && dates.iter().all(|at| *at == dates[0]), "dates share a column: {text}");
     let senders: Vec<usize> = ["Elias Hart", "Jonas Berg", "Nora Lind"]
         .iter()

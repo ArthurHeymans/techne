@@ -35,14 +35,15 @@ jobs:
   # Random keys for the editor, many more traces, then the instructions
   # of each key of some: the failure printed is a `keyfuzz replay` command
   # reproducing it. A job of its own: counting under callgrind takes most
-  # of an hour, and after the fuzzers above it ran out of their two.
+  # of an hour, and after the fuzzers above it ran out of their two. On
+  # arm64 it takes up to two by itself, and a failure is then shrunk.
   keyfuzz:
     strategy:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
