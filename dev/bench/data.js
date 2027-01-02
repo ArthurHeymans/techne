@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798882768893,
+  "lastUpdate": 1798882770606,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -90140,6 +90140,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 484059043,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 119321,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "96c9550889a7d2c1eab57685232fdef83ac69d8c",
+          "message": "Merge pull request #550 from ArthurHeymans/t3/flood-test-deadline\n\nStop the flood test failing on slow coverage runs",
+          "timestamp": "2027-01-02T10:35:03+01:00",
+          "tree_id": "09c361d525a813b86904505f4cd7d23ed82420bf",
+          "url": "https://github.com/ArthurHeymans/techne/commit/96c9550889a7d2c1eab57685232fdef83ac69d8c"
+        },
+        "date": 1798882770544,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 560009770,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 484060553,
             "unit": "instructions"
           },
           {
