@@ -644,7 +644,8 @@ fn jit_matches_interpreter() {
         &[("TECHNE_JIT", "5"), ("TECHNE_GC_STRESS", "1")],
         &[("TECHNE_JIT", "1"), ("TECHNE_JIT_INLINE", "0")],
     ];
-    let (mut ran, mut errors, mut skipped) = (0, 0, 0);
+    const SLOW: Duration = Duration::from_secs(120);
+    let (mut ran, mut errors, mut skipped, mut slow) = (0, 0, 0, 0);
     for seed in start..start + seeds {
         let program = Gen::program(seed);
         let file = dir.join(format!("seed-{seed}.scm"));
@@ -659,8 +660,19 @@ fn jit_matches_interpreter() {
         // Force installation while profiling to exercise the counters even
         // for short-lived programs. Keep the ordinary asynchronous runs too.
         let profiled = &[("TECHNE_JIT", "1"), ("TECHNE_JIT_SYNC", "1")][..];
+        // Whether the interpreter ends in time under the stress: asked once.
+        let mut stressed_ends = None;
         for (mode, args) in modes.into_iter().map(|m| (m, &[][..])).chain([(profiled, &["--profile", "--"][..])]) {
-            let Some(got) = run_with_args(&file, mode, Duration::from_secs(120), args) else {
+            let Some(got) = run_with_args(&file, mode, SLOW, args) else {
+                // Collecting at every allocation, a program keeping much
+                // alive takes minutes in the interpreter too (seed
+                // 104104076): slow, not hung.
+                if mode.contains(&("TECHNE_GC_STRESS", "1"))
+                    && !*stressed_ends.get_or_insert_with(|| run(&file, &[("TECHNE_JIT", "0"), ("TECHNE_GC_STRESS", "1")], SLOW).is_some())
+                {
+                    slow += 1;
+                    continue;
+                }
                 panic!("seed {seed} timed out with {mode:?} (interpreter finished): {}", file.display());
             };
             assert!(
@@ -679,7 +691,7 @@ fn jit_matches_interpreter() {
         }
         std::fs::remove_file(&file).unwrap();
     }
-    eprintln!("fuzz: {ran} programs ({errors} with caught errors), {skipped} skipped (interpreter timeout)");
+    eprintln!("fuzz: {ran} programs ({errors} with caught errors), {skipped} skipped (interpreter timeout), {slow} stressed runs too slow");
     assert!(ran > seeds / 2, "most generated programs should run");
 }
 
