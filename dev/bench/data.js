@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798881014557,
+  "lastUpdate": 1798881016307,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -89792,6 +89792,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 484059122,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 119321,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "d3f16fa3aa48b802bbd1d9bf1bfc3bb6513b367f",
+          "message": "Merge pull request #549 from ArthurHeymans/t3/fix-techne-nightly-ci\n\nFix the nightly's keyfuzz and coverage failures",
+          "timestamp": "2027-01-02T09:57:48+01:00",
+          "tree_id": "66c1a0818305b77a25c3d19e922c6e53fff9b77b",
+          "url": "https://github.com/ArthurHeymans/techne/commit/d3f16fa3aa48b802bbd1d9bf1bfc3bb6513b367f"
+        },
+        "date": 1798881016237,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 560008422,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 484059043,
             "unit": "instructions"
           },
           {
