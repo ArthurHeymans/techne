@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798884218446,
+  "lastUpdate": 1798884220151,
   "repoUrl": "https://github.com/ArthurHeymans/techne",
   "entries": {
     "techne-vm": [
@@ -90488,6 +90488,45 @@ window.BENCHMARK_DATA = {
           {
             "name": "editor startup (interp)",
             "value": 484060553,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor Lisp loaded",
+            "value": 119321,
+            "unit": "data"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "arthur@aheymans.xyz",
+            "name": "Arthur Heymans",
+            "username": "ArthurHeymans"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "f7ba33c7d3686d2a4816751db42863ef41e66b57",
+          "message": "Merge pull request #551 from ArthurHeymans/t3/fuzz-slow-stress\n\nStop the fuzzer calling slow programs hangs under GC stress",
+          "timestamp": "2027-01-02T10:59:21+01:00",
+          "tree_id": "9f584d4fdbe894752cb8673a82817b5ebb42d05f",
+          "url": "https://github.com/ArthurHeymans/techne/commit/f7ba33c7d3686d2a4816751db42863ef41e66b57"
+        },
+        "date": 1798884220065,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "editor startup (jit)",
+            "value": 560010108,
+            "unit": "instructions"
+          },
+          {
+            "name": "editor startup (interp)",
+            "value": 484059820,
             "unit": "instructions"
           },
           {
